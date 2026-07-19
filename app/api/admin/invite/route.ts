@@ -5,6 +5,10 @@ import {
   createSupabaseAdminClient,
   createSupabaseServerClient,
 } from "@/data/supabase/server";
+import {
+  isDepartmentScopedRole,
+  normalizeUserDepartmentIds,
+} from "@/lib/user-departments";
 
 export const runtime = "nodejs";
 
@@ -33,10 +37,14 @@ const invitationSchema = z
       .optional(),
     role: z.enum(["admin", "management", "department_supervisor", "employee"]),
     departmentId: z.uuid("معرف القسم غير صحيح.").nullable().optional(),
+    departmentIds: z
+      .array(z.uuid("أحد معرفات الأقسام غير صحيح."))
+      .max(20, "عدد الأقسام المختارة أكبر من الحد المسموح.")
+      .optional(),
   })
   .superRefine((value, context) => {
     if (
-      (value.role === "department_supervisor" || value.role === "employee") &&
+      isDepartmentScopedRole(value.role) &&
       !value.departmentId
     ) {
       context.addIssue({
@@ -152,10 +160,14 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const input = parsed.data;
     const normalizedEmail = input.email.trim().toLowerCase();
-    const departmentId =
-      input.role === "department_supervisor" || input.role === "employee"
-        ? input.departmentId!
-        : null;
+    const departmentId = isDepartmentScopedRole(input.role)
+      ? input.departmentId!
+      : null;
+    const departmentIds = normalizeUserDepartmentIds(
+      input.role,
+      departmentId,
+      input.departmentIds,
+    );
 
     if (input.username) {
       const escapedUsername = input.username.replace(/_/g, "\\_");
@@ -181,17 +193,20 @@ export async function POST(request: Request): Promise<NextResponse> {
       }
     }
 
-    if (departmentId) {
-      const { data: department, error: departmentError } = await adminClient
+    if (departmentIds.length > 0) {
+      const { data: selectedDepartments, error: departmentError } = await adminClient
         .from("departments")
         .select("id")
-        .eq("id", departmentId)
-        .eq("is_active", true)
-        .maybeSingle();
+        .in("id", departmentIds)
+        .eq("is_active", true);
 
-      if (departmentError || !department) {
+      if (
+        departmentError ||
+        !selectedDepartments ||
+        selectedDepartments.length !== departmentIds.length
+      ) {
         return NextResponse.json(
-          { error: "القسم المحدد غير موجود أو غير فعال." },
+          { error: "أحد الأقسام المختارة غير موجود أو غير فعال." },
           { status: 422 },
         );
       }
@@ -248,6 +263,28 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
     }
 
+    if (departmentIds.length > 0) {
+      const { error: membershipsError } = await adminClient
+        .from("profile_departments")
+        .upsert(
+          departmentIds.map((selectedDepartmentId) => ({
+            profile_id: invitation.user.id,
+            department_id: selectedDepartmentId,
+          })),
+          { onConflict: "profile_id,department_id", ignoreDuplicates: true },
+        );
+
+      if (membershipsError) {
+        return NextResponse.json(
+          {
+            error:
+              "أُرسلت الدعوة لكن تعذر حفظ أقسام المستخدم. يمكنك تعديل الحساب من إدارة المستخدمين.",
+          },
+          { status: 500 },
+        );
+      }
+    }
+
     return NextResponse.json(
       {
         message: "تم إرسال الدعوة بنجاح.",
@@ -258,6 +295,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           jobTitle: input.jobTitle || null,
           role: input.role,
           departmentId,
+          departmentIds,
         },
       },
       { status: 201 },

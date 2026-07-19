@@ -252,10 +252,10 @@ export type CreateUserInput = Pick<
   User,
   "fullName" | "email" | "username" | "role" | "departmentId"
 > &
-  Partial<Pick<User, "jobTitle" | "avatarUrl" | "isActive">>;
+  Partial<Pick<User, "departmentIds" | "jobTitle" | "avatarUrl" | "isActive">>;
 
 export type UpdateUserInput = Partial<
-  Omit<User, "id" | "departmentIds" | "createdAt" | "updatedAt" | "lastLoginAt">
+  Omit<User, "id" | "createdAt" | "updatedAt" | "lastLoginAt">
 >;
 
 export type CreateDepartmentInput = Pick<Department, "name"> &

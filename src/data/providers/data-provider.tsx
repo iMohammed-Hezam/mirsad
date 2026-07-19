@@ -33,6 +33,10 @@ import {
   filterAccessibleTasks,
   filterAccessibleUsers,
 } from "../../lib/permissions";
+import {
+  isDepartmentScopedRole,
+  normalizeUserDepartmentIds,
+} from "../../lib/user-departments";
 import type {
   CreateDepartmentInput,
   CreateGoalInput,
@@ -881,11 +885,28 @@ export function DataProvider({
     ) {
       throw new ValidationError("اسم المستخدم مستخدم بالفعل");
     }
-    if (input.role === "department_supervisor" || input.role === "employee") {
-      const department = storeRef.current.departments.find(
-        (item) => item.id === input.departmentId && item.isActive,
+    if (input.role && isDepartmentScopedRole(input.role)) {
+      if (!input.departmentId) {
+        throw new ValidationError("يجب اختيار قسم أساسي فعال للمشرف أو الموظف");
+      }
+      const departmentIds = normalizeUserDepartmentIds(
+        input.role,
+        input.departmentId,
+        input.departmentIds,
       );
-      if (!department) throw new ValidationError("يجب اختيار قسم أساسي فعال للمشرف أو الموظف");
+      const existingMembershipIds = new Set(
+        excludeId
+          ? storeRef.current.users.find((user) => user.id === excludeId)?.departmentIds ?? []
+          : [],
+      );
+      const selectableDepartmentIds = new Set(
+        storeRef.current.departments
+          .filter((item) => item.isActive || existingMembershipIds.has(item.id))
+          .map((item) => item.id),
+      );
+      if (departmentIds.some((departmentId) => !selectableDepartmentIds.has(departmentId))) {
+        throw new ValidationError("أحد الأقسام المختارة غير موجود أو غير فعال");
+      }
     }
   }
 
@@ -901,14 +922,12 @@ export function DataProvider({
       email: input.email.trim().toLowerCase(),
       username: input.username.trim().toLowerCase(),
       role: input.role,
-      departmentId:
-        input.role === "department_supervisor" || input.role === "employee"
-          ? input.departmentId
-          : null,
-      departmentIds:
-        (input.role === "department_supervisor" || input.role === "employee") && input.departmentId
-          ? [input.departmentId]
-          : [],
+      departmentId: isDepartmentScopedRole(input.role) ? input.departmentId : null,
+      departmentIds: normalizeUserDepartmentIds(
+        input.role,
+        input.departmentId,
+        input.departmentIds,
+      ),
       jobTitle: input.jobTitle?.trim(),
       avatarUrl: input.avatarUrl ?? null,
       isActive: input.isActive ?? true,
@@ -933,19 +952,14 @@ export function DataProvider({
       email: input.email?.trim().toLowerCase() ?? existing.email,
       username: input.username?.trim().toLowerCase() ?? existing.username,
       role,
-      departmentId:
-        role === "department_supervisor" || role === "employee"
-          ? (input.departmentId ?? existing.departmentId)
-          : null,
-      departmentIds:
-        role === "department_supervisor" || role === "employee"
-          ? [
-              ...new Set([
-                ...(existing.departmentIds ?? []),
-                input.departmentId ?? existing.departmentId,
-              ].filter((value): value is string => Boolean(value))),
-            ]
-          : [],
+      departmentId: isDepartmentScopedRole(role)
+        ? (input.departmentId ?? existing.departmentId)
+        : null,
+      departmentIds: normalizeUserDepartmentIds(
+        role,
+        input.departmentId ?? existing.departmentId,
+        input.departmentIds ?? existing.departmentIds,
+      ),
       jobTitle: input.jobTitle?.trim() ?? existing.jobTitle,
       updatedAt: nowIso(),
     };

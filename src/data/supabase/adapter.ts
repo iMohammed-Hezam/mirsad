@@ -8,6 +8,10 @@ import {
   getMonthWeekPeriod,
   recalculateStoreMetrics,
 } from "../../lib/calculations";
+import {
+  isDepartmentScopedRole,
+  normalizeUserDepartmentIds,
+} from "../../lib/user-departments";
 import type {
   CreateDepartmentInput,
   CreateGoalInput,
@@ -35,6 +39,7 @@ import type {
   GoalRow,
   GoalUpdate,
   Json,
+  ProfileDepartmentInsert,
   ProfileDepartmentRow,
   ProfileUpdate,
   SystemSettingsUpdate,
@@ -553,6 +558,18 @@ export class SupabaseDataAdapter {
       throw new SupabaseAuthenticationError("يلزم تسجيل الدخول كمدير لإرسال الدعوة.", session.error);
     }
 
+    if (isDepartmentScopedRole(input.role) && !input.departmentId) {
+      throw new SupabaseValidationError(
+        "invite-user",
+        "القسم الأساسي مطلوب للمشرف والموظف.",
+      );
+    }
+    const departmentIds = normalizeUserDepartmentIds(
+      input.role,
+      input.departmentId,
+      input.departmentIds,
+    );
+
     let response: Response;
     try {
       response = await this.fetcher(this.inviteEndpoint, {
@@ -567,10 +584,8 @@ export class SupabaseDataAdapter {
           username: nonEmpty(input.username, "اسم المستخدم"),
           jobTitle: input.jobTitle?.trim() || undefined,
           role: input.role,
-          departmentId:
-            input.role === "department_supervisor" || input.role === "employee"
-              ? input.departmentId
-              : null,
+          departmentId: isDepartmentScopedRole(input.role) ? input.departmentId : null,
+          departmentIds,
         }),
       });
     } catch (error) {
@@ -602,9 +617,68 @@ export class SupabaseDataAdapter {
         .select("*")
         .maybeSingle();
       if (updated.error) throw adapterError("finalize-invited-user", updated.error);
-      if (updated.data) return mapProfileRow(updated.data);
+      if (!updated.data) {
+        throw new SupabaseNotFoundError("finalize-invited-user", "المستخدم");
+      }
     }
     return this.getUser(body.user.id);
+  }
+
+  private async validateActiveDepartmentMemberships(
+    departmentIds: readonly string[],
+    existingDepartmentIds: readonly string[] = [],
+  ): Promise<void> {
+    if (departmentIds.length === 0) return;
+
+    const result = await this.client
+      .from("departments")
+      .select("*")
+      .in("id", departmentIds);
+    const rows = requireData("validate-user-departments", result);
+    const existingIds = new Set(existingDepartmentIds);
+    const selectableIds = new Set(
+      rows
+        .filter((row) => row.is_active || existingIds.has(row.id))
+        .map((row) => row.id),
+    );
+    if (departmentIds.some((departmentId) => !selectableIds.has(departmentId))) {
+      throw new SupabaseValidationError(
+        "validate-user-departments",
+        "أحد الأقسام المختارة غير موجود أو غير فعال.",
+      );
+    }
+  }
+
+  private async syncUserDepartmentMemberships(
+    profileId: string,
+    departmentIds: readonly string[],
+  ): Promise<void> {
+    const currentResult = await this.client
+      .from("profile_departments")
+      .select("*")
+      .eq("profile_id", profileId);
+    const current = membershipData("load-user-departments-for-update", currentResult);
+    const requested = new Set(departmentIds);
+    const currentIds = new Set(current.map((row) => row.department_id));
+    const additions: ProfileDepartmentInsert[] = departmentIds
+      .filter((departmentId) => !currentIds.has(departmentId))
+      .map((departmentId) => ({ profile_id: profileId, department_id: departmentId }));
+    const removals = current
+      .map((row) => row.department_id)
+      .filter((departmentId) => !requested.has(departmentId));
+
+    if (additions.length > 0) {
+      const result = await this.client.from("profile_departments").insert(additions);
+      if (result.error) throw adapterError("add-user-departments", result.error);
+    }
+    if (removals.length > 0) {
+      const result = await this.client
+        .from("profile_departments")
+        .delete()
+        .eq("profile_id", profileId)
+        .in("department_id", removals);
+      if (result.error) throw adapterError("remove-user-departments", result.error);
+    }
   }
 
   async updateUser(id: string, input: UpdateUserInput): Promise<User> {
@@ -624,14 +698,20 @@ export class SupabaseDataAdapter {
 
     const role = input.role ?? existing.role;
     const departmentId =
-      role === "department_supervisor" || role === "employee"
+      isDepartmentScopedRole(role)
         ? input.departmentId === undefined
           ? existing.departmentId
           : input.departmentId
         : null;
-    if ((role === "department_supervisor" || role === "employee") && !departmentId) {
+    if (isDepartmentScopedRole(role) && !departmentId) {
       throw new SupabaseValidationError("update-user", "القسم الأساسي مطلوب للمشرف والموظف.");
     }
+    const departmentIds = normalizeUserDepartmentIds(
+      role,
+      departmentId,
+      input.departmentIds ?? existing.departmentIds,
+    );
+    await this.validateActiveDepartmentMemberships(departmentIds, existing.departmentIds);
 
     const payload: ProfileUpdate = { role, department_id: departmentId };
     if (input.fullName !== undefined) payload.full_name = nonEmpty(input.fullName, "الاسم الكامل");
@@ -648,7 +728,8 @@ export class SupabaseDataAdapter {
       .maybeSingle();
     if (response.error) throw adapterError("update-user", response.error);
     if (!response.data) throw new SupabaseNotFoundError("update-user", "المستخدم");
-    return mapProfileRow(response.data);
+    await this.syncUserDepartmentMemberships(id, departmentIds);
+    return this.getUser(id);
   }
 
   setUserActive(id: string, isActive: boolean): Promise<User> {

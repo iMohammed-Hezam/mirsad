@@ -55,6 +55,10 @@ import {
   Select,
 } from "@/components/ui";
 import { formatArabicDate } from "@/lib/date-utils";
+import {
+  isDepartmentScopedRole,
+  normalizeUserDepartmentIds,
+} from "@/lib/user-departments";
 import { getSupabaseBrowserClient } from "@/data/supabase/client";
 import { ROLE_LABELS, type Department, type User, type UserRole } from "@/types";
 
@@ -65,6 +69,7 @@ const userSchema = z.object({
   jobTitle: z.string().trim().optional(),
   role: z.enum(["admin", "management", "department_supervisor", "employee"]),
   departmentId: z.string().optional(),
+  departmentIds: z.array(z.string()).optional(),
 }).refine(
   (values) =>
     (values.role !== "department_supervisor" && values.role !== "employee") ||
@@ -134,18 +139,33 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
   const { departments, createUser, updateUser, dataMode } = useData();
   const { register, watch, handleSubmit, formState: { errors, isSubmitting } } = useForm<UserFormValues>({
     resolver: zodResolver(userSchema),
-    defaultValues: { fullName: existing?.fullName ?? "", email: existing?.email ?? "", username: existing?.username ?? "", jobTitle: existing?.jobTitle ?? "", role: existing?.role ?? "department_supervisor", departmentId: existing?.departmentId ?? "" },
+    defaultValues: {
+      fullName: existing?.fullName ?? "",
+      email: existing?.email ?? "",
+      username: existing?.username ?? "",
+      jobTitle: existing?.jobTitle ?? "",
+      role: existing?.role ?? "employee",
+      departmentId: existing?.departmentId ?? "",
+      departmentIds: existing?.departmentIds ?? [],
+    },
   });
   const role = watch("role");
-  const staffRole = role === "department_supervisor" || role === "employee";
+  const primaryDepartmentId = watch("departmentId");
+  const staffRole = isDepartmentScopedRole(role);
+  const selectableDepartments = departments.filter(
+    (department) => department.isActive || existing?.departmentIds.includes(department.id),
+  );
   async function submit(values: UserFormValues) {
     try {
+      const departmentId = staffRole ? values.departmentId || null : null;
       const payload = {
         ...values,
-        departmentId:
-          values.role === "department_supervisor" || values.role === "employee"
-            ? values.departmentId || null
-            : null,
+        departmentId,
+        departmentIds: normalizeUserDepartmentIds(
+          values.role,
+          departmentId,
+          values.departmentIds,
+        ),
       };
       if (existing) {
         await updateUser(existing.id, payload);
@@ -182,8 +202,50 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
           />
         </FormField>
         <FormField label="اسم المستخدم" required error={errors.username?.message}><Input {...register("username")} invalid={Boolean(errors.username)} dir="ltr" /></FormField>
-        <FormField label="الدور" required error={errors.role?.message}><Select {...register("role")} invalid={Boolean(errors.role)}>{(Object.keys(ROLE_LABELS) as UserRole[]).filter((candidateRole) => candidateRole !== "employee" || existing?.role === "employee").map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}</Select></FormField>
-        <FormField label="القسم" required={staffRole} error={errors.departmentId?.message}><Select {...register("departmentId")} invalid={Boolean(errors.departmentId)} disabled={!staffRole}><option value="">اختر القسم</option>{departments.filter((department) => department.isActive || department.id === existing?.departmentId).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</Select></FormField>
+        <FormField label="الدور" required error={errors.role?.message}><Select {...register("role")} invalid={Boolean(errors.role)}>{(Object.keys(ROLE_LABELS) as UserRole[]).map((userRole) => <option key={userRole} value={userRole}>{ROLE_LABELS[userRole]}</option>)}</Select></FormField>
+        <FormField
+          label="القسم الأساسي"
+          required={staffRole}
+          error={errors.departmentId?.message}
+          hint={staffRole ? "يستخدم في الصلاحيات والتقارير ويُضاف تلقائيًا إلى أقسام المستخدم." : "هذا الدور لا يحتاج إلى قسم."}
+        >
+          <Select {...register("departmentId")} invalid={Boolean(errors.departmentId)} disabled={!staffRole}>
+            <option value="">اختر القسم الأساسي</option>
+            {departments
+              .filter((department) => department.isActive || department.id === existing?.departmentId)
+              .map((department) => <option key={department.id} value={department.id}>{department.name}{department.isActive ? "" : " — معطل"}</option>)}
+          </Select>
+        </FormField>
+        {staffRole ? (
+          <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+            <div className="mb-3 flex items-start gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-blue-50 text-[#2F80ED] ring-1 ring-blue-100">
+                <Building2 className="size-4" />
+              </span>
+              <div>
+                <p className="text-sm font-black text-[#123F5D]">الأقسام الإضافية</p>
+                <p className="mt-0.5 text-xs leading-5 text-slate-500">اختيارية. يستطيع الموظف أو المشرف الانتماء إلى أكثر من قسم، والقسم الأساسي محسوب تلقائيًا.</p>
+              </div>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {selectableDepartments
+                .filter((department) => department.id !== primaryDepartmentId)
+                .map((department) => (
+                  <Checkbox
+                    {...register("departmentIds")}
+                    key={department.id}
+                    value={department.id}
+                    label={department.name}
+                    description={department.isActive ? "قسم إضافي" : "قسم معطل مرتبط مسبقًا"}
+                    className="border border-slate-200 bg-white p-3"
+                  />
+                ))}
+            </div>
+            {selectableDepartments.filter((department) => department.id !== primaryDepartmentId).length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-white p-3 text-center text-xs text-slate-400">لا توجد أقسام إضافية متاحة.</p>
+            ) : null}
+          </div>
+        ) : null}
         <div className="sm:col-span-2 mt-2 flex justify-end gap-2"><Button variant="outline" onClick={() => onOpenChange(false)}>إلغاء</Button><Button type="submit" loading={isSubmitting} leadingIcon={<Save className="h-4 w-4" />}>{existing ? "حفظ التعديلات" : "إضافة المستخدم"}</Button></div>
       </form>
     </Modal>
@@ -405,7 +467,34 @@ export function UsersAdminPage() {
   const columns: ColumnDef<User, unknown>[] = [
     { accessorKey: "fullName", header: "المستخدم", cell: ({ row }) => <div><p className="font-black text-[#123F5D]">{row.original.fullName}</p><p className="mt-1 text-[10px] text-slate-400" dir="ltr">{row.original.email}</p></div> },
     { accessorKey: "role", header: "الدور", cell: ({ row }) => <Badge variant={row.original.role === "admin" ? "navy" : row.original.role === "management" ? "blue" : "green"}>{ROLE_LABELS[row.original.role]}</Badge> },
-    { accessorKey: "departmentId", header: "القسم", cell: ({ row }) => allDepartments.find((department) => department.id === row.original.departmentId)?.name ?? "الإدارة العامة" },
+    {
+      accessorKey: "departmentId",
+      header: "الأقسام",
+      cell: ({ row }) => {
+        const userDepartments = normalizeUserDepartmentIds(
+          row.original.role,
+          row.original.departmentId,
+          row.original.departmentIds,
+        )
+          .map((departmentId) => allDepartments.find((department) => department.id === departmentId))
+          .filter((department): department is Department => Boolean(department));
+        if (userDepartments.length === 0) return <span className="text-slate-500">الإدارة العامة</span>;
+        return (
+          <div className="flex min-w-48 flex-wrap gap-1.5">
+            {userDepartments.map((department) => (
+              <Badge
+                key={department.id}
+                variant={department.id === row.original.departmentId ? "blue" : "neutral"}
+                title={department.id === row.original.departmentId ? "القسم الأساسي" : "قسم إضافي"}
+              >
+                {department.name}
+                {department.id === row.original.departmentId ? " · أساسي" : ""}
+              </Badge>
+            ))}
+          </div>
+        );
+      },
+    },
     { accessorKey: "isActive", header: "الحالة", cell: ({ row }) => <Badge variant={row.original.isActive ? "green" : "red"} dot>{row.original.isActive ? "نشط" : "معطل"}</Badge> },
     { accessorKey: "lastLoginAt", header: "آخر تسجيل", cell: ({ row }) => row.original.lastLoginAt ? formatArabicDate(row.original.lastLoginAt, "d MMM yyyy، HH:mm") : "لم يسجل" },
     { accessorKey: "createdAt", header: "تاريخ الإضافة", cell: ({ row }) => formatArabicDate(row.original.createdAt, "d MMM yyyy") },
@@ -443,7 +532,7 @@ export function UsersAdminPage() {
             <UserActionOption
               icon={<Edit3 className="h-4.5 w-4.5" />}
               title="تعديل بيانات المستخدم"
-              description="تحديث الاسم والدور والقسم والمسمى الوظيفي."
+              description="تحديث الاسم والدور والقسم الأساسي والأقسام الإضافية."
               onClick={() => { const selected = actionsUser; setActionsUser(null); setFormUser(selected); }}
             />
             {dataMode === "supabase" ? (
