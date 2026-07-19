@@ -352,7 +352,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       throw new AuthorizationError();
     }
     return allUsers.filter(
-      (user) => user.departmentId === departmentId && user.isActive,
+      (user) => user.departmentIds.includes(departmentId) && user.isActive,
     );
   }
 

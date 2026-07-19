@@ -17,7 +17,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 export const DEMO_PASSWORDS = {
   admin: "Admin123!",
@@ -304,6 +304,7 @@ function createUsers(createdAt: string): User[] {
       username: "admin",
       role: "admin",
       departmentId: null,
+      departmentIds: [],
       jobTitle: "مديرة النظام",
       avatarUrl: null,
       isActive: true,
@@ -318,6 +319,7 @@ function createUsers(createdAt: string): User[] {
       username: "management",
       role: "management",
       departmentId: null,
+      departmentIds: [],
       jobTitle: "مدير الإدارة العامة",
       avatarUrl: null,
       isActive: true,
@@ -332,6 +334,7 @@ function createUsers(createdAt: string): User[] {
       username: "lina.management",
       role: "management",
       departmentId: null,
+      departmentIds: [],
       jobTitle: "محللة أداء",
       avatarUrl: null,
       isActive: true,
@@ -350,6 +353,7 @@ function createUsers(createdAt: string): User[] {
         username: `${blueprint.slug}.supervisor`,
         role: "department_supervisor",
         departmentId: blueprint.id,
+        departmentIds: [blueprint.id],
         jobTitle: `مشرف ${blueprint.name}`,
         avatarUrl: null,
         isActive: true,
@@ -364,6 +368,7 @@ function createUsers(createdAt: string): User[] {
         username: `${blueprint.slug}.coordinator`,
         role: "department_supervisor",
         departmentId: blueprint.id,
+        departmentIds: [blueprint.id],
         jobTitle: `منسق ${blueprint.name}`,
         avatarUrl: null,
         isActive: true,
@@ -834,6 +839,7 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
       locale: "ar",
       weekStartsOn: 6,
       goalLimitPerPeriod: 15,
+      supervisorAssigneeVisibility: "department_only",
       dateFormat: "dd/MM/yyyy",
       archive: {
         autoArchiveEnabled: false,

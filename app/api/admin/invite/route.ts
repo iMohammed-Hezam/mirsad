@@ -31,15 +31,18 @@ const invitationSchema = z
         "اسم المستخدم يحتوي على رموز غير مسموحة.",
       )
       .optional(),
-    role: z.enum(["admin", "management", "department_supervisor"]),
+    role: z.enum(["admin", "management", "department_supervisor", "employee"]),
     departmentId: z.uuid("معرف القسم غير صحيح.").nullable().optional(),
   })
   .superRefine((value, context) => {
-    if (value.role === "department_supervisor" && !value.departmentId) {
+    if (
+      (value.role === "department_supervisor" || value.role === "employee") &&
+      !value.departmentId
+    ) {
       context.addIssue({
         code: "custom",
         path: ["departmentId"],
-        message: "القسم مطلوب لمشرف القسم.",
+        message: "القسم الأساسي مطلوب للمشرف والموظف.",
       });
     }
   });
@@ -150,7 +153,9 @@ export async function POST(request: Request): Promise<NextResponse> {
     const input = parsed.data;
     const normalizedEmail = input.email.trim().toLowerCase();
     const departmentId =
-      input.role === "department_supervisor" ? input.departmentId! : null;
+      input.role === "department_supervisor" || input.role === "employee"
+        ? input.departmentId!
+        : null;
 
     if (input.username) {
       const escapedUsername = input.username.replace(/_/g, "\\_");

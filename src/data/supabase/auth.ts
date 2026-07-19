@@ -19,6 +19,7 @@ const USER_ROLES = new Set<UserRole>([
   "admin",
   "management",
   "department_supervisor",
+  "employee",
 ]);
 
 interface SupabaseProfileRow {
@@ -104,9 +105,12 @@ function mapProfile(row: SupabaseProfileRow): User {
     );
   }
 
-  if (row.role === "department_supervisor" && !row.department_id) {
+  if (
+    (row.role === "department_supervisor" || row.role === "employee") &&
+    !row.department_id
+  ) {
     throw new SupabaseAuthError(
-      "حساب مشرف القسم غير مرتبط بقسم. تواصل مع مدير النظام",
+      "حساب المستخدم غير مرتبط بقسم أساسي. تواصل مع مدير النظام",
       "INVALID_PROFILE",
     );
   }
@@ -118,6 +122,7 @@ function mapProfile(row: SupabaseProfileRow): User {
     username: row.username,
     role: row.role,
     departmentId: row.department_id,
+    departmentIds: row.department_id ? [row.department_id] : [],
     jobTitle: row.job_title ?? undefined,
     avatarUrl: row.avatar_url,
     isActive: row.is_active,

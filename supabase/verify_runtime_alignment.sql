@@ -9,7 +9,8 @@ with expected_columns(table_name, column_name) as (
     ('profiles', 'avatar_url'),
     ('goals', 'deleted_at'),
     ('tasks', 'deleted_at'),
-    ('system_settings', 'version')
+    ('system_settings', 'version'),
+    ('system_settings', 'supervisor_assignee_visibility')
 ), checks as (
   select
     'أعمدة مواءمة الواجهة'::text as check_name,
@@ -45,8 +46,44 @@ with expected_columns(table_name, column_name) as (
   union all
 
   select
-    'RLS مفعّل على الجداول الستة',
-    count(*) = 6 and bool_and(c.relrowsecurity)
+    'دور الموظف وإعداد نطاق الإسناد',
+    exists (
+      select 1
+      from pg_catalog.pg_enum as e
+      join pg_catalog.pg_type as t on t.oid = e.enumtypid
+      join pg_catalog.pg_namespace as n on n.oid = t.typnamespace
+      where n.nspname = 'public'
+        and t.typname = 'app_role'
+        and e.enumlabel = 'employee'
+    )
+    and exists (
+      select 1
+      from public.system_settings
+      where singleton
+        and supervisor_assignee_visibility in ('department_only', 'all_active_users')
+    )
+
+  union all
+
+  select
+    'عضويات الأقسام تشمل الأقسام الأساسية',
+    not exists (
+      select 1
+      from public.profiles as p
+      where p.department_id is not null
+        and not exists (
+          select 1
+          from public.profile_departments as pd
+          where pd.profile_id = p.id
+            and pd.department_id = p.department_id
+        )
+    )
+
+  union all
+
+  select
+    'RLS مفعّل على الجداول السبعة',
+    count(*) = 7 and bool_and(c.relrowsecurity)
   from pg_catalog.pg_class as c
   join pg_catalog.pg_namespace as n on n.oid = c.relnamespace
   where n.nspname = 'public'
@@ -56,6 +93,7 @@ with expected_columns(table_name, column_name) as (
       'goals',
       'tasks',
       'task_assignees',
+      'profile_departments',
       'system_settings'
     )
 
@@ -86,6 +124,7 @@ with expected_columns(table_name, column_name) as (
     and not has_table_privilege('anon', 'public.goals', 'SELECT')
     and not has_table_privilege('anon', 'public.tasks', 'SELECT')
     and not has_table_privilege('anon', 'public.task_assignees', 'SELECT')
+    and not has_table_privilege('anon', 'public.profile_departments', 'SELECT')
     and not has_table_privilege('anon', 'public.system_settings', 'SELECT')
 
   union all

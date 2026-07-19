@@ -9,8 +9,15 @@ export const USER_ROLES = [
   "admin",
   "management",
   "department_supervisor",
+  "employee",
 ] as const;
 export type UserRole = (typeof USER_ROLES)[number];
+
+export const ASSIGNEE_VISIBILITIES = [
+  "department_only",
+  "all_active_users",
+] as const;
+export type AssigneeVisibility = (typeof ASSIGNEE_VISIBILITIES)[number];
 
 export const GOAL_TYPES = ["annual", "quarterly", "monthly", "weekly"] as const;
 export type GoalType = (typeof GOAL_TYPES)[number];
@@ -70,7 +77,10 @@ export interface User {
   email: string;
   username: string;
   role: UserRole;
+  /** القسم الأساسي، ويبقى للتوافق مع التقارير والصلاحيات الحالية. */
   departmentId: string | null;
+  /** يشمل القسم الأساسي وأي عضويات إضافية. */
+  departmentIds: string[];
   jobTitle?: string;
   avatarUrl?: string | null;
   isActive: boolean;
@@ -147,6 +157,7 @@ export interface SystemSettings {
   locale: "ar";
   weekStartsOn: 6;
   goalLimitPerPeriod: number;
+  supervisorAssigneeVisibility: AssigneeVisibility;
   dateFormat: string;
   archive: ArchiveSettings;
   slackEnabled: boolean;
@@ -244,7 +255,7 @@ export type CreateUserInput = Pick<
   Partial<Pick<User, "jobTitle" | "avatarUrl" | "isActive">>;
 
 export type UpdateUserInput = Partial<
-  Omit<User, "id" | "createdAt" | "updatedAt" | "lastLoginAt">
+  Omit<User, "id" | "departmentIds" | "createdAt" | "updatedAt" | "lastLoginAt">
 >;
 
 export type CreateDepartmentInput = Pick<Department, "name"> &
@@ -334,6 +345,7 @@ export const ROLE_LABELS: Record<UserRole, string> = {
   admin: "مدير النظام",
   management: "الإدارة العامة",
   department_supervisor: "مشرف القسم",
+  employee: "موظف",
 };
 
 export const GOAL_TYPE_LABELS: Record<GoalType, string> = {

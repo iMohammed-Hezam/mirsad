@@ -63,9 +63,14 @@ const userSchema = z.object({
   email: z.string().email("البريد الإلكتروني غير صحيح"),
   username: z.string().trim().min(3, "اسم المستخدم قصير"),
   jobTitle: z.string().trim().optional(),
-  role: z.enum(["admin", "management", "department_supervisor"]),
+  role: z.enum(["admin", "management", "department_supervisor", "employee"]),
   departmentId: z.string().optional(),
-}).refine((values) => values.role !== "department_supervisor" || Boolean(values.departmentId), { message: "اختر قسم المشرف", path: ["departmentId"] });
+}).refine(
+  (values) =>
+    (values.role !== "department_supervisor" && values.role !== "employee") ||
+    Boolean(values.departmentId),
+  { message: "اختر القسم الأساسي", path: ["departmentId"] },
+);
 type UserFormValues = z.infer<typeof userSchema>;
 
 const temporaryPasswordSchema = z
@@ -132,9 +137,16 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
     defaultValues: { fullName: existing?.fullName ?? "", email: existing?.email ?? "", username: existing?.username ?? "", jobTitle: existing?.jobTitle ?? "", role: existing?.role ?? "department_supervisor", departmentId: existing?.departmentId ?? "" },
   });
   const role = watch("role");
+  const staffRole = role === "department_supervisor" || role === "employee";
   async function submit(values: UserFormValues) {
     try {
-      const payload = { ...values, departmentId: values.role === "department_supervisor" ? values.departmentId || null : null };
+      const payload = {
+        ...values,
+        departmentId:
+          values.role === "department_supervisor" || values.role === "employee"
+            ? values.departmentId || null
+            : null,
+      };
       if (existing) {
         await updateUser(existing.id, payload);
       } else {
@@ -170,8 +182,8 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
           />
         </FormField>
         <FormField label="اسم المستخدم" required error={errors.username?.message}><Input {...register("username")} invalid={Boolean(errors.username)} dir="ltr" /></FormField>
-        <FormField label="الدور" required error={errors.role?.message}><Select {...register("role")} invalid={Boolean(errors.role)}>{(Object.keys(ROLE_LABELS) as UserRole[]).map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}</Select></FormField>
-        <FormField label="القسم" required={role === "department_supervisor"} error={errors.departmentId?.message}><Select {...register("departmentId")} invalid={Boolean(errors.departmentId)} disabled={role !== "department_supervisor"}><option value="">اختر القسم</option>{departments.filter((department) => department.isActive || department.id === existing?.departmentId).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</Select></FormField>
+        <FormField label="الدور" required error={errors.role?.message}><Select {...register("role")} invalid={Boolean(errors.role)}>{(Object.keys(ROLE_LABELS) as UserRole[]).filter((candidateRole) => candidateRole !== "employee" || existing?.role === "employee").map((role) => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}</Select></FormField>
+        <FormField label="القسم" required={staffRole} error={errors.departmentId?.message}><Select {...register("departmentId")} invalid={Boolean(errors.departmentId)} disabled={!staffRole}><option value="">اختر القسم</option>{departments.filter((department) => department.isActive || department.id === existing?.departmentId).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</Select></FormField>
         <div className="sm:col-span-2 mt-2 flex justify-end gap-2"><Button variant="outline" onClick={() => onOpenChange(false)}>إلغاء</Button><Button type="submit" loading={isSubmitting} leadingIcon={<Save className="h-4 w-4" />}>{existing ? "حفظ التعديلات" : "إضافة المستخدم"}</Button></div>
       </form>
     </Modal>

@@ -14,7 +14,8 @@ export type Json =
   | { [key: string]: Json | undefined }
   | Json[];
 
-export type AppRole = "admin" | "management" | "department_supervisor";
+export type AppRole = "admin" | "management" | "department_supervisor" | "employee";
+export type AssigneeVisibility = "department_only" | "all_active_users";
 export type GoalTypeRow = "annual" | "quarterly" | "monthly" | "weekly";
 export type GoalStatusRow =
   | "in_progress"
@@ -109,6 +110,13 @@ export type TaskAssigneeRow = {
   created_at: string;
 }
 
+export type ProfileDepartmentRow = {
+  id: string;
+  profile_id: string;
+  department_id: string;
+  created_at: string;
+}
+
 export type SystemSettingsRow = {
   id: string;
   singleton: boolean;
@@ -118,6 +126,7 @@ export type SystemSettingsRow = {
   locale: string;
   week_starts_on: number;
   goal_limit_per_period: number;
+  supervisor_assignee_visibility: AssigneeVisibility;
   date_format: string;
   auto_archive_enabled: boolean;
   archive_after_days: number;
@@ -224,6 +233,10 @@ export type TaskAssigneeInsert = Omit<TaskAssigneeRow, "id" | "created_at"> &
   Partial<Pick<TaskAssigneeRow, "id" | "created_at">>;
 export type TaskAssigneeUpdate = Partial<TaskAssigneeInsert>;
 
+export type ProfileDepartmentInsert = Omit<ProfileDepartmentRow, "id" | "created_at"> &
+  Partial<Pick<ProfileDepartmentRow, "id" | "created_at">>;
+export type ProfileDepartmentUpdate = Partial<ProfileDepartmentInsert>;
+
 export type SystemSettingsInsert = Omit<
   SystemSettingsRow,
   | "id"
@@ -234,6 +247,7 @@ export type SystemSettingsInsert = Omit<
   | "locale"
   | "week_starts_on"
   | "goal_limit_per_period"
+  | "supervisor_assignee_visibility"
   | "date_format"
   | "auto_archive_enabled"
   | "archive_after_days"
@@ -272,6 +286,11 @@ export interface Database {
         TaskAssigneeRow,
         TaskAssigneeInsert,
         TaskAssigneeUpdate
+      >;
+      profile_departments: TableDefinition<
+        ProfileDepartmentRow,
+        ProfileDepartmentInsert,
+        ProfileDepartmentUpdate
       >;
       system_settings: TableDefinition<
         SystemSettingsRow,
@@ -313,6 +332,7 @@ export interface Database {
     };
     Enums: {
       app_role: AppRole;
+      assignee_visibility: AssigneeVisibility;
       goal_type: GoalTypeRow;
       goal_status: GoalStatusRow;
       task_priority: TaskPriorityRow;

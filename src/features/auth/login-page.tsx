@@ -72,7 +72,13 @@ export function LoginPage() {
 
   useEffect(() => {
     if (!isLoading && isAuthenticated && currentUser) {
-      router.replace(currentUser.role === "department_supervisor" ? "/department" : "/dashboard");
+      router.replace(
+        currentUser.role === "employee"
+          ? "/profile"
+          : currentUser.role === "department_supervisor"
+            ? "/department"
+            : "/dashboard",
+      );
     }
   }, [currentUser, isAuthenticated, isLoading, router]);
 

@@ -98,7 +98,7 @@ npm run db:check   # معاينة ما سيطبق دون تغيير قاعدة �
 npm run db:push    # تطبيق الترحيلات الجديدة فقط
 ```
 
-> ملاحظة: مشروع `mirsad-production` في نسخة العمل الحالية مربوط بالفعل، وتمت مطابقة سجل الترحيلات بتاريخ 2026-07-19. لا تُعد خطوة `login` أو `link` ما دام الربط يعمل.
+> ملاحظة: مشروع `mirsad-production` في نسخة العمل الحالية مربوط بالفعل، وتمت مطابقة سجل الترحيلات حتى `202607200001` بتاريخ 2026-07-20. لا تُعد خطوة `login` أو `link` ما دام الربط يعمل.
 
 #### SQL Editor كخيار احتياطي لمشروع جديد
 
@@ -110,6 +110,7 @@ npm run db:push    # تطبيق الترحيلات الجديدة فقط
 4. `supabase/migrations/202607190001_month_weeks_from_day_one.sql`
 5. `supabase/migrations/202607190002_public_branding.sql`
 6. `supabase/migrations/202607190003_supervisor_soft_delete.sql`
+7. `supabase/migrations/202607200001_employee_department_foundation.sql`
 
 الترحيل الأول ينشئ الجداول والأنواع والدوال والفهارس وسياسات RLS والأقسام السبعة والإعدادات الأساسية. الترحيل الثاني يطابق المخطط مع الواجهة الفعلية. الترحيلان الثالث والرابع يوحدان أسبوع الشهر على التقسيم النهائي: 1–7، 8–14، 15–21، 22–28، ثم 29 إلى نهاية الشهر.
 
@@ -127,6 +128,7 @@ pbcopy < "supabase/migrations/202607140001_month_week_semantics.sql"
 pbcopy < "supabase/migrations/202607190001_month_weeks_from_day_one.sql"
 pbcopy < "supabase/migrations/202607190002_public_branding.sql"
 pbcopy < "supabase/migrations/202607190003_supervisor_soft_delete.sql"
+pbcopy < "supabase/migrations/202607200001_employee_department_foundation.sql"
 ```
 
 لا تُعد تشغيل ترحيل مطبق مسبقًا؛ ابدأ بأول ملف لم يسبق تشغيله.

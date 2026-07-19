@@ -58,7 +58,12 @@ export function mapDepartmentRow(row: DepartmentRow): Department {
   };
 }
 
-export function mapProfileRow(row: ProfileRow): User {
+export function mapProfileRow(
+  row: ProfileRow,
+  departmentIds: readonly string[] = row.department_id ? [row.department_id] : [],
+): User {
+  const memberships = new Set(departmentIds);
+  if (row.department_id) memberships.add(row.department_id);
   return {
     id: row.id,
     fullName: row.full_name,
@@ -66,6 +71,7 @@ export function mapProfileRow(row: ProfileRow): User {
     username: row.username,
     role: row.role,
     departmentId: row.department_id,
+    departmentIds: [...memberships],
     jobTitle: row.job_title ?? undefined,
     avatarUrl: row.avatar_url ?? null,
     isActive: row.is_active,
@@ -169,6 +175,7 @@ export function mapSystemSettingsRow(row: SystemSettingsRow): SystemSettings {
     locale: "ar",
     weekStartsOn: 6,
     goalLimitPerPeriod: row.goal_limit_per_period,
+    supervisorAssigneeVisibility: row.supervisor_assignee_visibility,
     dateFormat: row.date_format,
     archive: {
       autoArchiveEnabled: row.auto_archive_enabled,

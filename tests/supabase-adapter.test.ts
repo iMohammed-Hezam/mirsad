@@ -9,6 +9,7 @@ import {
 import type {
   DepartmentRow,
   GoalRow,
+  ProfileDepartmentRow,
   ProfileRow,
   SystemSettingsRow,
   TaskAssigneeRow,
@@ -87,6 +88,12 @@ const assignee: TaskAssigneeRow = {
   profile_id: profile.id,
   created_at: now,
 };
+const profileDepartment: ProfileDepartmentRow = {
+  id: "profile-department-1",
+  profile_id: profile.id,
+  department_id: department.id,
+  created_at: now,
+};
 const settings: SystemSettingsRow = {
   id: "settings-1",
   singleton: true,
@@ -96,6 +103,7 @@ const settings: SystemSettingsRow = {
   locale: "ar",
   week_starts_on: 6,
   goal_limit_per_period: 15,
+  supervisor_assignee_visibility: "department_only",
   date_format: "yyyy/MM/dd",
   auto_archive_enabled: false,
   archive_after_days: 30,
@@ -110,6 +118,7 @@ function readClient() {
   const tables = {
     departments: [department],
     profiles: [profile],
+    profile_departments: [profileDepartment],
     goals: [goal],
     tasks: [task],
     task_assignees: [assignee],
@@ -171,6 +180,7 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
 
   assert.deepEqual(snapshot.departments.map((item) => item.id), [department.id]);
   assert.deepEqual(snapshot.users.map((item) => item.id), [profile.id]);
+  assert.deepEqual(snapshot.users[0].departmentIds, [department.id]);
   assert.deepEqual(snapshot.goals.map((item) => item.id), [goal.id]);
   assert.deepEqual(snapshot.tasks[0].assigneeIds, [profile.id]);
   assert.equal(snapshot.tasks[0].status, "on_hold");

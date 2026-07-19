@@ -119,6 +119,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       router.replace("/login");
       return;
     }
+    if (currentUser.role === "employee" && pathname !== "/profile") {
+      router.replace("/profile");
+      return;
+    }
     if (pathname.startsWith("/admin") && currentUser.role !== "admin") {
       router.replace(currentUser.role === "department_supervisor" ? "/department" : "/dashboard");
       return;
@@ -153,9 +157,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       ? "مدير النظام"
       : currentUser.role === "management"
         ? "الإدارة العامة"
-        : `مشرف ${supervisorDepartment?.name ?? "القسم"}`;
+        : currentUser.role === "department_supervisor"
+          ? `مشرف ${supervisorDepartment?.name ?? "القسم"}`
+          : "موظف";
   const visibleMainNav =
-    currentUser.role === "department_supervisor"
+    currentUser.role === "employee"
+      ? []
+      : currentUser.role === "department_supervisor"
       ? mainNav
           .filter((item) => item.href !== "/dashboard")
           .map((item) =>

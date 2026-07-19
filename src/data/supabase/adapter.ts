@@ -35,6 +35,7 @@ import type {
   GoalRow,
   GoalUpdate,
   Json,
+  ProfileDepartmentRow,
   ProfileUpdate,
   SystemSettingsUpdate,
   TaskAssigneeInsert,
@@ -139,6 +140,16 @@ function adapterError(operation: string, error: PostgrestError): SupabaseAdapter
     hint: error.hint,
     cause: error,
   });
+}
+
+function membershipData(
+  operation: string,
+  result: { data: ProfileDepartmentRow[] | null; error: PostgrestError | null },
+): ProfileDepartmentRow[] {
+  // يبقي النظام قابلًا للدخول أثناء نشر الكود قبل تطبيق الترحيل بلحظات.
+  if (result.error?.code === "42P01" || result.error?.code === "PGRST205") return [];
+  if (result.error) throw adapterError(operation, result.error);
+  return result.data ?? [];
 }
 
 function requireData<T>(
@@ -311,16 +322,19 @@ export class SupabaseDataAdapter {
       throw new SupabaseAuthenticationError("تعذر التحقق من جلسة المستخدم.", auth.error);
     }
 
-    const response = await this.client
-      .from("profiles")
-      .select("*")
-      .eq("id", auth.data.user.id)
-      .maybeSingle();
+    const [response, membershipsResult] = await Promise.all([
+      this.client.from("profiles").select("*").eq("id", auth.data.user.id).maybeSingle(),
+      this.client
+        .from("profile_departments")
+        .select("*")
+        .eq("profile_id", auth.data.user.id),
+    ]);
     if (response.error) throw adapterError("load-current-profile", response.error);
     if (!response.data || !response.data.is_active) {
       throw new SupabaseAuthenticationError("الحساب غير فعال أو لم تتم تهيئته بعد.");
     }
-    return mapProfileRow(response.data);
+    const memberships = membershipData("load-current-profile-departments", membershipsResult);
+    return mapProfileRow(response.data, memberships.map((row) => row.department_id));
   }
 
   async loadSnapshot(): Promise<SupabaseDataSnapshot> {
@@ -330,6 +344,7 @@ export class SupabaseDataAdapter {
     const [
       departmentsResult,
       profilesResult,
+      profileDepartmentsResult,
       goalsResult,
       tasksResult,
       assigneesResult,
@@ -339,6 +354,7 @@ export class SupabaseDataAdapter {
       await Promise.all([
         this.client.from("departments").select("*").order("display_order"),
         this.client.from("profiles").select("*").order("full_name"),
+        this.client.from("profile_departments").select("*").order("created_at"),
         this.client.from("goals").select("*").order("created_at"),
         this.client.from("tasks").select("*").order("created_at"),
         this.client.from("task_assignees").select("*").order("created_at"),
@@ -353,6 +369,10 @@ export class SupabaseDataAdapter {
 
     const departmentRows = requireData("load-departments", departmentsResult);
     const profileRows = requireData("load-profiles", profilesResult);
+    const profileDepartmentRows = membershipData(
+      "load-profile-departments",
+      profileDepartmentsResult,
+    );
     const goalRows = requireData("load-goals", goalsResult);
     const taskRows = requireData("load-tasks", tasksResult);
     const assigneeRows = requireData("load-task-assignees", assigneesResult);
@@ -379,12 +399,20 @@ export class SupabaseDataAdapter {
     );
     const rawGoals = goalRows.map((row) => mapGoalRow(row));
     const recalculated = recalculateStoreMetrics(rawGoals, rawTasks, applicationNow);
-    const users = profileRows.map(mapProfileRow);
+    const departmentsByProfile = new Map<string, string[]>();
+    for (const row of profileDepartmentRows) {
+      const ids = departmentsByProfile.get(row.profile_id) ?? [];
+      ids.push(row.department_id);
+      departmentsByProfile.set(row.profile_id, ids);
+    }
+    const users = profileRows.map((row) =>
+      mapProfileRow(row, departmentsByProfile.get(row.id)),
+    );
 
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 1,
+      schemaVersion: 3,
       currentUser,
       users,
       departments: departmentRows.map(mapDepartmentRow),
@@ -509,10 +537,14 @@ export class SupabaseDataAdapter {
   }
 
   async getUser(id: string): Promise<User> {
-    const response = await this.client.from("profiles").select("*").eq("id", id).maybeSingle();
+    const [response, membershipsResult] = await Promise.all([
+      this.client.from("profiles").select("*").eq("id", id).maybeSingle(),
+      this.client.from("profile_departments").select("*").eq("profile_id", id),
+    ]);
     if (response.error) throw adapterError("get-user", response.error);
     if (!response.data) throw new SupabaseNotFoundError("get-user", "المستخدم");
-    return mapProfileRow(response.data);
+    const memberships = membershipData("get-user-departments", membershipsResult);
+    return mapProfileRow(response.data, memberships.map((row) => row.department_id));
   }
 
   async createUser(input: CreateUserInput): Promise<User> {
@@ -536,7 +568,9 @@ export class SupabaseDataAdapter {
           jobTitle: input.jobTitle?.trim() || undefined,
           role: input.role,
           departmentId:
-            input.role === "department_supervisor" ? input.departmentId : null,
+            input.role === "department_supervisor" || input.role === "employee"
+              ? input.departmentId
+              : null,
         }),
       });
     } catch (error) {
@@ -590,13 +624,13 @@ export class SupabaseDataAdapter {
 
     const role = input.role ?? existing.role;
     const departmentId =
-      role === "department_supervisor"
+      role === "department_supervisor" || role === "employee"
         ? input.departmentId === undefined
           ? existing.departmentId
           : input.departmentId
         : null;
-    if (role === "department_supervisor" && !departmentId) {
-      throw new SupabaseValidationError("update-user", "القسم مطلوب لمشرف القسم.");
+    if ((role === "department_supervisor" || role === "employee") && !departmentId) {
+      throw new SupabaseValidationError("update-user", "القسم الأساسي مطلوب للمشرف والموظف.");
     }
 
     const payload: ProfileUpdate = { role, department_id: departmentId };
@@ -1094,6 +1128,9 @@ export class SupabaseDataAdapter {
     if (input.locale !== undefined) payload.locale = input.locale;
     if (input.weekStartsOn !== undefined) payload.week_starts_on = input.weekStartsOn;
     if (input.goalLimitPerPeriod !== undefined) payload.goal_limit_per_period = input.goalLimitPerPeriod;
+    if (input.supervisorAssigneeVisibility !== undefined) {
+      payload.supervisor_assignee_visibility = input.supervisorAssigneeVisibility;
+    }
     if (input.dateFormat !== undefined) payload.date_format = nonEmpty(input.dateFormat, "تنسيق التاريخ");
     if (input.slackEnabled !== undefined) payload.slack_enabled = input.slackEnabled;
     if (input.version !== undefined) payload.version = nonEmpty(input.version, "الإصدار");

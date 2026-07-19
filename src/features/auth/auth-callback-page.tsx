@@ -95,7 +95,8 @@ function toArabicPasswordError(error: unknown): string {
   return "تعذر حفظ كلمة المرور. تحقق من الاتصال وحاول مجددًا.";
 }
 
-function destinationFor(user: User): "/dashboard" | "/department" {
+function destinationFor(user: User): "/dashboard" | "/department" | "/profile" {
+  if (user.role === "employee") return "/profile";
   return user.role === "department_supervisor" ? "/department" : "/dashboard";
 }
 
@@ -118,7 +119,7 @@ export function AuthCallbackPage() {
   const [stage, setStage] = useState<CallbackStage>("loading");
   const [errorMessage, setErrorMessage] = useState("");
   const [successDestination, setSuccessDestination] = useState<
-    "/dashboard" | "/department" | null
+    "/dashboard" | "/department" | "/profile" | null
   >(null);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmation, setShowConfirmation] = useState(false);

@@ -97,7 +97,7 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2) &&
+    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3) &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -122,7 +122,22 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
     }
   });
   const recalculated = recalculateStoreMetrics(normalizedGoals, store.tasks, now);
-  return { ...store, schemaVersion: 2, goals: recalculated.goals, tasks: recalculated.tasks };
+  const users = store.users.map((user) => ({
+    ...user,
+    departmentIds: [...new Set(user.departmentIds ?? (user.departmentId ? [user.departmentId] : []))],
+  }));
+  return {
+    ...store,
+    schemaVersion: 3,
+    users,
+    goals: recalculated.goals,
+    tasks: recalculated.tasks,
+    settings: {
+      ...store.settings,
+      supervisorAssigneeVisibility:
+        store.settings.supervisorAssigneeVisibility ?? "department_only",
+    },
+  };
 }
 
 function createId(prefix: string): string {
@@ -458,7 +473,7 @@ export function DataProvider({
       throw new AuthorizationError();
     }
     return storeRef.current.users.filter(
-      (user) => user.departmentId === departmentId && user.isActive,
+      (user) => user.departmentIds.includes(departmentId) && user.isActive,
     );
   }
 
@@ -524,7 +539,7 @@ export function DataProvider({
       (user) =>
         user.id === candidate.ownerId && (!requireActiveOwner || user.isActive),
     );
-    if (!owner || owner.departmentId !== candidate.departmentId) {
+    if (!owner || !owner.departmentIds.includes(candidate.departmentId)) {
       throw new ValidationError("يجب اختيار مسؤول فعال من القسم نفسه");
     }
 
@@ -713,7 +728,7 @@ export function DataProvider({
         (user) =>
           user.id === id &&
           (!requireActiveAssignees || user.isActive) &&
-          user.departmentId === candidate.departmentId,
+          user.departmentIds.includes(candidate.departmentId),
       ),
     );
     if (!assigneesAreValid) {
@@ -866,11 +881,11 @@ export function DataProvider({
     ) {
       throw new ValidationError("اسم المستخدم مستخدم بالفعل");
     }
-    if (input.role === "department_supervisor") {
+    if (input.role === "department_supervisor" || input.role === "employee") {
       const department = storeRef.current.departments.find(
         (item) => item.id === input.departmentId && item.isActive,
       );
-      if (!department) throw new ValidationError("يجب اختيار قسم فعال للمشرف");
+      if (!department) throw new ValidationError("يجب اختيار قسم أساسي فعال للمشرف أو الموظف");
     }
   }
 
@@ -886,7 +901,14 @@ export function DataProvider({
       email: input.email.trim().toLowerCase(),
       username: input.username.trim().toLowerCase(),
       role: input.role,
-      departmentId: input.role === "department_supervisor" ? input.departmentId : null,
+      departmentId:
+        input.role === "department_supervisor" || input.role === "employee"
+          ? input.departmentId
+          : null,
+      departmentIds:
+        (input.role === "department_supervisor" || input.role === "employee") && input.departmentId
+          ? [input.departmentId]
+          : [],
       jobTitle: input.jobTitle?.trim(),
       avatarUrl: input.avatarUrl ?? null,
       isActive: input.isActive ?? true,
@@ -912,9 +934,18 @@ export function DataProvider({
       username: input.username?.trim().toLowerCase() ?? existing.username,
       role,
       departmentId:
-        role === "department_supervisor"
+        role === "department_supervisor" || role === "employee"
           ? (input.departmentId ?? existing.departmentId)
           : null,
+      departmentIds:
+        role === "department_supervisor" || role === "employee"
+          ? [
+              ...new Set([
+                ...(existing.departmentIds ?? []),
+                input.departmentId ?? existing.departmentId,
+              ].filter((value): value is string => Boolean(value))),
+            ]
+          : [],
       jobTitle: input.jobTitle?.trim() ?? existing.jobTitle,
       updatedAt: nowIso(),
     };

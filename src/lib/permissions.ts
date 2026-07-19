@@ -50,11 +50,14 @@ const SUPERVISOR_PERMISSIONS = [
   "reports:export",
   "archive:view",
 ] as const satisfies readonly Permission[];
+// تبقى صلاحيات الموظف مغلقة حتى تُبنى واجهة «مهامي» وفحوص الإسناد.
+const EMPLOYEE_PERMISSIONS = [] as const satisfies readonly Permission[];
 
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
   admin: ADMIN_PERMISSIONS,
   management: MANAGEMENT_PERMISSIONS,
   department_supervisor: SUPERVISOR_PERMISSIONS,
+  employee: EMPLOYEE_PERMISSIONS,
 };
 
 export const ADMIN_ONLY_ROUTES = [
@@ -168,20 +171,27 @@ export function filterAccessibleDepartments(
   if (user.role === "department_supervisor") {
     return departments.filter((department) => department.id === user.departmentId);
   }
+  if (user.role === "employee") {
+    return departments.filter((department) => user.departmentIds.includes(department.id));
+  }
   return [...departments];
 }
 
 export function filterAccessibleUsers(user: User | null, users: readonly User[]): User[] {
   if (!user?.isActive) return [];
   if (user.role === "department_supervisor") {
-    return users.filter((candidate) => candidate.departmentId === user.departmentId);
+    return users.filter((candidate) =>
+      user.departmentId ? candidate.departmentIds.includes(user.departmentId) : false,
+    );
   }
+  if (user.role === "employee") return users.filter((candidate) => candidate.id === user.id);
   return [...users];
 }
 
 /** مساعد للـ middleware أو التخطيط؛ لا يغني عن فحص الخادم في وضع Supabase. */
 export function canAccessRoute(user: User | null | undefined, pathname: string): boolean {
   if (!user?.isActive) return false;
+  if (user.role === "employee") return pathname === "/profile";
   if (ADMIN_ONLY_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
     return user.role === "admin";
   }
