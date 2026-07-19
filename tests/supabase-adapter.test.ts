@@ -1,0 +1,226 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  createSupabaseDataAdapter,
+  SupabaseValidationError,
+  type MirsadSupabaseClient,
+} from "../src/data/supabase/adapter";
+import type {
+  DepartmentRow,
+  GoalRow,
+  ProfileRow,
+  SystemSettingsRow,
+  TaskAssigneeRow,
+  TaskRow,
+} from "../src/data/supabase/database";
+import { mapDatabaseTaskStatus, mapTaskStatusToDatabase } from "../src/data/supabase/mappers";
+
+const now = "2026-07-14T08:00:00.000Z";
+const department: DepartmentRow = {
+  id: "department-1",
+  name: "التقني",
+  slug: "technology",
+  description: "الأنظمة",
+  color: "#2F80ED",
+  is_active: true,
+  display_order: 1,
+  created_at: now,
+  updated_at: now,
+};
+const profile: ProfileRow = {
+  id: "user-1",
+  full_name: "مدير النظام",
+  email: "admin@example.com",
+  username: "admin",
+  role: "admin",
+  department_id: null,
+  job_title: null,
+  avatar_url: null,
+  is_active: true,
+  last_login_at: now,
+  created_at: now,
+  updated_at: now,
+};
+const goal: GoalRow = {
+  id: "goal-1",
+  title: "معالجة البلاغات",
+  description: "",
+  goal_type: "monthly",
+  year: 2026,
+  quarter: 3,
+  month: 7,
+  week_number: null,
+  department_id: department.id,
+  owner_id: profile.id,
+  parent_goal_id: null,
+  start_date: "2026-07-01",
+  end_date: "2026-07-31",
+  status: "in_progress",
+  archived_at: null,
+  deleted_at: null,
+  created_by: profile.id,
+  created_at: now,
+  updated_at: now,
+};
+const task: TaskRow = {
+  id: "task-1",
+  title: "مراجعة البلاغات",
+  notes: "",
+  department_id: department.id,
+  goal_id: goal.id,
+  planned_date: "2026-07-14",
+  due_date: "2026-07-15",
+  priority: "high",
+  status: "paused",
+  completed_at: null,
+  completion_delay_days: 0,
+  archived_at: null,
+  deleted_at: null,
+  created_by: profile.id,
+  created_at: now,
+  updated_at: now,
+};
+const assignee: TaskAssigneeRow = {
+  id: "assignment-1",
+  task_id: task.id,
+  profile_id: profile.id,
+  created_at: now,
+};
+const settings: SystemSettingsRow = {
+  id: "settings-1",
+  singleton: true,
+  system_name: "مِرصد",
+  company_name: "الشركة",
+  timezone: "Asia/Riyadh",
+  locale: "ar",
+  week_starts_on: 6,
+  goal_limit_per_period: 15,
+  date_format: "yyyy/MM/dd",
+  auto_archive_enabled: false,
+  archive_after_days: 30,
+  slack_enabled: false,
+  slack_notification_events: {},
+  version: "1.0.0",
+  created_at: now,
+  updated_at: now,
+};
+
+function readClient() {
+  const tables = {
+    departments: [department],
+    profiles: [profile],
+    goals: [goal],
+    tasks: [task],
+    task_assignees: [assignee],
+    system_settings: [settings],
+  };
+  const rpcCalls: string[] = [];
+  const client = {
+    auth: {
+      getUser: async () => ({ data: { user: { id: profile.id } }, error: null }),
+    },
+    from(table: keyof typeof tables) {
+      const filters: Record<string, unknown> = {};
+      const query = {
+        select: () => query,
+        eq: (column: string, value: unknown) => {
+          filters[column] = value;
+          return query;
+        },
+        order: () => query,
+        limit: () => query,
+        maybeSingle: async () => {
+          const rows = tables[table].filter((row) =>
+            Object.entries(filters).every(
+              ([column, value]) => (row as unknown as Record<string, unknown>)[column] === value,
+            ),
+          );
+          return { data: rows[0] ?? null, error: null };
+        },
+        then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
+          const rows = tables[table].filter((row) =>
+            Object.entries(filters).every(
+              ([column, value]) => (row as unknown as Record<string, unknown>)[column] === value,
+            ),
+          );
+          return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+        },
+      };
+      return query;
+    },
+    rpc(name: string) {
+      rpcCalls.push(name);
+      const data =
+        name === "app_current_date"
+          ? "2026-07-14"
+          : name === "get_public_branding"
+            ? [{ system_name: "مِرصد", company_name: "الشركة" }]
+            : name === "soft_delete_goal" || name === "soft_delete_task"
+              ? true
+            : 0;
+      return Promise.resolve({ data, error: null });
+    },
+  };
+  return { client: client as unknown as MirsadSupabaseClient, rpcCalls };
+}
+
+test("loadSnapshot maps each Promise result to the correct collection", async () => {
+  const { client } = readClient();
+  const snapshot = await createSupabaseDataAdapter(client).loadSnapshot();
+
+  assert.deepEqual(snapshot.departments.map((item) => item.id), [department.id]);
+  assert.deepEqual(snapshot.users.map((item) => item.id), [profile.id]);
+  assert.deepEqual(snapshot.goals.map((item) => item.id), [goal.id]);
+  assert.deepEqual(snapshot.tasks[0].assigneeIds, [profile.id]);
+  assert.equal(snapshot.tasks[0].status, "on_hold");
+  assert.equal(snapshot.currentUser.id, profile.id);
+});
+
+test("task status mapper supports databases before and after the enum rename", () => {
+  assert.equal(mapDatabaseTaskStatus("paused"), "on_hold");
+  assert.equal(mapDatabaseTaskStatus("on_hold"), "on_hold");
+  assert.equal(mapTaskStatusToDatabase("on_hold", "paused"), "paused");
+  assert.equal(mapTaskStatusToDatabase("on_hold", "on_hold"), "on_hold");
+});
+
+test("public branding exposes only the names needed before login", async () => {
+  const { client } = readClient();
+  const branding = await createSupabaseDataAdapter(client).getPublicBranding();
+  assert.deepEqual(branding, { systemName: "مِرصد", companyName: "الشركة" });
+});
+
+test("soft delete uses permission-checked RPCs for goals and tasks", async () => {
+  const { client, rpcCalls } = readClient();
+  const adapter = createSupabaseDataAdapter(client);
+  await adapter.deleteGoal(goal.id);
+  await adapter.deleteTask(task.id);
+  assert.deepEqual(rpcCalls, ["soft_delete_goal", "soft_delete_task"]);
+});
+
+test("invalid calendar dates fail before any database request", async () => {
+  const adapter = createSupabaseDataAdapter({} as MirsadSupabaseClient);
+  await assert.rejects(
+    adapter.createTask({
+      title: "مهمة صالحة",
+      plannedDate: "2026-02-31",
+      dueDate: "2026-03-01",
+      departmentId: department.id,
+      assigneeIds: [profile.id],
+      priority: "medium",
+    }),
+    SupabaseValidationError,
+  );
+});
+
+test("non-admin snapshot refresh does not invoke admin-only mutation RPCs", async () => {
+  const { client, rpcCalls } = readClient();
+  profile.role = "management";
+  try {
+    const result = await createSupabaseDataAdapter(client).refreshDerivedStatuses();
+    assert.deepEqual(result, { goals: 0, tasks: 0 });
+    assert.deepEqual(rpcCalls, []);
+  } finally {
+    profile.role = "admin";
+  }
+});

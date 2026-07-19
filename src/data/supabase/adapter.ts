@@ -1,0 +1,1153 @@
+import type {
+  PostgrestError,
+  SupabaseClient,
+} from "@supabase/supabase-js";
+
+import {
+  getQuarterForMonth,
+  getMonthWeekPeriod,
+  recalculateStoreMetrics,
+} from "../../lib/calculations";
+import type {
+  CreateDepartmentInput,
+  CreateGoalInput,
+  CreateTaskInput,
+  CreateUserInput,
+  DataStore,
+  Department,
+  Goal,
+  GoalType,
+  SystemSettings,
+  Task,
+  TaskStatus,
+  UpdateDepartmentInput,
+  UpdateGoalInput,
+  UpdateSystemSettingsInput,
+  UpdateTaskInput,
+  UpdateUserInput,
+  User,
+} from "../../types";
+import type {
+  Database,
+  DepartmentInsert,
+  DepartmentUpdate,
+  GoalInsert,
+  GoalRow,
+  GoalUpdate,
+  Json,
+  ProfileUpdate,
+  SystemSettingsUpdate,
+  TaskAssigneeInsert,
+  TaskInsert,
+  TaskRow,
+  TaskUpdate,
+} from "./database";
+import {
+  mapDepartmentRow,
+  mapGoalRow,
+  mapProfileRow,
+  mapSystemSettingsRow,
+  mapTaskRow,
+  mapTaskStatusToDatabase,
+} from "./mappers";
+
+export type MirsadSupabaseClient = SupabaseClient<Database>;
+
+export interface SupabaseDataSnapshot extends DataStore {
+  currentUser: User;
+}
+
+export interface PublicBranding {
+  systemName: string;
+  companyName: string;
+}
+
+export type SupabaseAdapterFetch = (
+  input: RequestInfo | URL,
+  init?: RequestInit,
+) => Promise<Response>;
+
+export interface SupabaseAdapterOptions {
+  inviteEndpoint?: string;
+  fetcher?: SupabaseAdapterFetch;
+  now?: () => Date;
+}
+
+export class SupabaseAdapterError extends Error {
+  readonly operation: string;
+  readonly code?: string;
+  readonly details?: string;
+  readonly hint?: string;
+  readonly cause?: unknown;
+
+  constructor(
+    operation: string,
+    message: string,
+    metadata: {
+      code?: string;
+      details?: string;
+      hint?: string;
+      cause?: unknown;
+    } = {},
+  ) {
+    super(message);
+    this.name = "SupabaseAdapterError";
+    this.operation = operation;
+    this.code = metadata.code;
+    this.details = metadata.details;
+    this.hint = metadata.hint;
+    this.cause = metadata.cause;
+  }
+}
+
+export class SupabaseAuthenticationError extends SupabaseAdapterError {
+  constructor(message = "يلزم تسجيل الدخول للمتابعة.", cause?: unknown) {
+    super("authenticate", message, { cause });
+    this.name = "SupabaseAuthenticationError";
+  }
+}
+
+export class SupabaseNotFoundError extends SupabaseAdapterError {
+  constructor(operation: string, entity: string) {
+    super(operation, `${entity} غير موجود أو لا تملك صلاحية الوصول إليه.`, {
+      code: "NOT_FOUND",
+    });
+    this.name = "SupabaseNotFoundError";
+  }
+}
+
+export class SupabaseValidationError extends SupabaseAdapterError {
+  constructor(operation: string, message: string) {
+    super(operation, message, { code: "VALIDATION_ERROR" });
+    this.name = "SupabaseValidationError";
+  }
+}
+
+function adapterError(operation: string, error: PostgrestError): SupabaseAdapterError {
+  let message = "تعذر تنفيذ العملية في قاعدة البيانات.";
+
+  if (/\p{Script=Arabic}/u.test(error.message)) message = error.message;
+  else if (error.code === "42501") message = "ليس لديك صلاحية لتنفيذ هذه العملية.";
+  else if (error.code === "23505") message = "توجد قيمة مكررة مسجلة مسبقًا.";
+  else if (error.code === "23503") message = "لا يمكن تنفيذ العملية لارتباط السجل ببيانات أخرى.";
+  else if (error.code === "23514") message = "إحدى القيم لا تطابق قواعد النظام.";
+  else if (error.code === "PGRST116") message = "السجل غير موجود أو غير متاح.";
+
+  return new SupabaseAdapterError(operation, message, {
+    code: error.code,
+    details: error.details,
+    hint: error.hint,
+    cause: error,
+  });
+}
+
+function requireData<T>(
+  operation: string,
+  response: { data: T | null; error: PostgrestError | null },
+): T {
+  if (response.error) throw adapterError(operation, response.error);
+  if (response.data === null) {
+    throw new SupabaseAdapterError(operation, "لم تُرجع قاعدة البيانات نتيجة متوقعة.");
+  }
+  return response.data;
+}
+
+function dateOnly(value: string, field: string): string {
+  const result = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(result)) {
+    throw new SupabaseValidationError("validate-date", `${field} غير صالح.`);
+  }
+
+  // A regular expression alone accepts impossible values such as
+  // 2026-02-31. Validate the calendar parts before sending them to Postgres so
+  // the UI receives a stable Arabic validation error instead of a driver
+  // error whose wording varies by database version.
+  const [year, month, day] = result.split("-").map(Number);
+  const calendarDate = new Date(Date.UTC(year, month - 1, day));
+  if (
+    calendarDate.getUTCFullYear() !== year ||
+    calendarDate.getUTCMonth() !== month - 1 ||
+    calendarDate.getUTCDate() !== day
+  ) {
+    throw new SupabaseValidationError("validate-date", `${field} غير صالح.`);
+  }
+  return result;
+}
+
+function nonEmpty(value: string, field: string): string {
+  const result = value.trim();
+  if (!result) throw new SupabaseValidationError("validate", `${field} مطلوب.`);
+  return result;
+}
+
+function slugify(value: string): string {
+  return value
+    .normalize("NFKD")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 80);
+}
+
+function generatedSlug(): string {
+  const suffix =
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID().slice(0, 12)
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  return `department-${suffix}`;
+}
+
+function dateAtLocalNoon(value: string): Date {
+  const normalized = dateOnly(value, "تاريخ النظام");
+  const [year, month, day] = normalized.split("-").map(Number);
+  return new Date(year, month - 1, day, 12, 0, 0, 0);
+}
+
+function uniqueIds(ids: readonly string[]): string[] {
+  return [...new Set(ids.filter(Boolean))];
+}
+
+interface GoalPeriodInput {
+  type: GoalType;
+  startDate: string;
+  quarter?: 1 | 2 | 3 | 4 | null;
+  month?: number | null;
+  weekNumber?: number | null;
+}
+
+function normalizeGoalPeriod(input: GoalPeriodInput): {
+  quarter: 1 | 2 | 3 | 4 | null;
+  month: number | null;
+  weekNumber: number | null;
+} {
+  const startDate = dateOnly(input.startDate, "تاريخ البداية");
+  const startMonth = Number(startDate.slice(5, 7));
+  const month = input.month ?? startMonth;
+
+  if (input.type === "annual") {
+    return { quarter: null, month: null, weekNumber: null };
+  }
+  if (input.type === "quarterly") {
+    return {
+      quarter: input.quarter ?? getQuarterForMonth(startMonth),
+      month: null,
+      weekNumber: null,
+    };
+  }
+  if (input.type === "monthly") {
+    return {
+      quarter: getQuarterForMonth(month),
+      month,
+      weekNumber: null,
+    };
+  }
+  const period = getMonthWeekPeriod(startDate);
+  return {
+    quarter: getQuarterForMonth(period.month),
+    month: period.month,
+    weekNumber: period.weekNumber,
+  };
+}
+
+function isLegacyOnHoldError(error: PostgrestError | null): boolean {
+  return Boolean(
+    error &&
+      error.code === "22P02" &&
+      /task_status|on_hold|enum/i.test(`${error.message} ${error.details ?? ""}`),
+  );
+}
+
+interface InviteResponse {
+  error?: string;
+  user?: { id?: string };
+}
+
+async function responseJson(response: Response): Promise<InviteResponse> {
+  try {
+    return (await response.json()) as InviteResponse;
+  } catch {
+    return {};
+  }
+}
+
+export class SupabaseDataAdapter {
+  private readonly client: MirsadSupabaseClient;
+  private readonly inviteEndpoint: string;
+  private readonly fetcher: SupabaseAdapterFetch;
+  private readonly now: () => Date;
+  private onHoldDatabaseValue: "on_hold" | "paused" = "on_hold";
+
+  constructor(client: MirsadSupabaseClient, options: SupabaseAdapterOptions = {}) {
+    this.client = client;
+    this.inviteEndpoint = options.inviteEndpoint ?? "/api/admin/invite";
+    this.fetcher =
+      options.fetcher ??
+      ((input, init) => {
+        if (typeof fetch === "undefined") {
+          throw new SupabaseAdapterError(
+            "invite-user",
+            "يجب توفير fetcher عند استخدام المحول خارج المتصفح.",
+          );
+        }
+        return fetch(input, init);
+      });
+    this.now = options.now ?? (() => new Date());
+  }
+
+  private nowIso(): string {
+    return this.now().toISOString();
+  }
+
+  async getCurrentProfile(): Promise<User | null> {
+    const auth = await this.client.auth.getUser();
+    if (!auth.data.user) {
+      if (auth.error && auth.error.name !== "AuthSessionMissingError") {
+        throw new SupabaseAuthenticationError("تعذر التحقق من جلسة المستخدم.", auth.error);
+      }
+      return null;
+    }
+    if (auth.error) {
+      throw new SupabaseAuthenticationError("تعذر التحقق من جلسة المستخدم.", auth.error);
+    }
+
+    const response = await this.client
+      .from("profiles")
+      .select("*")
+      .eq("id", auth.data.user.id)
+      .maybeSingle();
+    if (response.error) throw adapterError("load-current-profile", response.error);
+    if (!response.data || !response.data.is_active) {
+      throw new SupabaseAuthenticationError("الحساب غير فعال أو لم تتم تهيئته بعد.");
+    }
+    return mapProfileRow(response.data);
+  }
+
+  async loadSnapshot(): Promise<SupabaseDataSnapshot> {
+    const currentUser = await this.getCurrentProfile();
+    if (!currentUser) throw new SupabaseAuthenticationError();
+
+    const [
+      departmentsResult,
+      profilesResult,
+      goalsResult,
+      tasksResult,
+      assigneesResult,
+      settingsResult,
+      currentDateResult,
+    ] =
+      await Promise.all([
+        this.client.from("departments").select("*").order("display_order"),
+        this.client.from("profiles").select("*").order("full_name"),
+        this.client.from("goals").select("*").order("created_at"),
+        this.client.from("tasks").select("*").order("created_at"),
+        this.client.from("task_assignees").select("*").order("created_at"),
+        this.client
+          .from("system_settings")
+          .select("*")
+          .eq("singleton", true)
+          .limit(1)
+          .maybeSingle(),
+        this.client.rpc("app_current_date"),
+      ]);
+
+    const departmentRows = requireData("load-departments", departmentsResult);
+    const profileRows = requireData("load-profiles", profilesResult);
+    const goalRows = requireData("load-goals", goalsResult);
+    const taskRows = requireData("load-tasks", tasksResult);
+    const assigneeRows = requireData("load-task-assignees", assigneesResult);
+    const settingsRow = requireData("load-settings", settingsResult);
+    const applicationNow = dateAtLocalNoon(
+      requireData("load-application-date", currentDateResult),
+    );
+
+    if (taskRows.some((row) => row.status === "paused")) {
+      this.onHoldDatabaseValue = "paused";
+    } else if (taskRows.some((row) => row.status === "on_hold")) {
+      this.onHoldDatabaseValue = "on_hold";
+    }
+
+    const assigneesByTask = new Map<string, string[]>();
+    for (const row of assigneeRows) {
+      const ids = assigneesByTask.get(row.task_id) ?? [];
+      ids.push(row.profile_id);
+      assigneesByTask.set(row.task_id, ids);
+    }
+
+    const rawTasks = taskRows.map((row) =>
+      mapTaskRow(row, assigneesByTask.get(row.id) ?? []),
+    );
+    const rawGoals = goalRows.map((row) => mapGoalRow(row));
+    const recalculated = recalculateStoreMetrics(rawGoals, rawTasks, applicationNow);
+    const users = profileRows.map(mapProfileRow);
+
+    if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
+
+    return {
+      schemaVersion: 1,
+      currentUser,
+      users,
+      departments: departmentRows.map(mapDepartmentRow),
+      goals: recalculated.goals,
+      tasks: recalculated.tasks,
+      settings: mapSystemSettingsRow(settingsRow),
+    };
+  }
+
+  async getDepartment(id: string): Promise<Department> {
+    const response = await this.client
+      .from("departments")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
+    if (response.error) throw adapterError("get-department", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("get-department", "القسم");
+    return mapDepartmentRow(response.data);
+  }
+
+  async createDepartment(input: CreateDepartmentInput): Promise<Department> {
+    const name = nonEmpty(input.name, "اسم القسم");
+    const requestedSlug = input.slug === undefined ? slugify(name) : slugify(input.slug);
+    if (input.slug !== undefined && !requestedSlug) {
+      throw new SupabaseValidationError("create-department", "المعرّف المختصر غير صالح.");
+    }
+
+    let displayOrder = input.displayOrder;
+    if (displayOrder === undefined) {
+      const last = await this.client
+        .from("departments")
+        .select("display_order")
+        .order("display_order", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (last.error) throw adapterError("get-department-order", last.error);
+      displayOrder = (last.data?.display_order ?? 0) + 1;
+    }
+
+    const payload: DepartmentInsert = {
+      name,
+      slug: requestedSlug || generatedSlug(),
+      description: input.description?.trim() || null,
+      color: input.color ?? null,
+      is_active: input.isActive ?? true,
+      display_order: displayOrder,
+    };
+    const response = await this.client
+      .from("departments")
+      .insert(payload)
+      .select("*")
+      .single();
+    return mapDepartmentRow(requireData("create-department", response));
+  }
+
+  async updateDepartment(
+    id: string,
+    input: UpdateDepartmentInput,
+  ): Promise<Department> {
+    const payload: DepartmentUpdate = {};
+    if (input.name !== undefined) payload.name = nonEmpty(input.name, "اسم القسم");
+    if (input.slug !== undefined) {
+      payload.slug = slugify(input.slug);
+      if (!payload.slug) {
+        throw new SupabaseValidationError("update-department", "المعرّف المختصر غير صالح.");
+      }
+    }
+    if (input.description !== undefined) payload.description = input.description.trim() || null;
+    if (input.color !== undefined) payload.color = input.color || null;
+    if (input.isActive !== undefined) payload.is_active = input.isActive;
+    if (input.displayOrder !== undefined) payload.display_order = input.displayOrder;
+
+    if (Object.keys(payload).length === 0) return this.getDepartment(id);
+    const response = await this.client
+      .from("departments")
+      .update(payload)
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (response.error) throw adapterError("update-department", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("update-department", "القسم");
+    return mapDepartmentRow(response.data);
+  }
+
+  setDepartmentActive(id: string, isActive: boolean): Promise<Department> {
+    return this.updateDepartment(id, { isActive });
+  }
+
+  async reorderDepartments(orderedIds: readonly string[]): Promise<Department[]> {
+    if (new Set(orderedIds).size !== orderedIds.length) {
+      throw new SupabaseValidationError("reorder-departments", "ترتيب الأقسام يحتوي على تكرار.");
+    }
+    const response = await this.client.from("departments").select("*").order("display_order");
+    const rows = requireData("load-departments-for-order", response);
+    const known = new Set(rows.map((row) => row.id));
+    if (orderedIds.some((id) => !known.has(id))) {
+      throw new SupabaseValidationError("reorder-departments", "ترتيب الأقسام غير صالح.");
+    }
+    const finalIds = [
+      ...orderedIds,
+      ...rows.map((row) => row.id).filter((id) => !orderedIds.includes(id)),
+    ];
+    const updates = await Promise.all(
+      finalIds.map((id, index) =>
+        this.client.from("departments").update({ display_order: index + 1 }).eq("id", id),
+      ),
+    );
+    const failed = updates.find((item) => item.error);
+    if (failed?.error) {
+      await Promise.all(
+        rows.map((row) =>
+          this.client
+            .from("departments")
+            .update({ display_order: row.display_order })
+            .eq("id", row.id),
+        ),
+      );
+      throw adapterError("reorder-departments", failed.error);
+    }
+    const reloaded = await this.client.from("departments").select("*").order("display_order");
+    return requireData("reload-departments", reloaded).map(mapDepartmentRow);
+  }
+
+  async getUser(id: string): Promise<User> {
+    const response = await this.client.from("profiles").select("*").eq("id", id).maybeSingle();
+    if (response.error) throw adapterError("get-user", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("get-user", "المستخدم");
+    return mapProfileRow(response.data);
+  }
+
+  async createUser(input: CreateUserInput): Promise<User> {
+    const session = await this.client.auth.getSession();
+    if (session.error || !session.data.session?.access_token) {
+      throw new SupabaseAuthenticationError("يلزم تسجيل الدخول كمدير لإرسال الدعوة.", session.error);
+    }
+
+    let response: Response;
+    try {
+      response = await this.fetcher(this.inviteEndpoint, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.data.session.access_token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          email: input.email.trim().toLowerCase(),
+          fullName: nonEmpty(input.fullName, "الاسم الكامل"),
+          username: nonEmpty(input.username, "اسم المستخدم"),
+          jobTitle: input.jobTitle?.trim() || undefined,
+          role: input.role,
+          departmentId:
+            input.role === "department_supervisor" ? input.departmentId : null,
+        }),
+      });
+    } catch (error) {
+      if (error instanceof SupabaseAdapterError) throw error;
+      throw new SupabaseAdapterError("invite-user", "تعذر الاتصال بخدمة الدعوات.", {
+        cause: error,
+      });
+    }
+
+    const body = await responseJson(response);
+    if (!response.ok || !body.user?.id) {
+      throw new SupabaseAdapterError(
+        "invite-user",
+        body.error || "تعذر إرسال دعوة المستخدم.",
+        { code: `HTTP_${response.status}` },
+      );
+    }
+
+    const extras: ProfileUpdate = {};
+    if (input.jobTitle !== undefined) extras.job_title = input.jobTitle.trim() || null;
+    if (input.avatarUrl !== undefined) extras.avatar_url = input.avatarUrl;
+    if (input.isActive !== undefined) extras.is_active = input.isActive;
+
+    if (Object.keys(extras).length > 0) {
+      const updated = await this.client
+        .from("profiles")
+        .update(extras)
+        .eq("id", body.user.id)
+        .select("*")
+        .maybeSingle();
+      if (updated.error) throw adapterError("finalize-invited-user", updated.error);
+      if (updated.data) return mapProfileRow(updated.data);
+    }
+    return this.getUser(body.user.id);
+  }
+
+  async updateUser(id: string, input: UpdateUserInput): Promise<User> {
+    const existing = await this.getUser(id);
+    if (input.email !== undefined && input.email.trim().toLowerCase() !== existing.email.toLowerCase()) {
+      throw new SupabaseValidationError(
+        "update-user",
+        "تغيير البريد يتطلب مسارًا خادميًا يحدّث حساب الدخول أولًا.",
+      );
+    }
+    if (input.isActive === false) {
+      const session = await this.client.auth.getSession();
+      if (session.data.session?.user.id === id) {
+        throw new SupabaseValidationError("update-user", "لا يمكنك تعطيل حسابك الحالي.");
+      }
+    }
+
+    const role = input.role ?? existing.role;
+    const departmentId =
+      role === "department_supervisor"
+        ? input.departmentId === undefined
+          ? existing.departmentId
+          : input.departmentId
+        : null;
+    if (role === "department_supervisor" && !departmentId) {
+      throw new SupabaseValidationError("update-user", "القسم مطلوب لمشرف القسم.");
+    }
+
+    const payload: ProfileUpdate = { role, department_id: departmentId };
+    if (input.fullName !== undefined) payload.full_name = nonEmpty(input.fullName, "الاسم الكامل");
+    if (input.username !== undefined) payload.username = nonEmpty(input.username, "اسم المستخدم").toLowerCase();
+    if (input.jobTitle !== undefined) payload.job_title = input.jobTitle.trim() || null;
+    if (input.avatarUrl !== undefined) payload.avatar_url = input.avatarUrl;
+    if (input.isActive !== undefined) payload.is_active = input.isActive;
+
+    const response = await this.client
+      .from("profiles")
+      .update(payload)
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (response.error) throw adapterError("update-user", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("update-user", "المستخدم");
+    return mapProfileRow(response.data);
+  }
+
+  setUserActive(id: string, isActive: boolean): Promise<User> {
+    return this.updateUser(id, { isActive });
+  }
+
+  private async goalWithMetrics(row: GoalRow): Promise<Goal> {
+    const [tasksResult, currentDateResult] = await Promise.all([
+      this.client.from("tasks").select("*").eq("goal_id", row.id),
+      this.client.rpc("app_current_date"),
+    ]);
+    const taskRows = requireData("load-goal-tasks", tasksResult);
+    const applicationNow = dateAtLocalNoon(
+      requireData("load-application-date", currentDateResult),
+    );
+    const recalculated = recalculateStoreMetrics(
+      [mapGoalRow(row)],
+      taskRows.map((task) => mapTaskRow(task)),
+      applicationNow,
+    );
+    return recalculated.goals[0];
+  }
+
+  async getGoal(id: string): Promise<Goal> {
+    const response = await this.client.from("goals").select("*").eq("id", id).maybeSingle();
+    if (response.error) throw adapterError("get-goal", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("get-goal", "الهدف");
+    return this.goalWithMetrics(response.data);
+  }
+
+  async createGoal(input: CreateGoalInput): Promise<Goal> {
+    const startDate = dateOnly(input.startDate, "تاريخ البداية");
+    const endDate = dateOnly(input.endDate, "تاريخ النهاية");
+    if (endDate < startDate) {
+      throw new SupabaseValidationError("create-goal", "تاريخ النهاية يسبق تاريخ البداية.");
+    }
+    if (input.type === "weekly") {
+      const weeklyPeriod = getMonthWeekPeriod(startDate);
+      if (
+        input.year !== weeklyPeriod.year ||
+        startDate !== weeklyPeriod.startDate ||
+        endDate !== weeklyPeriod.endDate
+      ) {
+        throw new SupabaseValidationError(
+          "create-goal",
+          "فترة الهدف الأسبوعي يجب أن تطابق أسبوع الشهر المحدد.",
+        );
+      }
+    }
+    const period = normalizeGoalPeriod({ ...input, startDate });
+    const payload: GoalInsert = {
+      title: nonEmpty(input.title, "اسم الهدف"),
+      description: input.description.trim(),
+      goal_type: input.type,
+      year: input.year,
+      quarter: period.quarter,
+      month: period.month,
+      week_number: period.weekNumber,
+      department_id: input.departmentId,
+      owner_id: input.ownerId,
+      parent_goal_id: input.parentGoalId ?? null,
+      start_date: startDate,
+      end_date: endDate,
+      status: input.status ?? "in_progress",
+    };
+    const response = await this.client.from("goals").insert(payload).select("*").single();
+    return this.goalWithMetrics(requireData("create-goal", response));
+  }
+
+  async updateGoal(id: string, input: UpdateGoalInput): Promise<Goal> {
+    const currentResult = await this.client.from("goals").select("*").eq("id", id).maybeSingle();
+    if (currentResult.error) throw adapterError("get-goal-for-update", currentResult.error);
+    if (!currentResult.data) throw new SupabaseNotFoundError("update-goal", "الهدف");
+    const current = currentResult.data;
+    const startDate = dateOnly(input.startDate ?? current.start_date, "تاريخ البداية");
+    const endDate = dateOnly(input.endDate ?? current.end_date, "تاريخ النهاية");
+    if (endDate < startDate) {
+      throw new SupabaseValidationError("update-goal", "تاريخ النهاية يسبق تاريخ البداية.");
+    }
+    const type = input.type ?? current.goal_type;
+    const year = input.year ?? current.year;
+    if (type === "weekly") {
+      const weeklyPeriod = getMonthWeekPeriod(startDate);
+      if (
+        year !== weeklyPeriod.year ||
+        startDate !== weeklyPeriod.startDate ||
+        endDate !== weeklyPeriod.endDate
+      ) {
+        throw new SupabaseValidationError(
+          "update-goal",
+          "فترة الهدف الأسبوعي يجب أن تطابق أسبوع الشهر المحدد.",
+        );
+      }
+    }
+    const period = normalizeGoalPeriod({
+      type,
+      startDate,
+      quarter: input.quarter === undefined ? current.quarter as 1 | 2 | 3 | 4 | null : input.quarter,
+      month: input.month === undefined ? current.month : input.month,
+      weekNumber: input.weekNumber === undefined ? current.week_number : input.weekNumber,
+    });
+    const payload: GoalUpdate = {
+      title: input.title === undefined ? current.title : nonEmpty(input.title, "اسم الهدف"),
+      description: input.description?.trim() ?? current.description,
+      goal_type: type,
+      year,
+      quarter: period.quarter,
+      month: period.month,
+      week_number: period.weekNumber,
+      department_id: input.departmentId ?? current.department_id,
+      owner_id: input.ownerId ?? current.owner_id,
+      parent_goal_id: input.parentGoalId === undefined ? current.parent_goal_id : input.parentGoalId,
+      start_date: startDate,
+      end_date: endDate,
+      status: input.status ?? current.status,
+    };
+    const response = await this.client
+      .from("goals")
+      .update(payload)
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (response.error) throw adapterError("update-goal", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("update-goal", "الهدف");
+    return this.goalWithMetrics(response.data);
+  }
+
+  async deleteGoal(id: string): Promise<void> {
+    const response = await this.client.rpc("soft_delete_goal", { p_goal_id: id });
+    if (!requireData("delete-goal", response)) {
+      throw new SupabaseNotFoundError("delete-goal", "الهدف");
+    }
+  }
+
+  archiveGoal(id: string): Promise<Goal> {
+    return this.updateGoal(id, { status: "archived" });
+  }
+
+  restoreGoal(id: string): Promise<Goal> {
+    return this.updateGoal(id, { status: "in_progress" });
+  }
+
+  cancelGoal(id: string): Promise<Goal> {
+    return this.updateGoal(id, { status: "cancelled" });
+  }
+
+  private async taskRecord(id: string): Promise<{ row: TaskRow; assigneeIds: string[] }> {
+    const [taskResult, assigneesResult] = await Promise.all([
+      this.client.from("tasks").select("*").eq("id", id).maybeSingle(),
+      this.client.from("task_assignees").select("profile_id").eq("task_id", id),
+    ]);
+    if (taskResult.error) throw adapterError("get-task", taskResult.error);
+    if (!taskResult.data) throw new SupabaseNotFoundError("get-task", "المهمة");
+    return {
+      row: taskResult.data,
+      assigneeIds: requireData("load-task-assignees", assigneesResult).map(
+        (item) => item.profile_id,
+      ),
+    };
+  }
+
+  async getTask(id: string): Promise<Task> {
+    const record = await this.taskRecord(id);
+    return mapTaskRow(record.row, record.assigneeIds);
+  }
+
+  private async insertTaskRow(payload: TaskInsert): Promise<TaskRow> {
+    let response = await this.client.from("tasks").insert(payload).select("*").single();
+    if (payload.status === "on_hold" && isLegacyOnHoldError(response.error)) {
+      this.onHoldDatabaseValue = "paused";
+      response = await this.client
+        .from("tasks")
+        .insert({ ...payload, status: "paused" })
+        .select("*")
+        .single();
+    }
+    return requireData("create-task", response);
+  }
+
+  private async updateTaskRow(id: string, payload: TaskUpdate): Promise<TaskRow> {
+    let response = await this.client
+      .from("tasks")
+      .update(payload)
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (payload.status === "on_hold" && isLegacyOnHoldError(response.error)) {
+      this.onHoldDatabaseValue = "paused";
+      response = await this.client
+        .from("tasks")
+        .update({ ...payload, status: "paused" })
+        .eq("id", id)
+        .select("*")
+        .maybeSingle();
+    }
+    if (response.error) throw adapterError("update-task", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("update-task", "المهمة");
+    return response.data;
+  }
+
+  private async replaceTaskAssignees(
+    taskId: string,
+    assigneeIds: readonly string[],
+  ): Promise<void> {
+    const targetIds = uniqueIds(assigneeIds);
+    const currentResult = await this.client
+      .from("task_assignees")
+      .select("profile_id")
+      .eq("task_id", taskId);
+    const currentIds = uniqueIds(
+      requireData("load-task-assignees-for-update", currentResult).map(
+        (item) => item.profile_id,
+      ),
+    );
+    const currentSet = new Set(currentIds);
+    const targetSet = new Set(targetIds);
+    const additions = targetIds.filter((id) => !currentSet.has(id));
+    const removals = currentIds.filter((id) => !targetSet.has(id));
+
+    // Add first. A bulk Postgres INSERT is atomic, so a validation/RLS failure
+    // leaves the existing assignment set untouched. This avoids the old
+    // delete-then-insert window that could silently lose every assignee.
+    if (additions.length > 0) {
+      const payload: TaskAssigneeInsert[] = additions.map((profileId) => ({
+        task_id: taskId,
+        profile_id: profileId,
+      }));
+      const inserted = await this.client.from("task_assignees").insert(payload);
+      if (inserted.error) throw adapterError("add-task-assignees", inserted.error);
+    }
+
+    if (removals.length === 0) return;
+    const removed = await this.client
+      .from("task_assignees")
+      .delete()
+      .eq("task_id", taskId)
+      .in("profile_id", removals);
+    if (!removed.error) return;
+
+    // If the removal failed, compensate only the rows added by this call. The
+    // original assignment set then remains exactly as it was.
+    if (additions.length > 0) {
+      const compensation = await this.client
+        .from("task_assignees")
+        .delete()
+        .eq("task_id", taskId)
+        .in("profile_id", additions);
+      if (compensation.error) {
+        throw new SupabaseAdapterError(
+          "replace-task-assignees",
+          "تعذر تحديث مسؤولي المهمة واستعادة الإسنادات السابقة.",
+          {
+            code: compensation.error.code,
+            details: compensation.error.details,
+            hint: compensation.error.hint,
+            cause: { updateError: removed.error, rollbackError: compensation.error },
+          },
+        );
+      }
+    }
+    throw adapterError("remove-task-assignees", removed.error);
+  }
+
+  private originalTaskPayload(row: TaskRow): TaskUpdate {
+    return {
+      title: row.title,
+      notes: row.notes,
+      department_id: row.department_id,
+      goal_id: row.goal_id,
+      planned_date: row.planned_date,
+      due_date: row.due_date,
+      priority: row.priority,
+      status: row.status,
+      completed_at: row.completed_at,
+      archived_at: row.archived_at,
+      deleted_at: row.deleted_at,
+    };
+  }
+
+  private async rollbackTask(record: { row: TaskRow; assigneeIds: string[] }): Promise<void> {
+    const restoredTask = await this.client
+      .from("tasks")
+      .update(this.originalTaskPayload(record.row))
+      .eq("id", record.row.id)
+      .select("id")
+      .maybeSingle();
+    if (restoredTask.error) {
+      throw adapterError("rollback-task", restoredTask.error);
+    }
+    if (!restoredTask.data) {
+      throw new SupabaseNotFoundError("rollback-task", "المهمة");
+    }
+    await this.replaceTaskAssignees(record.row.id, record.assigneeIds);
+  }
+
+  async createTask(input: CreateTaskInput): Promise<Task> {
+    const assigneeIds = uniqueIds(input.assigneeIds);
+    if (assigneeIds.length === 0) {
+      throw new SupabaseValidationError("create-task", "اختر مسؤولًا واحدًا على الأقل.");
+    }
+    const plannedDate = dateOnly(input.plannedDate, "تاريخ التخطيط");
+    const dueDate = dateOnly(input.dueDate, "تاريخ الاستحقاق");
+    if (dueDate < plannedDate) {
+      throw new SupabaseValidationError("create-task", "تاريخ الاستحقاق يسبق تاريخ التخطيط.");
+    }
+    const status = input.status ?? "not_started";
+    const payload: TaskInsert = {
+      title: nonEmpty(input.title, "اسم المهمة"),
+      notes: input.notes?.trim() ?? "",
+      department_id: input.departmentId,
+      goal_id: input.goalId ?? null,
+      planned_date: plannedDate,
+      due_date: dueDate,
+      priority: input.priority,
+      status: mapTaskStatusToDatabase(status, this.onHoldDatabaseValue),
+      completed_at: status === "completed" ? input.completedAt ?? this.nowIso() : null,
+    };
+    const row = await this.insertTaskRow(payload);
+    try {
+      await this.replaceTaskAssignees(row.id, assigneeIds);
+    } catch (error) {
+      // A supervisor cannot physically delete under RLS. A soft-delete is a
+      // valid compensating action and also re-syncs any linked goal metrics.
+      const compensation = await this.client.rpc("soft_delete_task", {
+        p_task_id: row.id,
+      });
+      if (compensation.error || compensation.data !== true) {
+        throw new SupabaseAdapterError(
+          "rollback-created-task",
+          "تعذر إسناد المهمة ولم نتمكن من إلغاء السجل الجزئي تلقائيًا.",
+          {
+            code: compensation.error?.code,
+            details: compensation.error?.details,
+            hint: compensation.error?.hint,
+            cause: { assignmentError: error, rollbackError: compensation.error },
+          },
+        );
+      }
+      throw error;
+    }
+    return mapTaskRow(row, assigneeIds);
+  }
+
+  async updateTask(id: string, input: UpdateTaskInput): Promise<Task> {
+    const original = await this.taskRecord(id);
+    if (
+      input.departmentId !== undefined &&
+      input.departmentId !== original.row.department_id &&
+      input.assigneeIds === undefined
+    ) {
+      throw new SupabaseValidationError(
+        "update-task",
+        "يجب اختيار مسؤولي المهمة عند تغيير القسم.",
+      );
+    }
+    const payload: TaskUpdate = {};
+    if (input.title !== undefined) payload.title = nonEmpty(input.title, "اسم المهمة");
+    if (input.notes !== undefined) payload.notes = input.notes.trim();
+    if (input.departmentId !== undefined) payload.department_id = input.departmentId;
+    if (input.goalId !== undefined) payload.goal_id = input.goalId;
+    if (input.plannedDate !== undefined) payload.planned_date = dateOnly(input.plannedDate, "تاريخ التخطيط");
+    if (input.dueDate !== undefined) payload.due_date = dateOnly(input.dueDate, "تاريخ الاستحقاق");
+    const plannedDate = payload.planned_date ?? original.row.planned_date;
+    const dueDate = payload.due_date ?? original.row.due_date;
+    if (dueDate < plannedDate) {
+      throw new SupabaseValidationError("update-task", "تاريخ الاستحقاق يسبق تاريخ التخطيط.");
+    }
+    if (input.priority !== undefined) payload.priority = input.priority;
+    if (input.status !== undefined) {
+      payload.status = mapTaskStatusToDatabase(input.status, this.onHoldDatabaseValue);
+      if (input.status !== "completed") payload.completed_at = null;
+    }
+    if (input.completedAt !== undefined) payload.completed_at = input.completedAt;
+
+    const nextAssignees = input.assigneeIds === undefined ? null : uniqueIds(input.assigneeIds);
+    if (nextAssignees && nextAssignees.length === 0) {
+      throw new SupabaseValidationError("update-task", "اختر مسؤولًا واحدًا على الأقل.");
+    }
+    let row = original.row;
+    if (Object.keys(payload).length > 0) row = await this.updateTaskRow(id, payload);
+    if (nextAssignees) {
+      try {
+        await this.replaceTaskAssignees(id, nextAssignees);
+      } catch (error) {
+        try {
+          await this.rollbackTask(original);
+        } catch (rollbackError) {
+          throw new SupabaseAdapterError(
+            "rollback-updated-task",
+            "تعذر تحديث مسؤولي المهمة واستعادة الحالة السابقة تلقائيًا.",
+            { cause: { assignmentError: error, rollbackError } },
+          );
+        }
+        throw error;
+      }
+    }
+    return mapTaskRow(row, nextAssignees ?? original.assigneeIds);
+  }
+
+  async deleteTask(id: string): Promise<void> {
+    const response = await this.client.rpc("soft_delete_task", { p_task_id: id });
+    if (!requireData("delete-task", response)) {
+      throw new SupabaseNotFoundError("delete-task", "المهمة");
+    }
+  }
+
+  private async updateTaskLifecycle(id: string, payload: TaskUpdate): Promise<Task> {
+    const original = await this.taskRecord(id);
+    const row = await this.updateTaskRow(id, payload);
+    return mapTaskRow(row, original.assigneeIds);
+  }
+
+  archiveTask(id: string): Promise<Task> {
+    return this.updateTaskLifecycle(id, { archived_at: this.nowIso() });
+  }
+
+  restoreTask(id: string): Promise<Task> {
+    return this.updateTaskLifecycle(id, { archived_at: null });
+  }
+
+  cancelTask(id: string): Promise<Task> {
+    return this.updateTask(id, { status: "cancelled", completedAt: null });
+  }
+
+  setTaskStatus(id: string, status: TaskStatus): Promise<Task> {
+    return this.updateTask(id, { status });
+  }
+
+  async toggleTaskCompletion(id: string): Promise<Task> {
+    const task = await this.getTask(id);
+    return this.updateTask(id, {
+      status: task.status === "completed" ? "in_progress" : "completed",
+      completedAt: task.status === "completed" ? null : this.nowIso(),
+    });
+  }
+
+  async getSettings(): Promise<SystemSettings> {
+    const response = await this.client
+      .from("system_settings")
+      .select("*")
+      .eq("singleton", true)
+      .limit(1)
+      .maybeSingle();
+    if (response.error) throw adapterError("get-settings", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("get-settings", "إعدادات النظام");
+    return mapSystemSettingsRow(response.data);
+  }
+
+  async getPublicBranding(): Promise<PublicBranding> {
+    const response = await this.client.rpc("get_public_branding");
+    const row = requireData("get-public-branding", response)[0];
+    if (!row?.system_name?.trim() || !row.company_name?.trim()) {
+      throw new SupabaseNotFoundError("get-public-branding", "هوية النظام");
+    }
+    return {
+      systemName: row.system_name.trim(),
+      companyName: row.company_name.trim(),
+    };
+  }
+
+  async updateSettings(input: UpdateSystemSettingsInput): Promise<SystemSettings> {
+    const currentResult = await this.client
+      .from("system_settings")
+      .select("*")
+      .eq("singleton", true)
+      .limit(1)
+      .maybeSingle();
+    if (currentResult.error) throw adapterError("get-settings-for-update", currentResult.error);
+    if (!currentResult.data) {
+      throw new SupabaseNotFoundError("update-settings", "إعدادات النظام");
+    }
+    const current = mapSystemSettingsRow(currentResult.data);
+    const payload: SystemSettingsUpdate = {};
+    if (input.systemName !== undefined) payload.system_name = nonEmpty(input.systemName, "اسم النظام");
+    if (input.companyName !== undefined) payload.company_name = nonEmpty(input.companyName, "اسم الشركة");
+    if (input.timezone !== undefined) payload.timezone = nonEmpty(input.timezone, "المنطقة الزمنية");
+    if (input.locale !== undefined) payload.locale = input.locale;
+    if (input.weekStartsOn !== undefined) payload.week_starts_on = input.weekStartsOn;
+    if (input.goalLimitPerPeriod !== undefined) payload.goal_limit_per_period = input.goalLimitPerPeriod;
+    if (input.dateFormat !== undefined) payload.date_format = nonEmpty(input.dateFormat, "تنسيق التاريخ");
+    if (input.slackEnabled !== undefined) payload.slack_enabled = input.slackEnabled;
+    if (input.version !== undefined) payload.version = nonEmpty(input.version, "الإصدار");
+    if (input.archive?.autoArchiveEnabled !== undefined) {
+      payload.auto_archive_enabled = input.archive.autoArchiveEnabled;
+    }
+    if (input.archive?.archiveAfterDays !== undefined) {
+      payload.archive_after_days = input.archive.archiveAfterDays;
+    }
+    if (input.slackNotifications) {
+      const merged = { ...current.slackNotifications, ...input.slackNotifications };
+      payload.slack_notification_events = {
+        task_assigned: merged.assignment,
+        due_morning: merged.dueMorning,
+        task_completed: merged.completion,
+        task_overdue: merged.overdue,
+      } satisfies Json;
+    }
+    if (Object.keys(payload).length === 0) return current;
+
+    const response = await this.client
+      .from("system_settings")
+      .update(payload)
+      .eq("id", current.id)
+      .select("*")
+      .maybeSingle();
+    if (response.error) throw adapterError("update-settings", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("update-settings", "إعدادات النظام");
+    return mapSystemSettingsRow(response.data);
+  }
+
+  async refreshDerivedStatuses(): Promise<{ goals: number; tasks: number }> {
+    // These RPCs intentionally mutate rows across departments and the database
+    // permits them only for Admin/service-role callers. Other roles already
+    // receive the same effective statuses from recalculateStoreMetrics, so do
+    // not turn a normal snapshot refresh into a permission error for them.
+    const profile = await this.getCurrentProfile();
+    if (!profile || profile.role !== "admin") return { goals: 0, tasks: 0 };
+
+    // Refresh tasks first because their lifecycle trigger may update linked
+    // goals. Running both mutations concurrently could leave the final goal
+    // count/status dependent on query timing.
+    const tasksResult = await this.client.rpc("refresh_overdue_tasks");
+    const goalsResult = await this.client.rpc("refresh_goal_statuses");
+    return {
+      goals: requireData("refresh-goal-statuses", goalsResult),
+      tasks: requireData("refresh-overdue-tasks", tasksResult),
+    };
+  }
+}
+
+export function createSupabaseDataAdapter(
+  client: MirsadSupabaseClient,
+  options?: SupabaseAdapterOptions,
+): SupabaseDataAdapter {
+  return new SupabaseDataAdapter(client, options);
+}

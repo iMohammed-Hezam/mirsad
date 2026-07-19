@@ -1,0 +1,323 @@
+/**
+ * The application-facing subset of the generated Supabase database types.
+ *
+ * Keep this file in sync with `supabase/migrations`.  The explicit types make
+ * accidental camelCase column names fail at compile time and let the adapter
+ * remain the only snake_case boundary in the application.
+ */
+
+export type Json =
+  | string
+  | number
+  | boolean
+  | null
+  | { [key: string]: Json | undefined }
+  | Json[];
+
+export type AppRole = "admin" | "management" | "department_supervisor";
+export type GoalTypeRow = "annual" | "quarterly" | "monthly" | "weekly";
+export type GoalStatusRow =
+  | "in_progress"
+  | "achieved"
+  | "not_achieved"
+  | "archived"
+  | "cancelled";
+export type TaskPriorityRow = "low" | "medium" | "high";
+
+/** `paused` is retained for databases created before the on_hold migration. */
+export type TaskStatusRow =
+  | "not_started"
+  | "in_progress"
+  | "completed"
+  | "overdue"
+  | "on_hold"
+  | "paused"
+  | "cancelled";
+
+export type DepartmentRow = {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  color: string | null;
+  is_active: boolean;
+  display_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type ProfileRow = {
+  id: string;
+  full_name: string;
+  email: string;
+  username: string;
+  role: AppRole;
+  department_id: string | null;
+  job_title: string | null;
+  avatar_url: string | null;
+  is_active: boolean;
+  last_login_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type GoalRow = {
+  id: string;
+  title: string;
+  description: string;
+  goal_type: GoalTypeRow;
+  year: number;
+  quarter: number | null;
+  month: number | null;
+  week_number: number | null;
+  department_id: string;
+  owner_id: string;
+  parent_goal_id: string | null;
+  start_date: string;
+  end_date: string;
+  status: GoalStatusRow;
+  archived_at: string | null;
+  deleted_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type TaskRow = {
+  id: string;
+  title: string;
+  notes: string;
+  department_id: string;
+  goal_id: string | null;
+  planned_date: string;
+  due_date: string;
+  priority: TaskPriorityRow;
+  status: TaskStatusRow;
+  completed_at: string | null;
+  completion_delay_days: number;
+  archived_at: string | null;
+  deleted_at: string | null;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type TaskAssigneeRow = {
+  id: string;
+  task_id: string;
+  profile_id: string;
+  created_at: string;
+}
+
+export type SystemSettingsRow = {
+  id: string;
+  singleton: boolean;
+  system_name: string;
+  company_name: string;
+  timezone: string;
+  locale: string;
+  week_starts_on: number;
+  goal_limit_per_period: number;
+  date_format: string;
+  auto_archive_enabled: boolean;
+  archive_after_days: number;
+  slack_enabled: boolean;
+  slack_notification_events: Json;
+  version: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type DepartmentInsert = Omit<
+  DepartmentRow,
+  "id" | "description" | "color" | "is_active" | "display_order" | "created_at" | "updated_at"
+> &
+  Partial<
+    Pick<
+      DepartmentRow,
+      "id" | "description" | "color" | "is_active" | "display_order" | "created_at" | "updated_at"
+    >
+  >;
+export type DepartmentUpdate = Partial<DepartmentInsert>;
+
+export type ProfileInsert = Omit<
+  ProfileRow,
+  "job_title" | "avatar_url" | "is_active" | "last_login_at" | "created_at" | "updated_at"
+> &
+  Partial<
+    Pick<
+      ProfileRow,
+      "job_title" | "avatar_url" | "is_active" | "last_login_at" | "created_at" | "updated_at"
+    >
+  >;
+export type ProfileUpdate = Partial<Omit<ProfileInsert, "id">>;
+
+export type GoalInsert = Omit<
+  GoalRow,
+  | "id"
+  | "description"
+  | "quarter"
+  | "month"
+  | "week_number"
+  | "parent_goal_id"
+  | "status"
+  | "archived_at"
+  | "deleted_at"
+  | "created_by"
+  | "created_at"
+  | "updated_at"
+> &
+  Partial<
+    Pick<
+      GoalRow,
+      | "id"
+      | "description"
+      | "quarter"
+      | "month"
+      | "week_number"
+      | "parent_goal_id"
+      | "status"
+      | "archived_at"
+      | "deleted_at"
+      | "created_by"
+      | "created_at"
+      | "updated_at"
+    >
+  >;
+export type GoalUpdate = Partial<GoalInsert>;
+
+export type TaskInsert = Omit<
+  TaskRow,
+  | "id"
+  | "notes"
+  | "goal_id"
+  | "priority"
+  | "status"
+  | "completed_at"
+  | "completion_delay_days"
+  | "archived_at"
+  | "deleted_at"
+  | "created_by"
+  | "created_at"
+  | "updated_at"
+> &
+  Partial<
+    Pick<
+      TaskRow,
+      | "id"
+      | "notes"
+      | "goal_id"
+      | "priority"
+      | "status"
+      | "completed_at"
+      | "completion_delay_days"
+      | "archived_at"
+      | "deleted_at"
+      | "created_by"
+      | "created_at"
+      | "updated_at"
+    >
+  >;
+export type TaskUpdate = Partial<TaskInsert>;
+
+export type TaskAssigneeInsert = Omit<TaskAssigneeRow, "id" | "created_at"> &
+  Partial<Pick<TaskAssigneeRow, "id" | "created_at">>;
+export type TaskAssigneeUpdate = Partial<TaskAssigneeInsert>;
+
+export type SystemSettingsInsert = Omit<
+  SystemSettingsRow,
+  | "id"
+  | "singleton"
+  | "system_name"
+  | "company_name"
+  | "timezone"
+  | "locale"
+  | "week_starts_on"
+  | "goal_limit_per_period"
+  | "date_format"
+  | "auto_archive_enabled"
+  | "archive_after_days"
+  | "slack_enabled"
+  | "slack_notification_events"
+  | "version"
+  | "created_at"
+  | "updated_at"
+> &
+  Partial<SystemSettingsRow>;
+export type SystemSettingsUpdate = Partial<SystemSettingsInsert>;
+
+type Relationship = {
+  foreignKeyName: string;
+  columns: string[];
+  isOneToOne: boolean;
+  referencedRelation: string;
+  referencedColumns: string[];
+};
+
+type TableDefinition<Row, Insert, Update> = {
+  Row: Row;
+  Insert: Insert;
+  Update: Update;
+  Relationships: Relationship[];
+};
+
+export interface Database {
+  public: {
+    Tables: {
+      departments: TableDefinition<DepartmentRow, DepartmentInsert, DepartmentUpdate>;
+      profiles: TableDefinition<ProfileRow, ProfileInsert, ProfileUpdate>;
+      goals: TableDefinition<GoalRow, GoalInsert, GoalUpdate>;
+      tasks: TableDefinition<TaskRow, TaskInsert, TaskUpdate>;
+      task_assignees: TableDefinition<
+        TaskAssigneeRow,
+        TaskAssigneeInsert,
+        TaskAssigneeUpdate
+      >;
+      system_settings: TableDefinition<
+        SystemSettingsRow,
+        SystemSettingsInsert,
+        SystemSettingsUpdate
+      >;
+    };
+    Views: Record<never, never>;
+    Functions: {
+      app_current_date: { Args: Record<PropertyKey, never>; Returns: string };
+      get_public_branding: {
+        Args: Record<PropertyKey, never>;
+        Returns: { system_name: string; company_name: string }[];
+      };
+      get_goal_progress: {
+        Args: { p_goal_id: string };
+        Returns: {
+          total_tasks: number;
+          completed_tasks: number;
+          progress_percentage: number;
+        }[];
+      };
+      refresh_goal_statuses: {
+        Args: Record<PropertyKey, never>;
+        Returns: number;
+      };
+      refresh_overdue_tasks: {
+        Args: Record<PropertyKey, never>;
+        Returns: number;
+      };
+      soft_delete_goal: {
+        Args: { p_goal_id: string };
+        Returns: boolean;
+      };
+      soft_delete_task: {
+        Args: { p_task_id: string };
+        Returns: boolean;
+      };
+    };
+    Enums: {
+      app_role: AppRole;
+      goal_type: GoalTypeRow;
+      goal_status: GoalStatusRow;
+      task_priority: TaskPriorityRow;
+      task_status: TaskStatusRow;
+    };
+    CompositeTypes: Record<never, never>;
+  };
+}

@@ -1,0 +1,188 @@
+import { getWeekDayFromDate } from "../../lib/calculations";
+import type {
+  Department,
+  Goal,
+  SystemSettings,
+  Task,
+  TaskStatus,
+  User,
+} from "../../types";
+import type {
+  DepartmentRow,
+  GoalRow,
+  Json,
+  ProfileRow,
+  SystemSettingsRow,
+  TaskRow,
+  TaskStatusRow,
+} from "./database";
+
+export class SupabaseMappingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SupabaseMappingError";
+  }
+}
+
+function quarter(value: number | null): 1 | 2 | 3 | 4 | null {
+  if (value === null) return null;
+  if (value === 1 || value === 2 || value === 3 || value === 4) return value;
+  throw new SupabaseMappingError(`قيمة ربع السنة غير صالحة: ${value}`);
+}
+
+function jsonObject(value: Json): Record<string, Json | undefined> {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  return {};
+}
+
+function booleanSetting(
+  object: Record<string, Json | undefined>,
+  key: string,
+  fallback: boolean,
+): boolean {
+  const value = object[key];
+  return typeof value === "boolean" ? value : fallback;
+}
+
+export function mapDepartmentRow(row: DepartmentRow): Department {
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    description: row.description ?? undefined,
+    color: row.color ?? undefined,
+    isActive: row.is_active,
+    displayOrder: row.display_order,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function mapProfileRow(row: ProfileRow): User {
+  return {
+    id: row.id,
+    fullName: row.full_name,
+    email: row.email,
+    username: row.username,
+    role: row.role,
+    departmentId: row.department_id,
+    jobTitle: row.job_title ?? undefined,
+    avatarUrl: row.avatar_url ?? null,
+    isActive: row.is_active,
+    lastLoginAt: row.last_login_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export interface GoalDerivedFields {
+  taskCount?: number;
+  completedTaskCount?: number;
+  progress?: number;
+}
+
+export function mapGoalRow(
+  row: GoalRow,
+  derived: GoalDerivedFields = {},
+): Goal {
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    type: row.goal_type,
+    year: row.year,
+    quarter: quarter(row.quarter),
+    month: row.month,
+    weekNumber: row.week_number,
+    departmentId: row.department_id,
+    ownerId: row.owner_id,
+    parentGoalId: row.parent_goal_id,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    status: row.status,
+    taskCount: derived.taskCount ?? 0,
+    completedTaskCount: derived.completedTaskCount ?? 0,
+    progress: derived.progress ?? 0,
+    archivedAt: row.archived_at,
+    deletedAt: row.deleted_at ?? null,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function mapDatabaseTaskStatus(status: TaskStatusRow): TaskStatus {
+  return status === "paused" ? "on_hold" : status;
+}
+
+export function mapTaskStatusToDatabase(
+  status: TaskStatus,
+  onHoldValue: "on_hold" | "paused" = "on_hold",
+): TaskStatusRow {
+  return status === "on_hold" ? onHoldValue : status;
+}
+
+export function mapTaskRow(
+  row: TaskRow,
+  assigneeIds: readonly string[] = [],
+): Task {
+  return {
+    id: row.id,
+    title: row.title,
+    notes: row.notes,
+    day: getWeekDayFromDate(row.planned_date),
+    plannedDate: row.planned_date,
+    dueDate: row.due_date,
+    departmentId: row.department_id,
+    goalId: row.goal_id,
+    assigneeIds: [...new Set(assigneeIds)],
+    priority: row.priority,
+    status: mapDatabaseTaskStatus(row.status),
+    completedAt: row.completed_at,
+    delayDays: row.completion_delay_days,
+    archivedAt: row.archived_at,
+    deletedAt: row.deleted_at ?? null,
+    createdBy: row.created_by,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function mapSystemSettingsRow(row: SystemSettingsRow): SystemSettings {
+  if (row.locale !== "ar") {
+    throw new SupabaseMappingError(
+      `اللغة ${row.locale} غير مدعومة في هذا الإصدار من التطبيق.`,
+    );
+  }
+  if (row.week_starts_on !== 6) {
+    throw new SupabaseMappingError(
+      `بداية الأسبوع ${row.week_starts_on} غير مدعومة في هذا الإصدار من التطبيق.`,
+    );
+  }
+
+  const notifications = jsonObject(row.slack_notification_events);
+  return {
+    id: row.id,
+    systemName: row.system_name,
+    companyName: row.company_name,
+    timezone: row.timezone,
+    locale: "ar",
+    weekStartsOn: 6,
+    goalLimitPerPeriod: row.goal_limit_per_period,
+    dateFormat: row.date_format,
+    archive: {
+      autoArchiveEnabled: row.auto_archive_enabled,
+      archiveAfterDays: row.archive_after_days,
+    },
+    slackEnabled: row.slack_enabled,
+    slackNotifications: {
+      assignment: booleanSetting(notifications, "task_assigned", true),
+      dueMorning: booleanSetting(notifications, "due_morning", true),
+      completion: booleanSetting(notifications, "task_completed", true),
+      overdue: booleanSetting(notifications, "task_overdue", true),
+    },
+    version: row.version || "1.0.0",
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}

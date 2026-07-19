@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+:root {
+  --navy: #123f5d;
+  --navy-strong: #0b304a;
+  --blue: #2f80ed;
+  --blue-soft: #eaf3ff;
+  --green: #2e8b57;
+  --green-soft: #e8f6ef;
+  --red: #d64545;
+  --red-soft: #fcecec;
+  --amber: #d99a1e;
+  --amber-soft: #fff7e4;
+  --background: #f6f8fb;
+  --surface: #ffffff;
+  --foreground: #1f2937;
+  --muted: #667085;
+  --border: #e6eaf0;
+  --radius: 0.9rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-sans: var(--font-cairo), "Noto Sans Arabic", sans-serif;
+  --color-navy: var(--navy);
+  --color-primary: var(--blue);
+  --color-success: var(--green);
+  --color-danger: var(--red);
+  --color-warning: var(--amber);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--background);
+  scroll-behavior: smooth;
+}
+
+body {
+  min-height: 100vh;
+  margin: 0;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-cairo), "Noto Sans Arabic", Arial, sans-serif;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button:not(:disabled),
+a,
+select:not(:disabled),
+input[type="checkbox"]:not(:disabled) {
+  cursor: pointer;
+}
+
+::selection {
+  background: #cfe4ff;
+  color: var(--navy-strong);
+}
+
+.surface {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 8px 30px rgb(16 43 67 / 0.045);
+}
+
+.focus-ring:focus-visible {
+  outline: 3px solid rgb(47 128 237 / 0.22);
+  outline-offset: 2px;
+}
+
+.page-enter {
+  animation: page-enter 240ms ease-out both;
+}
+
+@keyframes page-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.hide-scrollbar {
+  scrollbar-width: none;
+}
+
+.hide-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 12mm;
+  }
+
+  body {
+    background: #fff !important;
+  }
+
+  .no-print,
+  aside,
+  header[data-app-header] {
+    display: none !important;
+  }
+
+  main {
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+  }
+
+  .print-surface {
+    box-shadow: none !important;
+    border: 0 !important;
+  }
+}

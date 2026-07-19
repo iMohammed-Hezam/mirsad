@@ -1,0 +1,269 @@
+import { NextResponse } from "next/server";
+import { z } from "zod";
+
+import {
+  createSupabaseAdminClient,
+  createSupabaseServerClient,
+} from "@/data/supabase/server";
+
+export const runtime = "nodejs";
+
+const invitationSchema = z
+  .object({
+    email: z.email("البريد الإلكتروني غير صحيح.").max(254),
+    fullName: z
+      .string()
+      .trim()
+      .min(2, "الاسم مطلوب.")
+      .max(120, "الاسم طويل جدًا."),
+    jobTitle: z
+      .string()
+      .trim()
+      .max(120, "المسمى الوظيفي طويل جدًا.")
+      .optional(),
+    username: z
+      .string()
+      .trim()
+      .min(3, "اسم المستخدم قصير جدًا.")
+      .max(40, "اسم المستخدم طويل جدًا.")
+      .regex(
+        /^[\p{L}\p{N}._-]+$/u,
+        "اسم المستخدم يحتوي على رموز غير مسموحة.",
+      )
+      .optional(),
+    role: z.enum(["admin", "management", "department_supervisor"]),
+    departmentId: z.uuid("معرف القسم غير صحيح.").nullable().optional(),
+  })
+  .superRefine((value, context) => {
+    if (value.role === "department_supervisor" && !value.departmentId) {
+      context.addIssue({
+        code: "custom",
+        path: ["departmentId"],
+        message: "القسم مطلوب لمشرف القسم.",
+      });
+    }
+  });
+
+function getBearerToken(request: Request): string | null {
+  const authorization = request.headers.get("authorization");
+
+  if (!authorization?.startsWith("Bearer ")) {
+    return null;
+  }
+
+  const token = authorization.slice("Bearer ".length).trim();
+  return token.length > 0 && token.length <= 8192 ? token : null;
+}
+
+function makeGeneratedUsername(email: string, userId: string): string {
+  const localPart = email
+    .split("@", 1)[0]
+    .replace(/[^a-zA-Z0-9._-]/g, "")
+    .slice(0, 28);
+
+  return `${localPart || "user"}-${userId.slice(0, 8)}`;
+}
+
+export async function POST(request: Request): Promise<NextResponse> {
+  if (process.env.NEXT_PUBLIC_DATA_MODE?.toLowerCase() !== "supabase") {
+    return NextResponse.json(
+      {
+        error: "الدعوات البريدية غير متاحة في الوضع التجريبي.",
+        code: "DEMO_MODE_NOT_IMPLEMENTED",
+      },
+      { status: 501 },
+    );
+  }
+
+  const accessToken = getBearerToken(request);
+  if (!accessToken) {
+    return NextResponse.json(
+      { error: "يلزم تسجيل الدخول لإرسال الدعوة." },
+      { status: 401 },
+    );
+  }
+
+  const contentLength = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(contentLength) && contentLength > 16_384) {
+    return NextResponse.json(
+      { error: "حجم الطلب أكبر من الحد المسموح." },
+      { status: 413 },
+    );
+  }
+
+  let unknownBody: unknown;
+  try {
+    unknownBody = await request.json();
+  } catch {
+    return NextResponse.json(
+      { error: "محتوى الطلب غير صحيح." },
+      { status: 400 },
+    );
+  }
+
+  const parsed = invitationSchema.safeParse(unknownBody);
+  if (!parsed.success) {
+    return NextResponse.json(
+      {
+        error: "تعذر إرسال الدعوة بسبب بعض الحقول.",
+        fields: z.flattenError(parsed.error).fieldErrors,
+      },
+      { status: 422 },
+    );
+  }
+
+  try {
+    // First validate the caller's JWT with the anon client. Only then is the
+    // server-only service role client instantiated.
+    const authClient = createSupabaseServerClient(accessToken);
+    const {
+      data: { user: caller },
+      error: callerError,
+    } = await authClient.auth.getUser(accessToken);
+
+    if (callerError || !caller) {
+      return NextResponse.json(
+        { error: "جلسة المستخدم غير صالحة." },
+        { status: 401 },
+      );
+    }
+
+    const adminClient = createSupabaseAdminClient();
+    const { data: callerProfile, error: profileError } = await adminClient
+      .from("profiles")
+      .select("role,is_active")
+      .eq("id", caller.id)
+      .maybeSingle();
+
+    if (
+      profileError ||
+      !callerProfile ||
+      callerProfile.role !== "admin" ||
+      !callerProfile.is_active
+    ) {
+      return NextResponse.json(
+        { error: "هذه العملية متاحة لمدير النظام فقط." },
+        { status: 403 },
+      );
+    }
+
+    const input = parsed.data;
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const departmentId =
+      input.role === "department_supervisor" ? input.departmentId! : null;
+
+    if (input.username) {
+      const escapedUsername = input.username.replace(/_/g, "\\_");
+      const { data: existingUsername, error: usernameError } = await adminClient
+        .from("profiles")
+        .select("id")
+        .ilike("username", escapedUsername)
+        .limit(1)
+        .maybeSingle();
+
+      if (usernameError) {
+        return NextResponse.json(
+          { error: "تعذر التحقق من اسم المستخدم." },
+          { status: 503 },
+        );
+      }
+
+      if (existingUsername) {
+        return NextResponse.json(
+          { error: "اسم المستخدم مستخدم بالفعل." },
+          { status: 409 },
+        );
+      }
+    }
+
+    if (departmentId) {
+      const { data: department, error: departmentError } = await adminClient
+        .from("departments")
+        .select("id")
+        .eq("id", departmentId)
+        .eq("is_active", true)
+        .maybeSingle();
+
+      if (departmentError || !department) {
+        return NextResponse.json(
+          { error: "القسم المحدد غير موجود أو غير فعال." },
+          { status: 422 },
+        );
+      }
+    }
+
+    const appUrl = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "");
+    const { data: invitation, error: invitationError } =
+      await adminClient.auth.admin.inviteUserByEmail(normalizedEmail, {
+        data: { full_name: input.fullName },
+        redirectTo: appUrl ? `${appUrl}/auth/callback` : undefined,
+      });
+
+    if (invitationError || !invitation.user) {
+      const isConflict =
+        invitationError?.status === 422 ||
+        /already|exist|registered/i.test(invitationError?.message ?? "");
+
+      return NextResponse.json(
+        {
+          error: isConflict
+            ? "يوجد حساب مرتبط بهذا البريد بالفعل."
+            : "تعذر إرسال الدعوة حاليًا.",
+        },
+        { status: isConflict ? 409 : 502 },
+      );
+    }
+
+    const username =
+      input.username ??
+      makeGeneratedUsername(normalizedEmail, invitation.user.id);
+    const { error: upsertError } = await adminClient.from("profiles").upsert(
+      {
+        id: invitation.user.id,
+        full_name: input.fullName,
+        job_title: input.jobTitle || null,
+        email: normalizedEmail,
+        username,
+        role: input.role,
+        department_id: departmentId,
+        is_active: true,
+      },
+      { onConflict: "id" },
+    );
+
+    if (upsertError) {
+      // The migration creates an inactive placeholder profile. If finalizing
+      // it fails, that user remains blocked by RLS and can be repaired safely.
+      return NextResponse.json(
+        {
+          error:
+            "أُرسلت الدعوة لكن تعذر تهيئة الملف الشخصي. راجع سجل الخادم.",
+        },
+        { status: 500 },
+      );
+    }
+
+    return NextResponse.json(
+      {
+        message: "تم إرسال الدعوة بنجاح.",
+        user: {
+          id: invitation.user.id,
+          email: normalizedEmail,
+          fullName: input.fullName,
+          jobTitle: input.jobTitle || null,
+          role: input.role,
+          departmentId,
+        },
+      },
+      { status: 201 },
+    );
+  } catch {
+    return NextResponse.json(
+      {
+        error:
+          "تعذر الاتصال بخدمة Supabase. تحقق من متغيرات الخادم.",
+      },
+      { status: 503 },
+    );
+  }
+}

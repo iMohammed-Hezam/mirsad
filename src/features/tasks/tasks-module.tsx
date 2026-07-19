@@ -1,0 +1,541 @@
+"use client";
+
+import { zodResolver } from "@hookform/resolvers/zod";
+import type { ColumnDef } from "@tanstack/react-table";
+import {
+  Archive,
+  ArrowLeft,
+  ArrowRight,
+  CalendarCheck,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Circle,
+  Clock3,
+  Edit3,
+  Eye,
+  Filter,
+  Flag,
+  Goal as GoalIcon,
+  LayoutGrid,
+  ListChecks,
+  MoreHorizontal,
+  Plus,
+  RotateCcw,
+  Save,
+  Table2,
+  Trash2,
+  UsersRound,
+} from "lucide-react";
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useMemo, useState } from "react";
+import { useForm } from "react-hook-form";
+import { toast } from "sonner";
+import { z } from "zod";
+import { eachDayOfInterval, getMonth, parseISO } from "date-fns";
+import { useData } from "@/data/providers/data-provider";
+import { DataTable } from "@/components/data-table";
+import { PageHeader } from "@/components/page-header";
+import {
+  Badge,
+  Breadcrumb,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Checkbox,
+  ConfirmDialog,
+  FormField,
+  Input,
+  Select,
+  StatusBadge,
+  Textarea,
+} from "@/components/ui";
+import { ARABIC_MONTHS, formatArabicDate, isWithinDateRange, toISODate } from "@/lib/date-utils";
+import {
+  getMonthWeekPeriod,
+  getMonthWeeks,
+  getWeekDayFromDate,
+} from "@/lib/calculations";
+import { canEditTask, hasPermission } from "@/lib/permissions";
+import {
+  TASK_PRIORITY_LABELS,
+  TASK_STATUS_LABELS,
+  WEEK_DAY_LABELS,
+  type Task,
+  type TaskPriority,
+  type TaskStatus,
+} from "@/types";
+
+function priorityVariant(priority: TaskPriority) {
+  return priority === "high" ? "amber" : priority === "medium" ? "blue" : "neutral";
+}
+
+function taskAccent(task: Task) {
+  if (task.status === "completed") return "border-r-[#2E8B57]";
+  if (task.status === "overdue") return "border-r-[#D64545]";
+  if (task.status === "on_hold") return "border-r-[#D99A1E]";
+  return "border-r-[#2F80ED]";
+}
+
+function TaskActions({ task }: { task: Task }) {
+  const { currentUser, toggleTaskCompletion, archiveTask, deleteTask } = useData();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const editable = canEditTask(currentUser, task);
+  return (
+    <>
+      <div className="flex items-center gap-1">
+        <Link aria-label="عرض المهمة" className="focus-ring rounded-lg p-2 text-slate-500 hover:bg-slate-100" href={`/tasks/${task.id}`}><Eye className="h-4 w-4" /></Link>
+        {editable ? (
+          <>
+            <button
+              aria-label={task.status === "completed" ? "إعادة المهمة لقيد التنفيذ" : "إكمال المهمة"}
+              className={`focus-ring rounded-lg p-2 ${task.status === "completed" ? "text-[#D99A1E] hover:bg-amber-50" : "text-[#2E8B57] hover:bg-emerald-50"}`}
+              onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success(task.status === "completed" ? "أعيدت المهمة إلى قيد التنفيذ" : "تم إكمال المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}
+              type="button"
+            >
+              {task.status === "completed" ? <RotateCcw className="h-4 w-4" /> : <Check className="h-4 w-4" />}
+            </button>
+            <Link aria-label="تعديل المهمة" className="focus-ring rounded-lg p-2 text-[#2F80ED] hover:bg-blue-50" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /></Link>
+            <button aria-label="أرشفة المهمة" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveTask(task.id); toast.success("تمت أرشفة المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة"); } }} type="button"><Archive className="h-4 w-4" /></button>
+            <button aria-label="حذف المهمة" className="focus-ring rounded-lg p-2 text-[#D64545] hover:bg-red-50" onClick={() => setConfirmDelete(true)} type="button"><Trash2 className="h-4 w-4" /></button>
+          </>
+        ) : null}
+      </div>
+      <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete} title="حذف المهمة" description={`سيتم إخفاء «${task.title}» من القوائم مع بقاء السجل التاريخي.`} confirmLabel="حذف المهمة" onConfirm={async () => { try { await deleteTask(task.id); toast.success("تم حذف المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حذف المهمة"); } }} />
+    </>
+  );
+}
+
+function buildTaskColumns(
+  departments: ReturnType<typeof useData>["departments"],
+  users: ReturnType<typeof useData>["users"],
+  goals: ReturnType<typeof useData>["goals"],
+): ColumnDef<Task, unknown>[] {
+  return [
+    {
+      accessorKey: "title",
+      header: "المهمة",
+      cell: ({ row }) => (
+        <div className="max-w-72">
+          <Link className="font-black text-[#123F5D] hover:text-[#2F80ED]" href={`/tasks/${row.original.id}`}>{row.original.title}</Link>
+          <p className="mt-1 line-clamp-1 text-[10px] text-slate-400">{goals.find((goal) => goal.id === row.original.goalId)?.title ?? "مهمة مستقلة"}</p>
+        </div>
+      ),
+    },
+    { accessorKey: "plannedDate", header: "اليوم", cell: ({ row }) => <div><p className="font-bold text-slate-700">{WEEK_DAY_LABELS[row.original.day]}</p><p className="text-[10px] text-slate-400">{formatArabicDate(row.original.plannedDate, "d MMM")}</p></div> },
+    { accessorKey: "departmentId", header: "القسم", cell: ({ row }) => departments.find((item) => item.id === row.original.departmentId)?.name ?? "—" },
+    { accessorKey: "assigneeIds", header: "المسؤولون", cell: ({ row }) => <div className="max-w-48 text-xs">{row.original.assigneeIds.map((id) => users.find((user) => user.id === id)?.fullName).filter(Boolean).join("، ") || "غير مسندة"}</div> },
+    { accessorKey: "priority", header: "الأولوية", cell: ({ row }) => <Badge variant={priorityVariant(row.original.priority)}>{TASK_PRIORITY_LABELS[row.original.priority]}</Badge> },
+    { accessorKey: "status", header: "الحالة", cell: ({ row }) => <StatusBadge status={TASK_STATUS_LABELS[row.original.status]} /> },
+    { accessorKey: "dueDate", header: "الاستحقاق", cell: ({ row }) => <div><p>{formatArabicDate(row.original.dueDate, "d MMM yyyy")}</p>{row.original.delayDays > 0 ? <p className="mt-1 text-[10px] font-bold text-[#D64545]">تأخير {row.original.delayDays} يوم</p> : null}</div> },
+    { id: "actions", header: "الإجراءات", enableSorting: false, cell: ({ row }) => <TaskActions task={row.original} /> },
+  ];
+}
+
+export function WeeklyTasksPage() {
+  const { currentUser, tasks, departments, users, goals, toggleTaskCompletion } = useData();
+  const [selectedPeriod, setSelectedPeriod] = useState(() => getMonthWeekPeriod(new Date()));
+  const [view, setView] = useState<"board" | "table">("board");
+  const defaultDepartment = currentUser?.departmentId ?? "all";
+  const [departmentId, setDepartmentId] = useState(defaultDepartment);
+  const days = eachDayOfInterval({
+    start: parseISO(selectedPeriod.startDate),
+    end: parseISO(selectedPeriod.endDate),
+  });
+  const weekStart = selectedPeriod.startDate;
+  const weekEnd = selectedPeriod.endDate;
+  const canCreate = hasPermission(currentUser, "tasks:create");
+  const visible = tasks.filter((task) => !task.deletedAt && !task.archivedAt && isWithinDateRange(task.plannedDate, weekStart, weekEnd) && (departmentId === "all" || task.departmentId === departmentId));
+  const columns = useMemo(() => buildTaskColumns(departments, users, goals), [departments, goals, users]);
+  const selectedMonth = selectedPeriod.month - 1;
+  const selectedYear = selectedPeriod.year;
+  const selectedWeek = selectedPeriod.weekNumber;
+  const monthWeeks = getMonthWeeks(selectedYear, selectedPeriod.month);
+
+  function setCalendarPeriod(targetYear: number, targetMonth: number, targetWeek: number) {
+    const weeks = getMonthWeeks(targetYear, targetMonth + 1);
+    const weekNumber = Math.min(Math.max(targetWeek, 1), weeks.length);
+    const period = weeks.find((week) => week.weekNumber === weekNumber) ?? weeks[0];
+    setSelectedPeriod(period);
+  }
+
+  function setCalendarMonth(value: number) {
+    setCalendarPeriod(selectedYear, value, selectedWeek);
+  }
+  function setCalendarYear(value: number) {
+    setCalendarPeriod(value, selectedMonth, selectedWeek);
+  }
+  function setCalendarWeek(value: number) {
+    setCalendarPeriod(selectedYear, selectedMonth, value);
+  }
+
+  function moveCalendarWeek(direction: -1 | 1) {
+    const targetWeek = selectedWeek + direction;
+    if (targetWeek >= 1 && targetWeek <= monthWeeks.length) {
+      setCalendarWeek(targetWeek);
+      return;
+    }
+
+    const targetDate = new Date(Date.UTC(selectedYear, selectedMonth + direction, 1));
+    const targetYear = targetDate.getUTCFullYear();
+    const targetMonth = targetDate.getUTCMonth();
+    const targetWeeks = getMonthWeeks(targetYear, targetMonth + 1);
+    setSelectedPeriod(direction === 1 ? targetWeeks[0] : targetWeeks[targetWeeks.length - 1]);
+  }
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="التخطيط الأسبوعي"
+        title="المهام الأسبوعية"
+        description="خطط المهام بحسب أسابيع الشهر: 1–7، 8–14، 15–21، 22–28، ثم الأيام المتبقية."
+        icon={CalendarCheck}
+        actions={canCreate ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-black text-white" href="/tasks/new"><Plus className="h-4 w-4" /> إضافة مهمة</Link> : <Badge variant="outline">عرض فقط</Badge>}
+      />
+
+      <Card className="no-print mb-5 overflow-visible">
+        <CardContent className="py-4">
+          <div className="grid gap-3 md:grid-cols-[auto_1fr_auto] md:items-center">
+            <div className="flex items-center gap-2" dir="ltr">
+              <Button variant="outline" size="icon" aria-label="الأسبوع السابق" onClick={() => moveCalendarWeek(-1)}><ChevronLeft className="h-4 w-4" /></Button>
+              <Button variant="outline" size="icon" aria-label="الأسبوع التالي" onClick={() => moveCalendarWeek(1)}><ChevronRight className="h-4 w-4" /></Button>
+            </div>
+            <div className="text-center"><p className="text-sm font-black text-[#123F5D]">{formatArabicDate(weekStart, "d MMM")} – {formatArabicDate(weekEnd, "d MMM yyyy")}</p><p className="mt-1 text-[10px] text-slate-400">الأسبوع {selectedWeek} من {ARABIC_MONTHS[selectedMonth]}</p></div>
+            <div className="flex items-center justify-end gap-1 rounded-xl bg-slate-100 p-1">
+              <button className={`focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold ${view === "board" ? "bg-white text-[#2F80ED] shadow-sm" : "text-slate-500"}`} onClick={() => setView("board")} type="button"><LayoutGrid className="h-3.5 w-3.5" /> الأيام</button>
+              <button className={`focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold ${view === "table" ? "bg-white text-[#2F80ED] shadow-sm" : "text-slate-500"}`} onClick={() => setView("table")} type="button"><Table2 className="h-3.5 w-3.5" /> الجدول</button>
+            </div>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Select aria-label="السنة" value={selectedYear} onChange={(event) => setCalendarYear(Number(event.target.value))}>{Array.from({ length: 5 }, (_, index) => selectedYear - 2 + index).map((year) => <option key={year} value={year}>{year}</option>)}</Select>
+            <Select aria-label="الشهر" value={selectedMonth} onChange={(event) => setCalendarMonth(Number(event.target.value))}>{ARABIC_MONTHS.map((month, index) => <option key={month} value={index}>{month}</option>)}</Select>
+            <Select aria-label="الأسبوع" value={selectedWeek} onChange={(event) => setCalendarWeek(Number(event.target.value))}>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}</Select>
+            <Select aria-label="القسم" value={departmentId} onChange={(event) => setDepartmentId(event.target.value)} disabled={currentUser?.role === "department_supervisor"}>
+              {currentUser?.role !== "department_supervisor" ? <option value="all">كل الأقسام</option> : null}
+              {departments.filter((department) => department.isActive).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7">
+        {days.map((day) => {
+          const count = visible.filter((task) => task.plannedDate === toISODate(day)).length;
+          return <div key={toISODate(day)} className="surface flex items-center justify-between px-3 py-2.5"><div><p className="text-[10px] text-slate-400">{WEEK_DAY_LABELS[getWeekDayFromDate(day)]}</p><p className="text-xs font-black text-[#123F5D]">{formatArabicDate(day, "d MMM")}</p></div><Badge variant={count ? "blue" : "neutral"}>{count}</Badge></div>;
+        })}
+      </div>
+
+      {view === "table" ? <DataTable columns={columns} data={visible} emptyMessage="لا توجد مهام في الأسبوع المحدد." /> : (
+        <div className="overflow-x-auto pb-3">
+          <div className="grid gap-3" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(190px, 1fr))`, minWidth: `${days.length * 200}px` }}>
+            {days.map((day) => {
+              const date = toISODate(day);
+              const dayTasks = visible.filter((task) => task.plannedDate === date);
+              return (
+                <section key={date} className="min-h-[480px] rounded-2xl border border-slate-200 bg-slate-100/55 p-2.5">
+                  <div className="mb-3 flex items-center justify-between px-1"><div><h2 className="text-xs font-black text-[#123F5D]">{WEEK_DAY_LABELS[getWeekDayFromDate(day)]}</h2><p className="mt-0.5 text-[9px] text-slate-400">{formatArabicDate(day, "d MMM")}</p></div><Badge variant="outline">{dayTasks.length}</Badge></div>
+                  <div className="space-y-2.5">
+                    {dayTasks.map((task) => {
+                      const editable = canEditTask(currentUser, task);
+                      return (
+                        <article key={task.id} className={`rounded-xl border border-slate-200 border-r-4 bg-white p-3 shadow-sm ${taskAccent(task)}`}>
+                          <div className="flex items-start justify-between gap-2">
+                            <Badge variant={priorityVariant(task.priority)} className="px-2 py-0.5 text-[9px]">{TASK_PRIORITY_LABELS[task.priority]}</Badge>
+                            <Link aria-label="تفاصيل المهمة" className="rounded-md p-1 text-slate-400 hover:bg-slate-100" href={`/tasks/${task.id}`}><MoreHorizontal className="h-4 w-4" /></Link>
+                          </div>
+                          <Link href={`/tasks/${task.id}`} className="mt-2 block text-[11px] font-black leading-5 text-[#123F5D] hover:text-[#2F80ED]">{task.title}</Link>
+                          <p className="mt-2 line-clamp-2 text-[9px] leading-4 text-slate-400">{task.notes || "لا توجد ملاحظات"}</p>
+                          <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                            <span className="flex -space-x-1.5 space-x-reverse">{task.assigneeIds.slice(0, 3).map((id) => <span key={id} title={users.find((user) => user.id === id)?.fullName} className="grid h-6 w-6 place-items-center rounded-full border-2 border-white bg-[#EAF3FF] text-[7px] font-black text-[#2F80ED]">{users.find((user) => user.id === id)?.fullName.slice(0, 1)}</span>)}</span>
+                            {editable ? <button aria-label={task.status === "completed" ? "إعادة فتح المهمة" : "إكمال المهمة"} className={`focus-ring grid h-7 w-7 place-items-center rounded-lg ${task.status === "completed" ? "bg-[#E8F6EF] text-[#2E8B57]" : "bg-slate-100 text-slate-400 hover:text-[#2E8B57]"}`} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success(task.status === "completed" ? "أعيد فتح المهمة" : "تم إكمال المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }} type="button">{task.status === "completed" ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}</button> : <StatusBadge status={TASK_STATUS_LABELS[task.status]} className="px-1.5 py-0.5 text-[8px]" />}
+                          </div>
+                        </article>
+                      );
+                    })}
+                    {dayTasks.length === 0 ? <div className="rounded-xl border border-dashed border-slate-200 bg-white/40 py-8 text-center text-[10px] text-slate-400">لا مهام</div> : null}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function AllTasksPage() {
+  const { currentUser, tasks, departments, users, goals } = useData();
+  const [filters, setFilters] = useState({ department: "all", status: "all", priority: "all", assignee: "all", month: "all" });
+  const canCreate = hasPermission(currentUser, "tasks:create");
+  const visible = useMemo(() => tasks.filter((task) => {
+    if (task.deletedAt || task.archivedAt) return false;
+    if (filters.department !== "all" && task.departmentId !== filters.department) return false;
+    if (filters.status !== "all" && task.status !== filters.status) return false;
+    if (filters.priority !== "all" && task.priority !== filters.priority) return false;
+    if (filters.assignee !== "all" && !task.assigneeIds.includes(filters.assignee)) return false;
+    if (filters.month !== "all" && getMonth(parseISO(task.plannedDate)) + 1 !== Number(filters.month)) return false;
+    return true;
+  }), [filters, tasks]);
+  const columns = useMemo(() => buildTaskColumns(departments, users, goals), [departments, goals, users]);
+  return (
+    <div>
+      <PageHeader eyebrow="سجل المهام" title="جميع المهام" description="استعرض مهام الفترات المختلفة وصفّها حسب القسم والحالة والأولوية والمسؤول." icon={ListChecks} actions={canCreate ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-black text-white" href="/tasks/new"><Plus className="h-4 w-4" /> إضافة مهمة</Link> : <Badge variant="outline">عرض فقط</Badge>} />
+      <Card className="no-print mb-5"><CardContent className="py-4"><div className="mb-3 flex items-center gap-2 text-xs font-black text-[#123F5D]"><Filter className="h-4 w-4 text-[#2F80ED]" /> تصفية المهام</div><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <Select value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value, assignee: "all" }))}><option value="all">كل الأقسام</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</Select>
+        <Select value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}><option value="all">كل الحالات</option>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
+        <Select value={filters.priority} onChange={(event) => setFilters((current) => ({ ...current, priority: event.target.value }))}><option value="all">كل الأولويات</option>{(Object.keys(TASK_PRIORITY_LABELS) as TaskPriority[]).map((priority) => <option key={priority} value={priority}>{TASK_PRIORITY_LABELS[priority]}</option>)}</Select>
+        <Select value={filters.assignee} onChange={(event) => setFilters((current) => ({ ...current, assignee: event.target.value }))}><option value="all">كل المسؤولين</option>{users.filter((user) => filters.department === "all" || user.departmentId === filters.department).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}</Select>
+        <Select value={filters.month} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value }))}><option value="all">كل الأشهر</option>{ARABIC_MONTHS.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}</Select>
+      </div></CardContent></Card>
+      <div className="mb-4 flex flex-wrap gap-2">{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <Badge key={status} variant={status === "completed" ? "green" : status === "overdue" ? "red" : status === "on_hold" ? "amber" : "blue"}>{TASK_STATUS_LABELS[status]}: {visible.filter((task) => task.status === status).length}</Badge>)}</div>
+      <DataTable columns={columns} data={visible} emptyMessage="لا توجد مهام مطابقة للفلاتر الحالية." pageSize={10} />
+    </div>
+  );
+}
+
+const taskSchema = z
+  .object({
+    title: z.string().trim().min(3, "اسم المهمة يجب ألا يقل عن 3 أحرف").max(180, "اسم المهمة طويل جدًا"),
+    notes: z.string().trim().max(600, "الملاحظة طويلة جدًا").optional(),
+    plannedDate: z.string().min(1, "حدد تاريخ المهمة"),
+    dueDate: z.string().min(1, "حدد تاريخ الاستحقاق"),
+    departmentId: z.string().min(1, "اختر القسم"),
+    goalId: z.string().optional(),
+    assigneeIds: z.array(z.string()).min(1, "اختر مسؤولًا واحدًا على الأقل"),
+    priority: z.enum(["low", "medium", "high"]),
+    status: z.enum(["not_started", "in_progress", "completed", "overdue", "on_hold", "cancelled"]),
+  })
+  .refine((values) => values.dueDate >= values.plannedDate, { message: "تاريخ الاستحقاق يجب ألا يسبق تاريخ المهمة", path: ["dueDate"] });
+
+type TaskFormValues = z.infer<typeof taskSchema>;
+
+export function TaskFormPage({ taskId }: { taskId?: string }) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const { currentUser, tasks, goals, users, departments, createTask, updateTask } = useData();
+  const existing = taskId ? tasks.find((task) => task.id === taskId) : undefined;
+  const queryGoal = searchParams.get("goal") ?? "";
+  const today = toISODate(new Date());
+  const defaultDepartment = existing?.departmentId ?? currentUser?.departmentId ?? departments.find((item) => item.isActive)?.id ?? "";
+  const {
+    register,
+    watch,
+    setValue,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm<TaskFormValues>({
+    resolver: zodResolver(taskSchema),
+    defaultValues: {
+      title: existing?.title ?? "",
+      notes: existing?.notes ?? "",
+      plannedDate: existing?.plannedDate ?? today,
+      dueDate: existing?.dueDate ?? today,
+      departmentId: defaultDepartment,
+      goalId: existing?.goalId ?? queryGoal,
+      assigneeIds: existing?.assigneeIds ?? (currentUser?.departmentId ? [currentUser.id] : []),
+      priority: existing?.priority ?? "medium",
+      status: existing?.status ?? "not_started",
+    },
+  });
+  const departmentId = watch("departmentId");
+  const assigneeIds = watch("assigneeIds");
+  const plannedDate = watch("plannedDate");
+  const isEdit = Boolean(existing);
+
+  if (taskId && !existing) return <MissingTask />;
+  if (existing && !canEditTask(currentUser, existing)) return <Card><CardContent className="py-16 text-center text-sm text-slate-500">ليس لديك صلاحية تعديل هذه المهمة.</CardContent></Card>;
+
+  const departmentUsers = users.filter((user) => user.isActive && user.departmentId === departmentId);
+  const departmentGoals = goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled");
+
+  async function submit(values: TaskFormValues) {
+    try {
+      const payload = {
+        title: values.title,
+        notes: values.notes ?? "",
+        day: getWeekDayFromDate(values.plannedDate),
+        plannedDate: values.plannedDate,
+        dueDate: values.dueDate,
+        departmentId: values.departmentId,
+        goalId: values.goalId || null,
+        assigneeIds: values.assigneeIds,
+        priority: values.priority,
+        status: values.status,
+      };
+      if (existing) {
+        await updateTask(existing.id, payload);
+        toast.success("تم تحديث المهمة بنجاح");
+        router.push(`/tasks/${existing.id}`);
+      } else {
+        const created = await createTask(payload);
+        toast.success("تمت إضافة المهمة إلى الخطة الأسبوعية");
+        router.push(`/tasks/${created.id}`);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر حفظ المهمة");
+    }
+  }
+
+  function toggleAssignee(userId: string, checked: boolean) {
+    const next = checked ? Array.from(new Set([...assigneeIds, userId])) : assigneeIds.filter((id) => id !== userId);
+    setValue("assigneeIds", next, { shouldValidate: true, shouldDirty: true });
+  }
+
+  return (
+    <div>
+      <Breadcrumb className="mb-4" homeHref="/dashboard" items={[{ label: "المهام", href: "/tasks" }, { label: isEdit ? "تعديل المهمة" : "إضافة مهمة" }]} />
+      <PageHeader
+        title={isEdit ? "تعديل المهمة" : "إضافة مهمة جديدة"}
+        description="يمكن إسناد المهمة إلى أكثر من مسؤول داخل القسم، وتُحسب حالة التأخير تلقائيًا."
+        icon={isEdit ? Edit3 : Plus}
+        actions={<Button variant="outline" leadingIcon={<ArrowRight className="h-4 w-4" />} onClick={() => router.back()}>رجوع</Button>}
+      />
+
+      <form onSubmit={handleSubmit(submit)} noValidate>
+        <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
+          <Card>
+            <CardHeader><CardTitle>بيانات المهمة</CardTitle></CardHeader>
+            <CardContent className="grid gap-5 md:grid-cols-2">
+              <FormField className="md:col-span-2" label="اسم المهمة" required error={errors.title?.message}>
+                <Input {...register("title")} invalid={Boolean(errors.title)} placeholder="مثال: مراجعة أداء الحملات الإعلانية" />
+              </FormField>
+              <FormField className="md:col-span-2" label="وصف أو ملاحظة" error={errors.notes?.message} hint="اختياري، استخدم جملة قصيرة توضّح المطلوب.">
+                <Textarea {...register("notes")} invalid={Boolean(errors.notes)} placeholder="تفاصيل موجزة تساعد المسؤول على التنفيذ..." />
+              </FormField>
+              <FormField label="تاريخ المهمة" required error={errors.plannedDate?.message}>
+                <Input {...register("plannedDate")} invalid={Boolean(errors.plannedDate)} type="date" dir="ltr" />
+              </FormField>
+              <FormField label="تاريخ الاستحقاق" required error={errors.dueDate?.message}>
+                <Input {...register("dueDate")} invalid={Boolean(errors.dueDate)} type="date" dir="ltr" />
+              </FormField>
+              <FormField label="القسم" required error={errors.departmentId?.message}>
+                <Select {...register("departmentId")} invalid={Boolean(errors.departmentId)} disabled={currentUser?.role === "department_supervisor"}>
+                  {departments.filter((department) => department.isActive || department.id === existing?.departmentId).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+                </Select>
+                {currentUser?.role === "department_supervisor" ? <input type="hidden" {...register("departmentId")} /> : null}
+              </FormField>
+              <FormField label="الهدف المرتبط" hint="اختياري — يمكن إنشاء مهمة مستقلة.">
+                <Select {...register("goalId")}><option value="">مهمة مستقلة</option>{departmentGoals.map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}</Select>
+              </FormField>
+              <FormField label="الأولوية" required error={errors.priority?.message}>
+                <Select {...register("priority")} invalid={Boolean(errors.priority)}>{(Object.keys(TASK_PRIORITY_LABELS) as TaskPriority[]).map((priority) => <option key={priority} value={priority}>{TASK_PRIORITY_LABELS[priority]}</option>)}</Select>
+              </FormField>
+              <FormField label="الحالة" required error={errors.status?.message}>
+                <Select {...register("status")} invalid={Boolean(errors.status)}>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue").map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
+              </FormField>
+              <FormField className="md:col-span-2" label="المسؤولون عن المهمة" required error={errors.assigneeIds?.message}>
+                <div className="grid gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
+                  {departmentUsers.map((user) => (
+                    <Checkbox key={user.id} checked={assigneeIds.includes(user.id)} onChange={(event) => toggleAssignee(user.id, event.target.checked)} label={user.fullName} description={user.jobTitle ?? "مسؤول بالقسم"} />
+                  ))}
+                  {departmentUsers.length === 0 ? <p className="col-span-2 py-4 text-center text-xs text-slate-400">لا يوجد مستخدمون نشطون في هذا القسم.</p> : null}
+                </div>
+              </FormField>
+            </CardContent>
+          </Card>
+
+          <div className="space-y-5">
+            <Card>
+              <CardHeader><CardTitle>الموعد الأسبوعي</CardTitle></CardHeader>
+              <CardContent>
+                <div className="rounded-xl bg-[#EAF3FF] p-5 text-center"><CalendarDays className="mx-auto h-6 w-6 text-[#2F80ED]" /><p className="mt-3 text-lg font-black text-[#123F5D]">{plannedDate ? WEEK_DAY_LABELS[getWeekDayFromDate(plannedDate)] : "—"}</p><p className="mt-1 text-xs text-[#2F80ED]">{plannedDate ? formatArabicDate(plannedDate, "d MMMM yyyy") : "حدد التاريخ"}</p></div>
+                <p className="mt-4 text-xs leading-6 text-slate-500">تظهر المهمة تلقائيًا في عمود يومها ضمن صفحة المهام الأسبوعية.</p>
+              </CardContent>
+            </Card>
+            <Card><CardContent className="p-5"><div className="flex items-start gap-3"><Clock3 className="mt-0.5 h-5 w-5 text-[#D99A1E]" /><div><p className="text-sm font-black text-[#123F5D]">حساب التأخير تلقائي</p><p className="mt-1 text-xs leading-5 text-slate-500">بعد تجاوز الاستحقاق تتحول المهمة إلى متأخرة، ويُحفظ عدد أيام التأخير حتى بعد إكمالها.</p></div></div></CardContent></Card>
+          </div>
+        </div>
+        <div className="mt-5 flex justify-end gap-2"><Button variant="outline" onClick={() => router.back()}>إلغاء</Button><Button type="submit" loading={isSubmitting} loadingText="جارٍ الحفظ..." leadingIcon={<Save className="h-4 w-4" />}>{isEdit ? "حفظ التعديلات" : "إضافة المهمة"}</Button></div>
+      </form>
+    </div>
+  );
+}
+
+export function TaskDetailsPage({ taskId }: { taskId: string }) {
+  const router = useRouter();
+  const { currentUser, tasks, goals, departments, users, setTaskStatus, toggleTaskCompletion, deleteTask, archiveTask } = useData();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const task = tasks.find((item) => item.id === taskId);
+  if (!task) return <MissingTask />;
+  const department = departments.find((item) => item.id === task.departmentId);
+  const goal = goals.find((item) => item.id === task.goalId);
+  const assignees = task.assigneeIds.map((id) => users.find((user) => user.id === id)).filter(Boolean);
+  const editable = canEditTask(currentUser, task);
+
+  async function changeStatus(status: TaskStatus) {
+    try {
+      await setTaskStatus(taskId, status);
+      toast.success(`تم تحديث الحالة إلى ${TASK_STATUS_LABELS[status]}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر تحديث الحالة");
+    }
+  }
+
+  return (
+    <div>
+      <Breadcrumb className="mb-4" homeHref="/dashboard" items={[{ label: "المهام", href: "/tasks" }, { label: task.title }]} />
+      <PageHeader
+        eyebrow={`${department?.name ?? ""} • ${WEEK_DAY_LABELS[task.day]}`}
+        title={task.title}
+        description={task.notes || "لا توجد ملاحظات إضافية لهذه المهمة."}
+        icon={ListChecks}
+        actions={editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : <Badge variant="outline">عرض فقط</Badge>}
+      />
+
+      <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
+        <div className="space-y-5">
+          <Card>
+            <CardHeader className="flex-row items-center justify-between"><div><CardTitle>حالة المهمة</CardTitle><p className="mt-1 text-xs text-slate-500">لا تحتاج المهمة إلى اعتماد بعد الإنجاز.</p></div><StatusBadge status={TASK_STATUS_LABELS[task.status]} /></CardHeader>
+            <CardContent>
+              {editable ? (
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue").map((status) => (
+                    <button key={status} className={`focus-ring rounded-xl border px-3 py-3 text-xs font-bold transition ${task.status === status ? "border-[#2F80ED] bg-[#EAF3FF] text-[#1B64B8]" : "border-slate-200 text-slate-500 hover:bg-slate-50"}`} onClick={() => void changeStatus(status)} type="button">{TASK_STATUS_LABELS[status]}</button>
+                  ))}
+                </div>
+              ) : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
+              {task.status === "completed" && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success("أعيدت المهمة إلى قيد التنفيذ"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader><CardTitle>المسؤولون</CardTitle></CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2">
+              {assignees.map((user) => user ? <div key={user.id} className="flex items-center gap-3 rounded-xl border border-slate-100 p-3"><span className="grid h-10 w-10 place-items-center rounded-lg bg-[#EAF3FF] text-xs font-black text-[#2F80ED]">{user.fullName.slice(0, 1)}</span><div><p className="text-xs font-black text-[#123F5D]">{user.fullName}</p><p className="mt-1 text-[10px] text-slate-400">{user.jobTitle ?? "مسؤول بالقسم"}</p></div></div> : null)}
+            </CardContent>
+          </Card>
+
+          {goal ? <Card><CardHeader><CardTitle>الهدف المرتبط</CardTitle></CardHeader><CardContent><Link className="flex items-center gap-3 rounded-xl border border-slate-100 p-4 transition hover:border-blue-200" href={`/goals/${goal.id}`}><span className="grid h-10 w-10 place-items-center rounded-lg bg-[#EAF3FF] text-[#2F80ED]"><GoalIcon className="h-5 w-5" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-black text-[#123F5D]">{goal.title}</p><p className="mt-1 text-xs text-slate-400">تقدم الهدف {goal.progress}٪ • {goal.completedTaskCount} من {goal.taskCount} مهام</p></div><ArrowLeft className="h-4 w-4 text-slate-400" /></Link></CardContent></Card> : null}
+        </div>
+
+        <div className="space-y-5">
+          <Card>
+            <CardHeader><CardTitle>تفاصيل الموعد</CardTitle></CardHeader>
+            <CardContent className="space-y-4 text-xs">
+              {[
+                [CalendarDays, "تاريخ المهمة", formatArabicDate(task.plannedDate, "EEEE، d MMMM yyyy")],
+                [Clock3, "تاريخ الاستحقاق", formatArabicDate(task.dueDate, "EEEE، d MMMM yyyy")],
+                [Flag, "الأولوية", TASK_PRIORITY_LABELS[task.priority]],
+                [UsersRound, "القسم", department?.name ?? "—"],
+              ].map(([Icon, label, value]) => <div key={String(label)} className="flex items-start gap-3"><Icon className="mt-0.5 h-4 w-4 shrink-0 text-[#2F80ED]" /><div><p className="text-[10px] text-slate-400">{label as string}</p><p className="mt-1 font-black text-[#123F5D]">{value as string}</p></div></div>)}
+            </CardContent>
+          </Card>
+          {task.delayDays > 0 ? <Card className="border-red-200 bg-red-50"><CardContent className="p-5"><p className="text-xs font-bold text-[#D64545]">{task.status === "completed" ? "أُنجزت بعد الموعد" : "المهمة متأخرة"}</p><p className="mt-2 text-3xl font-black text-[#D64545]">{task.delayDays} يوم</p><p className="mt-2 text-[10px] leading-5 text-red-500">يُحتفظ بهذه القيمة حتى لو اكتملت المهمة لاحقًا.</p></CardContent></Card> : <Card className="border-emerald-200 bg-emerald-50"><CardContent className="flex items-center gap-3 p-5"><CheckCircle2 className="h-6 w-6 text-[#2E8B57]" /><div><p className="text-xs font-black text-[#2E8B57]">ضمن الموعد</p><p className="mt-1 text-[10px] text-emerald-600">لا توجد أيام تأخير مسجلة.</p></div></CardContent></Card>}
+          <Card><CardContent className="p-5 text-xs leading-6 text-slate-500"><p className="font-black text-[#123F5D]">سجل المهمة</p><p className="mt-2">أُنشئت {formatArabicDate(task.createdAt, "d MMM yyyy")}</p><p>آخر تعديل {formatArabicDate(task.updatedAt, "d MMM yyyy")}</p>{task.completedAt ? <p>اكتملت {formatArabicDate(task.completedAt, "d MMM yyyy")}</p> : null}</CardContent></Card>
+        </div>
+      </div>
+
+      <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete} title="حذف المهمة" description="سيتم حذف المهمة حذفًا ناعمًا، ولن تُزال من السجل التاريخي." confirmLabel="حذف المهمة" onConfirm={async () => { try { await deleteTask(task.id); toast.success("تم حذف المهمة"); router.push("/tasks"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حذف المهمة"); } }} />
+    </div>
+  );
+}
+
+function MissingTask() {
+  return <Card><CardContent className="py-16 text-center"><ListChecks className="mx-auto h-10 w-10 text-slate-300" /><p className="mt-4 text-sm font-bold text-slate-500">تعذر العثور على المهمة المطلوبة.</p><Link className="mt-4 inline-flex text-xs font-bold text-[#2F80ED]" href="/tasks">العودة إلى المهام</Link></CardContent></Card>;
+}

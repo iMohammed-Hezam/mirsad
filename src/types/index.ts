@@ -1,0 +1,377 @@
+/**
+ * الأنواع المركزية لنظام مِرصد.
+ *
+ * تستخدم طبقة العرض هذه القيم كما هي، بينما يمكن لمزوّد Supabase المستقبلي
+ * تحويل أسماء الحقول من snake_case وإليه عند حدود الشبكة فقط.
+ */
+
+export const USER_ROLES = [
+  "admin",
+  "management",
+  "department_supervisor",
+] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const GOAL_TYPES = ["annual", "quarterly", "monthly", "weekly"] as const;
+export type GoalType = (typeof GOAL_TYPES)[number];
+
+export const GOAL_STATUSES = [
+  "in_progress",
+  "achieved",
+  "not_achieved",
+  "archived",
+  "cancelled",
+] as const;
+export type GoalStatus = (typeof GOAL_STATUSES)[number];
+
+export const TASK_STATUSES = [
+  "not_started",
+  "in_progress",
+  "completed",
+  "overdue",
+  "on_hold",
+  "cancelled",
+] as const;
+export type TaskStatus = (typeof TASK_STATUSES)[number];
+
+export const TASK_PRIORITIES = ["low", "medium", "high"] as const;
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+
+export const WEEK_DAYS = [
+  "saturday",
+  "sunday",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "friday",
+] as const;
+export type WeekDay = (typeof WEEK_DAYS)[number];
+
+export const DATA_MODES = ["mock", "supabase"] as const;
+export type DataMode = (typeof DATA_MODES)[number];
+export type ConnectionStatus = "local" | "connected" | "not_configured" | "error";
+
+export interface Department {
+  id: string;
+  name: string;
+  slug: string;
+  description?: string;
+  color?: string;
+  isActive: boolean;
+  displayOrder: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface User {
+  id: string;
+  fullName: string;
+  email: string;
+  username: string;
+  role: UserRole;
+  departmentId: string | null;
+  jobTitle?: string;
+  avatarUrl?: string | null;
+  isActive: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Goal {
+  id: string;
+  title: string;
+  description: string;
+  type: GoalType;
+  year: number;
+  quarter: 1 | 2 | 3 | 4 | null;
+  month: number | null;
+  weekNumber: number | null;
+  departmentId: string;
+  ownerId: string;
+  parentGoalId: string | null;
+  startDate: string;
+  endDate: string;
+  status: GoalStatus;
+  /** حقول مشتقة، يعيد مزوّد البيانات حسابها بعد كل تغيير في المهام. */
+  taskCount: number;
+  completedTaskCount: number;
+  progress: number;
+  archivedAt: string | null;
+  deletedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  notes: string;
+  day: WeekDay;
+  plannedDate: string;
+  dueDate: string;
+  departmentId: string;
+  goalId: string | null;
+  assigneeIds: string[];
+  priority: TaskPriority;
+  status: TaskStatus;
+  completedAt: string | null;
+  /** قيمة مشتقة تحفظ مدة التأخير الفعلية حتى بعد الإنجاز. */
+  delayDays: number;
+  archivedAt: string | null;
+  deletedAt: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SlackNotificationSettings {
+  assignment: boolean;
+  dueMorning: boolean;
+  completion: boolean;
+  overdue: boolean;
+}
+
+export interface ArchiveSettings {
+  autoArchiveEnabled: boolean;
+  archiveAfterDays: number;
+}
+
+export interface SystemSettings {
+  id: string;
+  systemName: string;
+  companyName: string;
+  timezone: string;
+  locale: "ar";
+  weekStartsOn: 6;
+  goalLimitPerPeriod: number;
+  dateFormat: string;
+  archive: ArchiveSettings;
+  slackEnabled: boolean;
+  slackNotifications: SlackNotificationSettings;
+  version: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DemoAccount {
+  label: string;
+  description: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  userId: string;
+}
+
+export interface DataStore {
+  schemaVersion: number;
+  users: User[];
+  departments: Department[];
+  goals: Goal[];
+  tasks: Task[];
+  settings: SystemSettings;
+}
+
+export interface LoginCredentials {
+  email: string;
+  password: string;
+}
+
+export interface LoginResult {
+  user: User;
+}
+
+export type CreateGoalInput = Pick<
+  Goal,
+  | "title"
+  | "description"
+  | "type"
+  | "year"
+  | "departmentId"
+  | "ownerId"
+  | "startDate"
+  | "endDate"
+> &
+  Partial<
+    Pick<Goal, "quarter" | "month" | "weekNumber" | "parentGoalId" | "status">
+  >;
+
+export type UpdateGoalInput = Partial<
+  Omit<
+    Goal,
+    | "id"
+    | "taskCount"
+    | "completedTaskCount"
+    | "progress"
+    | "archivedAt"
+    | "deletedAt"
+    | "createdBy"
+    | "createdAt"
+    | "updatedAt"
+  >
+>;
+
+export type CreateTaskInput = Pick<
+  Task,
+  | "title"
+  | "plannedDate"
+  | "dueDate"
+  | "departmentId"
+  | "assigneeIds"
+  | "priority"
+> &
+  Partial<Pick<Task, "notes" | "day" | "goalId" | "status" | "completedAt">>;
+
+export type UpdateTaskInput = Partial<
+  Omit<
+    Task,
+    | "id"
+    | "delayDays"
+    | "archivedAt"
+    | "deletedAt"
+    | "createdBy"
+    | "createdAt"
+    | "updatedAt"
+  >
+>;
+
+export type CreateUserInput = Pick<
+  User,
+  "fullName" | "email" | "username" | "role" | "departmentId"
+> &
+  Partial<Pick<User, "jobTitle" | "avatarUrl" | "isActive">>;
+
+export type UpdateUserInput = Partial<
+  Omit<User, "id" | "createdAt" | "updatedAt" | "lastLoginAt">
+>;
+
+export type CreateDepartmentInput = Pick<Department, "name"> &
+  Partial<
+    Pick<Department, "slug" | "description" | "color" | "displayOrder" | "isActive">
+  >;
+
+export type UpdateDepartmentInput = Partial<
+  Omit<Department, "id" | "createdAt" | "updatedAt">
+>;
+
+export type UpdateSystemSettingsInput = Partial<
+  Omit<SystemSettings, "id" | "createdAt" | "updatedAt" | "archive" | "slackNotifications">
+> & {
+  archive?: Partial<ArchiveSettings>;
+  slackNotifications?: Partial<SlackNotificationSettings>;
+};
+
+export interface GoalMetrics {
+  totalTasks: number;
+  completedTasks: number;
+  progress: number;
+  status: GoalStatus;
+  progressLabel: string;
+}
+
+export interface GoalDashboardMetrics {
+  total: number;
+  achieved: number;
+  notAchieved: number;
+  inProgress: number;
+  achievementRate: number;
+}
+
+export interface TaskDashboardMetrics {
+  total: number;
+  completed: number;
+  overdue: number;
+  inProgress: number;
+  notStarted: number;
+  onHold: number;
+  highPriority: number;
+  completionRate: number;
+  averageCompletionDays: number;
+  onTimeRate: number;
+}
+
+export interface DashboardMetrics {
+  goals: GoalDashboardMetrics;
+  tasks: TaskDashboardMetrics;
+}
+
+export type PerformanceRating = "excellent" | "very_good" | "good" | "needs_attention";
+
+export interface DepartmentPerformance {
+  rank: number;
+  departmentId: string;
+  departmentName: string;
+  totalGoals: number;
+  achievedGoals: number;
+  goalAchievementRate: number;
+  totalTasks: number;
+  completedTasks: number;
+  overdueTasks: number;
+  taskCompletionRate: number;
+  onTimeRate: number;
+  score: number;
+  rating: PerformanceRating;
+}
+
+export interface AssigneePerformance {
+  userId: string;
+  userName: string;
+  assignedTasks: number;
+  completedTasks: number;
+  overdueTasks: number;
+  inProgressTasks: number;
+  completionRate: number;
+  onTimeRate: number;
+  averageCompletionDays: number;
+  /** 70% من الإنجاز + 30% من الإنجاز في الموعد. */
+  score: number;
+  rating: PerformanceRating;
+}
+
+export const ROLE_LABELS: Record<UserRole, string> = {
+  admin: "مدير النظام",
+  management: "الإدارة العامة",
+  department_supervisor: "مشرف القسم",
+};
+
+export const GOAL_TYPE_LABELS: Record<GoalType, string> = {
+  annual: "سنوي",
+  quarterly: "ربع سنوي",
+  monthly: "شهري",
+  weekly: "أسبوعي",
+};
+
+export const GOAL_STATUS_LABELS: Record<GoalStatus, string> = {
+  in_progress: "قيد التنفيذ",
+  achieved: "محقق",
+  not_achieved: "غير محقق",
+  archived: "مؤرشف",
+  cancelled: "ملغي",
+};
+
+export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
+  not_started: "لم تبدأ",
+  in_progress: "قيد التنفيذ",
+  completed: "مكتملة",
+  overdue: "متأخرة",
+  on_hold: "معلقة",
+  cancelled: "ملغاة",
+};
+
+export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
+  low: "منخفضة",
+  medium: "متوسطة",
+  high: "عالية",
+};
+
+export const WEEK_DAY_LABELS: Record<WeekDay, string> = {
+  saturday: "السبت",
+  sunday: "الأحد",
+  monday: "الاثنين",
+  tuesday: "الثلاثاء",
+  wednesday: "الأربعاء",
+  thursday: "الخميس",
+  friday: "الجمعة",
+};

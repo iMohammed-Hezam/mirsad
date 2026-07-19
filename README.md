@@ -1,0 +1,359 @@
+# مِرصد
+
+نظام عربي كامل الاتجاه من اليمين إلى اليسار لمتابعة أهداف الأقسام، والمهام الأسبوعية، والتقارير، ومؤشرات الأداء. يدعم المشروع مصدرَي بيانات حقيقيين من خلال عقد موحّد:
+
+- `mock`: نموذج تجريبي يعمل محليًا ويحفظ التعديلات في `localStorage`.
+- `supabase`: تسجيل دخول وجلسات وقراءة وكتابة فعلية عبر Supabase، مع تطبيق الصلاحيات بواسطة RLS ومسار خادمي آمن لدعوة المستخدمين.
+
+## المتطلبات
+
+- Node.js `22.13` أو أحدث.
+- npm.
+- لا يلزم حساب Supabase لتشغيل الوضع التجريبي.
+
+## التشغيل المحلي بوضع Demo
+
+```bash
+npm install
+cp .env.example .env.local
+npm run dev
+```
+
+افتح [http://localhost:3000](http://localhost:3000). إذا كان المنفذ مستخدمًا، سيعرض الطرفية منفذًا بديلًا مثل `3001`.
+
+القيمة الافتراضية في `.env.local`:
+
+```dotenv
+NEXT_PUBLIC_DATA_MODE=mock
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+```
+
+لا يحتاج هذا الوضع إلى مفاتيح خارجية. تُحفظ التعديلات في المتصفح ويمكن لمدير النظام استعادة البيانات الأصلية من صفحة إعداد النظام.
+
+### الحسابات التجريبية
+
+| الدور | البريد | كلمة المرور |
+|---|---|---|
+| مدير النظام | `admin@mirsad.local` | `Admin123!` |
+| الإدارة العامة | `management@mirsad.local` | `Manage123!` |
+| مشرف التسويق | `marketing@mirsad.local` | `Dept123!` |
+
+تظهر بطاقات تعبئة هذه الحسابات في صفحة الدخول عند تشغيل `mock` فقط، ولا تظهر في وضع Supabase.
+
+## أوامر التحقق
+
+```bash
+npm run lint
+npm run typecheck
+npm run build
+npm test
+```
+
+يشغّل `npm test` البناء ثم اختبار الصفحة المولّدة. يكفي عادةً `npm run lint && npm run typecheck && npm run build` قبل الدمج أو النشر.
+
+## البنية المهمة
+
+```text
+app/                          صفحات App Router ومسارات API
+app/api/admin/invite/         دعوة المستخدمين من الخادم فقط
+app/auth/callback/            إكمال الدعوة وتعيين كلمة المرور
+src/components/               مكونات الواجهة القابلة لإعادة الاستخدام
+src/features/                 الأهداف والمهام والتقارير والإدارة والمصادقة
+src/data/providers/           عقد البيانات ومزودا Mock وSupabase
+src/data/mock/                البيانات العربية التجريبية
+src/data/supabase/            المصادقة والعميل والمحوّلات ومزود CRUD
+src/lib/                      الصلاحيات والحسابات ودوال التاريخ
+src/types/                    أنواع TypeScript المشتركة
+supabase/migrations/          الترحيلات مرتبة زمنيًا
+supabase/verify_runtime_alignment.sql  فحص قراءة فقط بعد الترحيل
+```
+
+## كيف تعمل طبقة البيانات
+
+لا تعتمد الواجهات مباشرةً على `localStorage` أو على جداول Supabase؛ بل تستخدم عقد Data Provider واحدًا.
+
+- في `mock` تُحمّل بيانات البداية وتُحفظ التغييرات محليًا.
+- في `supabase` يستعيد النظام جلسة Supabase Auth، ويتحقق من أن الملف الشخصي فعال، ثم يحمّل البيانات المسموحة للمستخدم عبر RLS. عمليات إنشاء الأهداف والمهام والمستخدمين والأقسام وتعديلها وأرشفتها تعمل على قاعدة البيانات الفعلية.
+- حالات المهام والأهداف والمؤشرات تُعاد مواءمتها بعد الكتابة، وتبقى قيود القسم والدور مطبقة في الواجهة وقاعدة البيانات معًا.
+- الحساب المعطّل لا يستطيع الاستفادة من جلسة قديمة؛ يتم رفض ملفه وتسجيل خروجه محليًا.
+
+## تشغيل Supabase لأول مرة
+
+> ملفات SQL مخصصة لمشروع Supabase لأنها تعتمد على `auth.users` و`auth.uid()`، وليست مخطط PostgreSQL مستقلًا عن Supabase Auth.
+
+### 1. ربط Supabase وتطبيق الترحيلات
+
+الطريقة الموصى بها هي Supabase CLI. تُنفذ خطوتا تسجيل الدخول والربط مرة واحدة فقط:
+
+```bash
+npx supabase login
+npx supabase link --project-ref YOUR_PROJECT_REF
+```
+
+بعد الربط، تُدار كل التحديثات من مجلد `supabase/migrations` بهذه الأوامر:
+
+```bash
+npm run db:status  # مقارنة سجل الترحيلات المحلية والبعيدة
+npm run db:check   # معاينة ما سيطبق دون تغيير قاعدة البيانات
+npm run db:push    # تطبيق الترحيلات الجديدة فقط
+```
+
+> ملاحظة: مشروع `mirsad-production` في نسخة العمل الحالية مربوط بالفعل، وتمت مطابقة سجل الترحيلات بتاريخ 2026-07-19. لا تُعد خطوة `login` أو `link` ما دام الربط يعمل.
+
+#### SQL Editor كخيار احتياطي لمشروع جديد
+
+في مشروع جديد، شغّل الملفات التالية بالترتيب من Supabase SQL Editor:
+
+1. `supabase/migrations/202607130001_init.sql`
+2. `supabase/migrations/202607130002_runtime_alignment.sql`
+3. `supabase/migrations/202607140001_month_week_semantics.sql`
+4. `supabase/migrations/202607190001_month_weeks_from_day_one.sql`
+5. `supabase/migrations/202607190002_public_branding.sql`
+6. `supabase/migrations/202607190003_supervisor_soft_delete.sql`
+
+الترحيل الأول ينشئ الجداول والأنواع والدوال والفهارس وسياسات RLS والأقسام السبعة والإعدادات الأساسية. الترحيل الثاني يطابق المخطط مع الواجهة الفعلية. الترحيلان الثالث والرابع يوحدان أسبوع الشهر على التقسيم النهائي: 1–7، 8–14، 15–21، 22–28، ثم 29 إلى نهاية الشهر.
+
+على macOS يمكن نسخ كل ملف إلى الحافظة ثم لصقه في Query جديد:
+
+```bash
+pbcopy < "supabase/migrations/202607130001_init.sql"
+```
+
+شغّل كل استعلام وانتظر `Success. No rows returned`، ثم كرر مع بقية الملفات بالترتيب:
+
+```bash
+pbcopy < "supabase/migrations/202607130002_runtime_alignment.sql"
+pbcopy < "supabase/migrations/202607140001_month_week_semantics.sql"
+pbcopy < "supabase/migrations/202607190001_month_weeks_from_day_one.sql"
+pbcopy < "supabase/migrations/202607190002_public_branding.sql"
+pbcopy < "supabase/migrations/202607190003_supervisor_soft_delete.sql"
+```
+
+لا تُعد تشغيل ترحيل مطبق مسبقًا؛ ابدأ بأول ملف لم يسبق تشغيله.
+
+### 2. إنشاء أول مدير نظام
+
+لا يوجد تسجيل ذاتي. أنشئ الحساب الأول من Supabase Dashboard عبر `Authentication > Users`، ثم نفّذ الاستعلام التالي مرة واحدة مع بريد الحساب الذي أنشأته:
+
+```sql
+update public.profiles
+set
+  role = 'admin'::public.app_role,
+  is_active = true,
+  department_id = null,
+  updated_at = now()
+where lower(email) = lower('owner@example.com');
+```
+
+تحقق من ظهوره كمدير فعال:
+
+```sql
+select full_name, email, role, is_active
+from public.profiles
+where lower(email) = lower('owner@example.com');
+```
+
+بعد ذلك يستطيع المدير دعوة بقية المستخدمين من صفحة إدارة المستخدمين. لا تحذف حسابًا لتعطيله؛ غيّر `is_active` حتى تبقى بياناته التاريخية محفوظة.
+
+### 3. فحص المخطط والسياسات
+
+بعد تطبيق الترحيلات وإنشاء المدير، شغّل محتوى الملف التالي في SQL Editor:
+
+```text
+supabase/verify_runtime_alignment.sql
+```
+
+أو انسخه على macOS:
+
+```bash
+pbcopy < "supabase/verify_runtime_alignment.sql"
+```
+
+يجب أن يعيد عدة صفوف وأن تكون قيمة `passed` مساوية لـ`true` في جميعها. الفحص للقراءة فقط ولا يعدّل البيانات.
+
+### 4. إعداد متغيرات البيئة
+
+أنشئ `.env.local` ولا ترفعه إلى Git:
+
+```dotenv
+NEXT_PUBLIC_DATA_MODE=supabase
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+
+NEXT_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_ME
+
+SUPABASE_SECRET_KEY=sb_secret_REPLACE_ME
+```
+
+يمكن الحصول على القيم من زر `Connect` أو من `Project Settings > API Keys`:
+
+| المتغير | القيمة التي توضع فيه | أين يُستخدم؟ | هل هو سري؟ |
+|---|---|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | رابط المشروع | المتصفح والخادم | لا |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | المفتاح الحديث `Publishable` | المتصفح | لا، لكنه لا يغني عن RLS |
+| `SUPABASE_SECRET_KEY` | المفتاح الحديث `Secret` | Route Handler على الخادم | نعم، يتجاوز RLS |
+| `NEXT_PUBLIC_APP_URL` | أصل رابط التطبيق من دون مسار، مثل `http://localhost:3000` | بناء رابط الدعوة | لا |
+
+يدعم الكود أيضًا اسمي `NEXT_PUBLIC_SUPABASE_ANON_KEY` و`SUPABASE_SERVICE_ROLE_KEY` للمشاريع القديمة، لكن المفاتيح الحديثة هي الاختيار الافتراضي.
+
+أعد تشغيل الخادم بعد أي تغيير لمتغيرات `NEXT_PUBLIC_*`:
+
+```bash
+npm run dev
+```
+
+ثم افتح `/login` وسجّل الدخول بالحساب الحقيقي الذي أنشأته في Supabase.
+
+## المصادقة ودعوات المستخدمين
+
+يستخدم تسجيل الدخول البريد وكلمة المرور من Supabase Auth. يستعيد التطبيق الجلسة المحفوظة، لكنه لا يسمح بالدخول إلا إذا كان سجل `public.profiles` موجودًا وفعالًا ودوره صالحًا.
+
+### إعداد روابط الرجوع
+
+من Supabase Dashboard افتح `Authentication > URL Configuration` ثم اضبط:
+
+- `Site URL` محليًا: `http://localhost:3000`.
+- أضف إلى `Redirect URLs`: `http://localhost:3000/auth/callback`.
+- في الإنتاج استبدل الرابط بعنوان النطاق الفعلي وأضف `https://YOUR_DOMAIN/auth/callback` حرفيًا.
+
+المسار `/auth/callback` منفذ فعليًا: يعالج رابط الدعوة بنمط PKCE أو الرابط الضمني، يتحقق من الحساب الفعال، يزيل الرموز المؤقتة من شريط العنوان، ثم يطلب من المستخدم تعيين كلمة مرور قبل نقله إلى لوحة دوره.
+
+### مسار الدعوة الآمن
+
+عند إضافة مستخدم في وضع Supabase، تستدعي الواجهة `POST /api/admin/invite`. هذا المسار:
+
+- يتحقق من JWT الخاص بالمدير.
+- يتأكد على الخادم أن صاحب الجلسة Admin فعال.
+- يتحقق من الحقول ومن القسم عند اختيار دور مشرف.
+- يرسل دعوة Supabase إلى البريد مع الرجوع إلى `/auth/callback`.
+- يستخدم `SUPABASE_SECRET_KEY` على الخادم فقط.
+
+إذا لم يوجد المفتاح السري، يبقى تسجيل الدخول وCRUD العاديان ممكنين، لكن إرسال الدعوات الإدارية يفشل. لا ترسل المفتاح السري في محادثة، ولا تضعه في مكون Client أو `localStorage` أو أي متغير يبدأ بـ`NEXT_PUBLIC_`.
+
+> في بيئة إنتاج حقيقية، يفضّل إعداد SMTP مخصص في Supabase لتفادي حدود البريد التجريبي وتحسين وصول الدعوات.
+
+## Google Login مستقبلًا
+
+واجهة الرجوع `/auth/callback` جاهزة، لكن زر بدء Google OAuth ما زال عنصرًا مستقبليًا وغير مفعل. عند إكماله:
+
+1. أنشئ OAuth Client في Google Cloud.
+2. أضف رابط Supabase التالي إلى Google Authorized redirect URIs:
+
+   ```text
+   https://YOUR_PROJECT_REF.supabase.co/auth/v1/callback
+   ```
+
+3. فعّل Google من `Supabase > Authentication > Providers` وضع Client ID وClient Secret هناك فقط.
+4. أبقِ نطاق التطبيق و`/auth/callback` ضمن Supabase Redirect URLs.
+5. اربط زر الدخول بـ`signInWithOAuth({ provider: "google" })` مع `redirectTo` الصحيح.
+
+دخول Google لا يمنح دورًا إداريًا تلقائيًا؛ يظل الملف غير فعال حتى يفعّله مدير النظام ويحدد دوره وقسمه.
+
+## تحديث حالات التأخير يوميًا باستخدام Supabase Cron
+
+تحدّث مشغلات قاعدة البيانات التأخير عند كل كتابة. ولكي تتحول المهام التي تجاوزت موعدها من دون حدوث أي تعديل، أنشئ Job ليليًا من `Integrations > Cron` في Supabase Dashboard.
+
+اسم مقترح للوظيفة:
+
+```text
+mirsad-nightly-status-refresh
+```
+
+الجدول التالي يشغّلها الساعة `00:10` بتوقيت الرياض؛ صيغة Cron هنا بتوقيت UTC، لذلك تساوي `21:10` UTC في اليوم السابق:
+
+```text
+10 21 * * *
+```
+
+ضع SQL التالي في الوظيفة:
+
+```sql
+select public.refresh_overdue_tasks();
+select public.refresh_goal_statuses();
+```
+
+يمكن أيضًا إنشاؤها من SQL Editor بعد تفعيل امتداد `pg_cron`:
+
+```sql
+select cron.schedule(
+  'mirsad-nightly-status-refresh',
+  '10 21 * * *',
+  $$
+    select public.refresh_overdue_tasks();
+    select public.refresh_goal_statuses();
+  $$
+);
+```
+
+راقب أول تشغيل من صفحة History. لا تضع مفتاح Supabase السري داخل أمر Cron؛ الدالتان تعملان داخل قاعدة البيانات وتتحققان من صلاحية منفذ العملية.
+
+## النشر على Vercel
+
+المشروع قابل للبناء كـNext.js قياسي على Vercel، بينما يستخدم أمر `npm run build` محليًا أداة Vinext الخاصة ببيئة المعاينة. لذلك اتبع الإعدادات التالية عند إنشاء مشروع Vercel:
+
+1. ارفع المشروع إلى مستودع Git خاص واربطه بمشروع جديد في Vercel.
+2. اختر Framework Preset: `Next.js`، وإصدار Node.js: `22.x`.
+3. اجعل Install Command هو `npm install`.
+4. تجاوز Build Command إلى `npx next build`، واترك Output Directory فارغًا ليستخدم Vercel مجلد `.next` تلقائيًا.
+5. أضف في `Settings > Environment Variables` القيم الخمس التالية لبيئة Production:
+
+   ```dotenv
+   NEXT_PUBLIC_DATA_MODE=supabase
+   NEXT_PUBLIC_APP_URL=https://YOUR_DOMAIN
+   NEXT_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_ME
+   SUPABASE_SECRET_KEY=sb_secret_REPLACE_ME
+   ```
+
+6. ضع قيمًا منفصلة لبيئة Preview إذا كنت ستختبرها هناك. لا تستخدم قاعدة الإنتاج في Preview إلا بقرار واضح؛ يفضّل مشروع Supabase مستقل للاختبار.
+7. انشر التطبيق، ثم حدّث `NEXT_PUBLIC_APP_URL` إلى رابط الإنتاج النهائي وأعد النشر لأن متغيرات `NEXT_PUBLIC_*` تُضمّن وقت البناء.
+8. في Supabase `Authentication > URL Configuration` اجعل Site URL هو نطاق الإنتاج، وأضف `https://YOUR_DOMAIN/auth/callback` إلى Redirect URLs. استخدم رابطًا دقيقًا للإنتاج، ويمكن إضافة نمط Vercel Preview فقط عند الحاجة.
+9. اختبر: تسجيل الدخول، إرسال دعوة، تعيين كلمة المرور من الرابط، إنشاء هدف ومهمة، وصلاحيات مشرف القسم.
+
+تغييرات متغيرات Vercel لا تؤثر على نشر سابق؛ يجب تنفيذ Redeploy بعد التعديل.
+
+## الصلاحيات وRLS
+
+- `admin`: قراءة وكتابة كاملة، وإدارة المستخدمين والأقسام والإعدادات.
+- `management`: قراءة جميع الأقسام والأهداف والمهام والتقارير دون تعديل.
+- `department_supervisor`: قراءة وتعديل أهداف ومهام قسمه فقط، ورؤية مستخدمي القسم لأغراض الإسناد.
+- المستخدم `is_active=false` لا يمر من سياسات القراءة أو الكتابة، وتبقى بياناته التاريخية محفوظة.
+- دور `anon` لا يملك صلاحيات على جداول التطبيق.
+- الأرشفة والحذف المنطقي لا يحذفان السجل التاريخي ماديًا.
+
+يجري فحص الصلاحية في الخادم للعمليات المميزة، إضافة إلى RLS؛ إخفاء رابط أو زر في الواجهة ليس حاجز أمان.
+
+## قواعد الأسرار
+
+- المفتاح `Publishable` أو `anon` عام ومخصص للعميل، وتأتي الحماية من Auth وRLS.
+- المفتاح `Secret` أو `service_role` يتجاوز RLS ويجب أن يبقى على الخادم فقط.
+- لا تضع Slack Webhook في جدول مقروء من المتصفح؛ عند تنفيذ التكامل يُحفظ في متغير خادمي أو Supabase Vault.
+- لا ترفع `.env.local` إلى Git. يسمح المستودع برفع `.env.example` فقط لأنه لا يحتوي قيمًا حقيقية.
+- إذا ظهر المفتاح السري في سجل أو مستودع أو محادثة، ألغِه وأنشئ مفتاحًا جديدًا ثم أعد النشر.
+
+## الانتقال من Mock إلى Supabase
+
+1. شغّل الترحيل `001` ثم `002`.
+2. أنشئ أول Admin وفعّله.
+3. شغّل `supabase/verify_runtime_alignment.sql` وتأكد أن جميع النتائج `true`.
+4. أضف متغيرات البيئة واضبط روابط Auth.
+5. غيّر `NEXT_PUBLIC_DATA_MODE` من `mock` إلى `supabase` وأعد التشغيل.
+6. اختبر الأدوار الثلاثة، وخاصة منع المشرف من الوصول إلى قسم آخر.
+7. فعّل Cron، ثم اختبر Preview قبل Production.
+
+بيانات Demo الموجودة في `localStorage` لا تُرفع تلقائيًا إلى Supabase؛ الوضعان منفصلان عمدًا. إذا احتجت نقل بيانات حقيقية، نفّذ استيرادًا خادميًا مدروسًا بدل نسخ تخزين المتصفح مباشرة.
+
+## روابط رسمية مفيدة
+
+- [مفاتيح Supabase الحديثة والقديمة](https://supabase.com/docs/guides/getting-started/api-keys)
+- [إعداد Redirect URLs في Supabase Auth](https://supabase.com/docs/guides/auth/redirect-urls)
+- [Supabase Cron](https://supabase.com/docs/guides/cron)
+- [متغيرات البيئة في Vercel](https://vercel.com/docs/environment-variables)
+
+## ملاحظات النطاق الحالي
+
+- إرسال Slack الفعلي غير منفذ؛ صفحة الإعداد تعرض البنية المستقبلية فقط.
+- Google OAuth غير مفعل بعد، بينما دعوات البريد وكلمة المرور ومسار الرجوع منفذة في وضع Supabase.
+- النظام مخصص لشركة واحدة.
+- المنطقة الزمنية الافتراضية هي `Asia/Riyadh`، ويبدأ عرض التقويم العام يوم السبت.
+- أسابيع الشهر تبدأ من يوم 1: الأيام 1–7، 8–14، 15–21، 22–28، ثم الأسبوع الخامس من يوم 29 إلى نهاية الشهر.

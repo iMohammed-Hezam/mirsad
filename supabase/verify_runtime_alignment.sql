@@ -1,0 +1,133 @@
+-- فحص قراءة فقط بعد تشغيل 202607130002_runtime_alignment.sql.
+-- يجب أن تكون قيمة passed = true لكل الصفوف.
+
+with expected_columns(table_name, column_name) as (
+  values
+    ('departments', 'description'),
+    ('departments', 'color'),
+    ('profiles', 'job_title'),
+    ('profiles', 'avatar_url'),
+    ('goals', 'deleted_at'),
+    ('tasks', 'deleted_at'),
+    ('system_settings', 'version')
+), checks as (
+  select
+    'أعمدة مواءمة الواجهة'::text as check_name,
+    count(*) = (select count(*) from expected_columns) as passed
+  from information_schema.columns as c
+  join expected_columns as e
+    on e.table_name = c.table_name
+   and e.column_name = c.column_name
+  where c.table_schema = 'public'
+
+  union all
+
+  select
+    'حالة المهمة on_hold',
+    exists (
+      select 1
+      from pg_catalog.pg_enum as e
+      join pg_catalog.pg_type as t on t.oid = e.enumtypid
+      join pg_catalog.pg_namespace as n on n.oid = t.typnamespace
+      where n.nspname = 'public'
+        and t.typname = 'task_status'
+        and e.enumlabel = 'on_hold'
+    ) and not exists (
+      select 1
+      from pg_catalog.pg_enum as e
+      join pg_catalog.pg_type as t on t.oid = e.enumtypid
+      join pg_catalog.pg_namespace as n on n.oid = t.typnamespace
+      where n.nspname = 'public'
+        and t.typname = 'task_status'
+        and e.enumlabel = 'paused'
+    )
+
+  union all
+
+  select
+    'RLS مفعّل على الجداول الستة',
+    count(*) = 6 and bool_and(c.relrowsecurity)
+  from pg_catalog.pg_class as c
+  join pg_catalog.pg_namespace as n on n.oid = c.relnamespace
+  where n.nspname = 'public'
+    and c.relname in (
+      'departments',
+      'profiles',
+      'goals',
+      'tasks',
+      'task_assignees',
+      'system_settings'
+    )
+
+  union all
+
+  select
+    'سياسات الأهداف والمهام التشغيلية',
+    count(*) = 8
+  from pg_catalog.pg_policies
+  where schemaname = 'public'
+    and policyname in (
+      'goals_read',
+      'goals_insert',
+      'goals_update',
+      'goals_delete',
+      'tasks_read',
+      'tasks_insert',
+      'tasks_update',
+      'tasks_delete'
+    )
+
+  union all
+
+  select
+    'لا صلاحيات لجداول التطبيق لدور anon',
+    not has_table_privilege('anon', 'public.departments', 'SELECT')
+    and not has_table_privilege('anon', 'public.profiles', 'SELECT')
+    and not has_table_privilege('anon', 'public.goals', 'SELECT')
+    and not has_table_privilege('anon', 'public.tasks', 'SELECT')
+    and not has_table_privilege('anon', 'public.task_assignees', 'SELECT')
+    and not has_table_privilege('anon', 'public.system_settings', 'SELECT')
+
+  union all
+
+  select
+    'أسابيع الشهر تبدأ من يوم 1',
+    exists (
+      select 1
+      from pg_catalog.pg_constraint as c
+      join pg_catalog.pg_class as t on t.oid = c.conrelid
+      join pg_catalog.pg_namespace as n on n.oid = t.relnamespace
+      where n.nspname = 'public'
+        and t.relname = 'goals'
+        and c.conname = 'goals_weekly_calendar_consistency'
+        and c.convalidated
+    )
+    and not exists (
+      select 1
+      from public.goals as g
+      where g.goal_type = 'weekly'
+        and (
+          g.month is null
+          or g.week_number is null
+          or g.start_date <> make_date(g.year, g.month, 1) + ((g.week_number - 1) * 7)
+          or g.end_date <> least(
+            g.start_date + 6,
+            (make_date(g.year, g.month, 1) + interval '1 month - 1 day')::date
+          )
+        )
+    )
+
+  union all
+
+  select
+    'يوجد مدير نظام فعال',
+    exists (
+      select 1
+      from public.profiles
+      where role = 'admin'
+        and is_active
+    )
+)
+select check_name, passed
+from checks
+order by check_name;

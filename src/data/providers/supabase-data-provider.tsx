@@ -1,0 +1,626 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+import {
+  calculateAssigneePerformance,
+  calculateDashboardMetrics,
+  calculateDepartmentPerformance,
+  calculateGoalMetrics,
+  getQuarterForMonth,
+  getMonthWeekPeriod,
+} from "@/lib/calculations";
+import {
+  AuthorizationError,
+  assertPermission,
+  canCreateGoalInDepartment,
+  canCreateTaskInDepartment,
+  canEditArchivedData,
+  canEditGoal,
+  canEditTask,
+  canViewGoal,
+  filterAccessibleDepartments,
+  filterAccessibleGoals,
+  filterAccessibleTasks,
+  filterAccessibleUsers,
+} from "@/lib/permissions";
+import type {
+  CreateDepartmentInput,
+  CreateGoalInput,
+  CreateTaskInput,
+  CreateUserInput,
+  DataStore,
+  Goal,
+  LoginCredentials,
+  LoginResult,
+  SystemSettings,
+  TaskStatus,
+  UpdateDepartmentInput,
+  UpdateGoalInput,
+  UpdateSystemSettingsInput,
+  UpdateTaskInput,
+  UpdateUserInput,
+  User,
+} from "@/types";
+import { createSeedData } from "@/data/mock/seed";
+import {
+  createSupabaseDataAdapter,
+  type MirsadSupabaseClient,
+  type PublicBranding,
+  type SupabaseDataSnapshot,
+} from "@/data/supabase/adapter";
+import { useSupabaseAuth } from "@/data/supabase/auth";
+import {
+  getSupabaseBrowserClient,
+  isSupabaseConfigured,
+} from "@/data/supabase/client";
+import {
+  DataContext,
+  DataProviderError,
+  GoalLimitError,
+  ValidationError,
+  applyGoalFilters,
+  applyTaskFilters,
+} from "./data-provider";
+import type { DataContextValue, DataFilters, DataProviderProps } from "./types";
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : "حدث خطأ غير متوقع";
+}
+
+function periodKey(
+  goal: Pick<Goal, "type" | "year" | "quarter" | "month" | "weekNumber">,
+): string {
+  switch (goal.type) {
+    case "annual":
+      return `${goal.year}`;
+    case "quarterly":
+      return `${goal.year}-Q${goal.quarter ?? "?"}`;
+    case "monthly":
+      return `${goal.year}-${goal.month ?? "?"}`;
+    case "weekly":
+      return `${goal.year}-${goal.month ?? "?"}-W${goal.weekNumber ?? "?"}`;
+  }
+}
+
+function normalizedGoalPeriod(
+  input: Pick<
+    CreateGoalInput,
+    "type" | "year" | "startDate" | "quarter" | "month" | "weekNumber"
+  >,
+): Pick<Goal, "type" | "year" | "quarter" | "month" | "weekNumber"> {
+  const startMonth = Number(input.startDate.slice(5, 7));
+  const month = input.month ?? startMonth;
+
+  if (input.type === "annual") {
+    return { type: input.type, year: input.year, quarter: null, month: null, weekNumber: null };
+  }
+  if (input.type === "quarterly") {
+    return {
+      type: input.type,
+      year: input.year,
+      quarter: input.quarter ?? getQuarterForMonth(startMonth),
+      month: null,
+      weekNumber: null,
+    };
+  }
+  if (input.type === "monthly") {
+    return {
+      type: input.type,
+      year: input.year,
+      quarter: getQuarterForMonth(month),
+      month,
+      weekNumber: null,
+    };
+  }
+  const period = getMonthWeekPeriod(input.startDate);
+  return {
+    type: input.type,
+    year: period.year,
+    quarter: getQuarterForMonth(period.month),
+    month: period.month,
+    weekNumber: period.weekNumber,
+  };
+}
+
+/**
+ * مزود الإنتاج. لا ينسخ بيانات Supabase إلى localStorage؛ الجلسة وحدها يديرها
+ * عميل Supabase، بينما كل قراءة وكتابة تمر عبر RLS ثم يعاد تحميل snapshot متسق.
+ */
+export function SupabaseDataProvider({ children }: DataProviderProps) {
+  const fallbackSettings = useMemo<SystemSettings>(() => createSeedData().settings, []);
+  const auth = useSupabaseAuth();
+  const [snapshot, setSnapshot] = useState<SupabaseDataSnapshot | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
+  const [operationError, setOperationError] = useState<string | null>(null);
+  const [publicBranding, setPublicBranding] = useState<PublicBranding | null>(null);
+  const loadSequence = useRef(0);
+
+  const adapterResult = useMemo(() => {
+    try {
+      const client = getSupabaseBrowserClient();
+      return {
+        adapter: client
+          ? createSupabaseDataAdapter(client as MirsadSupabaseClient)
+          : null,
+        error: null,
+      };
+    } catch (error) {
+      return { adapter: null, error: errorMessage(error) };
+    }
+  }, []);
+  const adapter = adapterResult.adapter;
+
+  useEffect(() => {
+    if (!adapter) return;
+    let active = true;
+    void adapter
+      .getPublicBranding()
+      .then((branding) => {
+        if (active) setPublicBranding(branding);
+      })
+      // The login form must remain usable while an older database migration is
+      // being upgraded; the local default is a safe fallback.
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [adapter]);
+
+  const refreshSnapshot = useCallback(async (): Promise<SupabaseDataSnapshot> => {
+    if (!adapter) {
+      throw new DataProviderError(
+        adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل",
+      );
+    }
+
+    const sequence = ++loadSequence.current;
+    setSnapshotLoading(true);
+    try {
+      const next = await adapter.loadSnapshot();
+      if (sequence === loadSequence.current) {
+        setSnapshot(next);
+        setLoadedUserId(next.currentUser.id);
+        setOperationError(null);
+      }
+      return next;
+    } catch (error) {
+      if (sequence === loadSequence.current) {
+        setLoadedUserId(auth.user?.id ?? null);
+        setOperationError(errorMessage(error));
+      }
+      throw error;
+    } finally {
+      if (sequence === loadSequence.current) setSnapshotLoading(false);
+    }
+  }, [adapter, adapterResult.error, auth.user?.id]);
+
+  useEffect(() => {
+    const authUserId = auth.user?.id ?? null;
+    if (!authUserId) {
+      loadSequence.current += 1;
+      queueMicrotask(() => {
+        setSnapshot(null);
+        setLoadedUserId(null);
+        setSnapshotLoading(false);
+      });
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void refreshSnapshot().catch(() => undefined);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [auth.user?.id, refreshSnapshot]);
+
+  const currentUser = useMemo(() => {
+    if (!auth.user) return null;
+    return (
+      snapshot?.users.find((user) => user.id === auth.user?.id && user.isActive) ??
+      (snapshot?.currentUser.id === auth.user.id ? snapshot.currentUser : null) ??
+      auth.user
+    );
+  }, [auth.user, snapshot]);
+
+  const source: DataStore = snapshot ?? {
+    schemaVersion: 1,
+    users: [],
+    departments: [],
+    goals: [],
+    tasks: [],
+    settings: publicBranding
+      ? { ...fallbackSettings, ...publicBranding }
+      : fallbackSettings,
+  };
+
+  const allUsers = filterAccessibleUsers(currentUser, source.users);
+  const allDepartments = filterAccessibleDepartments(currentUser, source.departments).sort(
+    (a, b) => a.displayOrder - b.displayOrder,
+  );
+  const allGoals = filterAccessibleGoals(currentUser, source.goals).filter(
+    (goal) => goal.deletedAt === null,
+  );
+  const allTasks = filterAccessibleTasks(currentUser, source.tasks).filter(
+    (task) => task.deletedAt === null,
+  );
+  const users = allUsers;
+  const departments = allDepartments;
+  const goals = allGoals.filter((goal) => !goal.archivedAt && goal.status !== "archived");
+  const tasks = allTasks.filter((task) => !task.archivedAt);
+  const archivedGoals = allGoals.filter(
+    (goal) => Boolean(goal.archivedAt) || goal.status === "archived",
+  );
+  const archivedTasks = allTasks.filter((task) => Boolean(task.archivedAt));
+
+  function requireActor(): User {
+    if (!currentUser?.isActive) throw new AuthorizationError("يرجى تسجيل الدخول أولًا");
+    return currentUser;
+  }
+
+  function requireAdapter() {
+    if (!adapter) {
+      throw new DataProviderError(
+        adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل",
+      );
+    }
+    return adapter;
+  }
+
+  async function mutate<T>(operation: () => Promise<T>): Promise<T> {
+    try {
+      setOperationError(null);
+      const result = await operation();
+      await refreshSnapshot();
+      return result;
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
+  }
+
+  function assertGoalLimit(
+    candidate: Pick<Goal, "departmentId" | "type" | "year" | "quarter" | "month" | "weekNumber">,
+    excludeId?: string,
+  ): void {
+    const count = source.goals.filter(
+      (goal) =>
+        goal.id !== excludeId &&
+        goal.deletedAt === null &&
+        goal.status !== "cancelled" &&
+        goal.departmentId === candidate.departmentId &&
+        goal.type === candidate.type &&
+        periodKey(goal) === periodKey(candidate),
+    ).length;
+    if (count >= source.settings.goalLimitPerPeriod) {
+      throw new GoalLimitError(source.settings.goalLimitPerPeriod);
+    }
+  }
+
+  async function login(
+    credentialsOrEmail: LoginCredentials | string,
+    password?: string,
+  ): Promise<LoginResult | false> {
+    setOperationError(null);
+    const credentials =
+      typeof credentialsOrEmail === "string"
+        ? { email: credentialsOrEmail, password: password ?? "" }
+        : credentialsOrEmail;
+    try {
+      const result = await auth.signInWithPassword(credentials.email, credentials.password);
+      return { user: result.user };
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
+  }
+
+  async function loginAsDemo(): Promise<LoginResult> {
+    throw new ValidationError("الحسابات التجريبية غير متاحة في وضع Supabase");
+  }
+
+  async function logout(): Promise<void> {
+    try {
+      await auth.signOut();
+    } finally {
+      loadSequence.current += 1;
+      setSnapshot(null);
+      setLoadedUserId(null);
+      setOperationError(null);
+    }
+  }
+
+  function getGoalById(id: string) {
+    return allGoals.find((goal) => goal.id === id);
+  }
+
+  function getTaskById(id: string) {
+    return allTasks.find((task) => task.id === id);
+  }
+
+  function getUserById(id: string) {
+    return allUsers.find((user) => user.id === id);
+  }
+
+  function getDepartmentById(id: string) {
+    return allDepartments.find((department) => department.id === id);
+  }
+
+  function getUsersForDepartment(departmentId: string): User[] {
+    const actor = requireActor();
+    if (actor.role === "department_supervisor" && actor.departmentId !== departmentId) {
+      throw new AuthorizationError();
+    }
+    return allUsers.filter(
+      (user) => user.departmentId === departmentId && user.isActive,
+    );
+  }
+
+  function getGoalMetrics(goalId: string) {
+    const actor = requireActor();
+    const goal = allGoals.find((candidate) => candidate.id === goalId);
+    if (!goal || !canViewGoal(actor, goal)) throw new DataProviderError("الهدف غير موجود");
+    return calculateGoalMetrics(goal, allTasks);
+  }
+
+  function getDashboardMetrics(filters: DataFilters = {}) {
+    return calculateDashboardMetrics(
+      applyGoalFilters(allGoals, filters),
+      applyTaskFilters(allTasks, filters),
+    );
+  }
+
+  function getDepartmentPerformance(filters: DataFilters = {}) {
+    return calculateDepartmentPerformance(
+      departments.filter((department) => department.isActive),
+      applyGoalFilters(allGoals, filters),
+      applyTaskFilters(allTasks, filters),
+    );
+  }
+
+  function getAssigneePerformance(filters: DataFilters = {}) {
+    return calculateAssigneePerformance(users, applyTaskFilters(allTasks, filters));
+  }
+
+  async function createGoal(input: CreateGoalInput): Promise<Goal> {
+    const actor = requireActor();
+    if (!canCreateGoalInDepartment(actor, input.departmentId)) throw new AuthorizationError();
+    assertGoalLimit({ departmentId: input.departmentId, ...normalizedGoalPeriod(input) });
+    return mutate(() => requireAdapter().createGoal(input));
+  }
+
+  async function updateGoal(id: string, input: UpdateGoalInput): Promise<Goal> {
+    const actor = requireActor();
+    const existing = allGoals.find((goal) => goal.id === id);
+    if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
+    const merged = { ...existing, ...input };
+    assertGoalLimit(
+      {
+        departmentId: merged.departmentId,
+        ...normalizedGoalPeriod({
+          type: merged.type,
+          year: merged.year,
+          startDate: merged.startDate,
+          quarter: merged.quarter,
+          month: merged.month,
+          weekNumber: merged.weekNumber,
+        }),
+      },
+      id,
+    );
+    return mutate(() => requireAdapter().updateGoal(id, input));
+  }
+
+  async function deleteGoal(id: string): Promise<void> {
+    const actor = requireActor();
+    const existing = allGoals.find((goal) => goal.id === id);
+    if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().deleteGoal(id));
+  }
+
+  async function archiveGoal(id: string): Promise<Goal> {
+    const actor = requireActor();
+    const existing = allGoals.find((goal) => goal.id === id);
+    if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().archiveGoal(id));
+  }
+
+  async function restoreGoal(id: string): Promise<Goal> {
+    const actor = requireActor();
+    if (!canEditArchivedData(actor)) throw new AuthorizationError();
+    if (!archivedGoals.some((goal) => goal.id === id)) {
+      throw new DataProviderError("الهدف المؤرشف غير موجود");
+    }
+    return mutate(() => requireAdapter().restoreGoal(id));
+  }
+
+  async function cancelGoal(id: string): Promise<Goal> {
+    const actor = requireActor();
+    const existing = allGoals.find((goal) => goal.id === id);
+    if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().cancelGoal(id));
+  }
+
+  async function createTask(input: CreateTaskInput) {
+    const actor = requireActor();
+    if (!canCreateTaskInDepartment(actor, input.departmentId)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().createTask(input));
+  }
+
+  async function updateTask(id: string, input: UpdateTaskInput) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().updateTask(id, input));
+  }
+
+  async function deleteTask(id: string): Promise<void> {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().deleteTask(id));
+  }
+
+  async function archiveTask(id: string) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().archiveTask(id));
+  }
+
+  async function restoreTask(id: string) {
+    const actor = requireActor();
+    if (!canEditArchivedData(actor)) throw new AuthorizationError();
+    if (!archivedTasks.some((task) => task.id === id)) {
+      throw new DataProviderError("المهمة المؤرشفة غير موجودة");
+    }
+    return mutate(() => requireAdapter().restoreTask(id));
+  }
+
+  async function cancelTask(id: string) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().cancelTask(id));
+  }
+
+  async function setTaskStatus(id: string, status: TaskStatus) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().setTaskStatus(id, status));
+  }
+
+  async function toggleTaskCompletion(id: string) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().toggleTaskCompletion(id));
+  }
+
+  async function createUser(input: CreateUserInput) {
+    assertPermission(requireActor(), "users:manage");
+    return mutate(() => requireAdapter().createUser(input));
+  }
+
+  async function updateUser(id: string, input: UpdateUserInput) {
+    assertPermission(requireActor(), "users:manage");
+    return mutate(() => requireAdapter().updateUser(id, input));
+  }
+
+  async function setUserActive(id: string, isActive: boolean) {
+    assertPermission(requireActor(), "users:manage");
+    return mutate(() => requireAdapter().setUserActive(id, isActive));
+  }
+
+  async function createDepartment(input: CreateDepartmentInput) {
+    assertPermission(requireActor(), "departments:manage");
+    return mutate(() => requireAdapter().createDepartment(input));
+  }
+
+  async function updateDepartment(id: string, input: UpdateDepartmentInput) {
+    assertPermission(requireActor(), "departments:manage");
+    return mutate(() => requireAdapter().updateDepartment(id, input));
+  }
+
+  async function setDepartmentActive(id: string, isActive: boolean) {
+    assertPermission(requireActor(), "departments:manage");
+    return mutate(() => requireAdapter().setDepartmentActive(id, isActive));
+  }
+
+  async function reorderDepartments(orderedIds: string[]) {
+    assertPermission(requireActor(), "departments:manage");
+    return mutate(() => requireAdapter().reorderDepartments(orderedIds));
+  }
+
+  async function updateSettings(input: UpdateSystemSettingsInput) {
+    assertPermission(requireActor(), "settings:manage");
+    return mutate(async () => {
+      const updated = await requireAdapter().updateSettings(input);
+      setPublicBranding({
+        systemName: updated.systemName,
+        companyName: updated.companyName,
+      });
+      return updated;
+    });
+  }
+
+  const isLoading =
+    auth.isLoading ||
+    snapshotLoading ||
+    Boolean(auth.user && loadedUserId !== auth.user.id);
+  const combinedError = operationError ?? auth.error ?? adapterResult.error;
+  const connectionStatus = !isSupabaseConfigured()
+    ? "not_configured"
+    : combinedError && !currentUser
+      ? "error"
+      : "connected";
+
+  const value: DataContextValue = {
+    isLoading,
+    isHydrated: !isLoading,
+    error: combinedError,
+    dataMode: "supabase",
+    connectionStatus,
+    currentUser,
+    isAuthenticated: Boolean(currentUser),
+    users,
+    departments,
+    goals,
+    tasks,
+    archivedGoals,
+    archivedTasks,
+    allUsers,
+    allDepartments,
+    allGoals,
+    allTasks,
+    settings: source.settings,
+    login,
+    loginAsDemo,
+    logout,
+    resetDemoData: async () => {
+      throw new ValidationError("إعادة البيانات التجريبية غير متاحة في وضع Supabase");
+    },
+    clearError: () => {
+      setOperationError(null);
+      auth.clearError();
+    },
+    getGoalById,
+    getTaskById,
+    getUserById,
+    getDepartmentById,
+    getUsersForDepartment,
+    getGoalMetrics,
+    getDashboardMetrics,
+    getDepartmentPerformance,
+    getAssigneePerformance,
+    createGoal,
+    addGoal: createGoal,
+    updateGoal,
+    deleteGoal,
+    archiveGoal,
+    restoreGoal,
+    cancelGoal,
+    createTask,
+    addTask: createTask,
+    updateTask,
+    deleteTask,
+    archiveTask,
+    restoreTask,
+    cancelTask,
+    setTaskStatus,
+    toggleTaskCompletion,
+    createUser,
+    addUser: createUser,
+    updateUser,
+    setUserActive,
+    createDepartment,
+    addDepartment: createDepartment,
+    updateDepartment,
+    setDepartmentActive,
+    reorderDepartments,
+    updateSettings,
+  };
+
+  return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
+}
