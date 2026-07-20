@@ -23,6 +23,7 @@ export const DEMO_PASSWORDS = {
   admin: "Admin123!",
   management: "Manage123!",
   supervisor: "Dept123!",
+  employee: "Employee123!",
 } as const;
 
 export const demoAccounts: DemoAccount[] = [
@@ -49,6 +50,14 @@ export const demoAccounts: DemoAccount[] = [
     password: DEMO_PASSWORDS.supervisor,
     role: "department_supervisor",
     userId: "usr-marketing-supervisor",
+  },
+  {
+    label: "موظفة التسويق",
+    description: "عرض المهام المسندة وتحديث حالتها فقط",
+    email: "noura.marketing@mirsad.local",
+    password: DEMO_PASSWORDS.employee,
+    role: "employee",
+    userId: "usr-marketing-coordinator",
   },
 ];
 
@@ -366,10 +375,10 @@ function createUsers(createdAt: string): User[] {
         fullName: blueprint.people[1],
         email: blueprint.emails[1],
         username: `${blueprint.slug}.coordinator`,
-        role: "department_supervisor",
+        role: "employee",
         departmentId: blueprint.id,
         departmentIds: [blueprint.id],
-        jobTitle: `منسق ${blueprint.name}`,
+        jobTitle: `موظف ${blueprint.name}`,
         avatarUrl: null,
         isActive: true,
         lastLoginAt: null,

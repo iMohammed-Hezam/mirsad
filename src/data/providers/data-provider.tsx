@@ -41,6 +41,10 @@ import {
   canAssignUserToTask,
   getAssignableTaskUsers,
 } from "../../lib/task-assignees";
+import {
+  canEmployeeUpdateTaskStatus,
+  getTaskRelatedUserIds,
+} from "../../lib/employee-tasks";
 import type {
   CreateDepartmentInput,
   CreateGoalInput,
@@ -433,11 +437,6 @@ export function DataProvider({
     }
   }
 
-  const accessibleUsers = filterAccessibleUsers(
-    currentUser,
-    store.users,
-    store.settings.supervisorAssigneeVisibility,
-  );
   const accessibleDepartments = filterAccessibleDepartments(currentUser, store.departments);
   const accessibleGoals = filterAccessibleGoals(currentUser, store.goals).filter(
     (goal) => goal.deletedAt === null,
@@ -445,6 +444,17 @@ export function DataProvider({
   const accessibleTasks = filterAccessibleTasks(currentUser, store.tasks).filter(
     (task) => task.deletedAt === null,
   );
+  const relatedTaskUserIds = getTaskRelatedUserIds(accessibleTasks);
+  const accessibleUsers =
+    currentUser?.role === "employee"
+      ? store.users.filter(
+          (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id),
+        )
+      : filterAccessibleUsers(
+          currentUser,
+          store.users,
+          store.settings.supervisorAssigneeVisibility,
+        );
   const allUsers = accessibleUsers;
   const allDepartments = accessibleDepartments.slice().sort((a, b) => a.displayOrder - b.displayOrder);
   const allGoals = accessibleGoals;
@@ -877,7 +887,26 @@ export function DataProvider({
   }
 
   function setTaskStatus(id: string, status: TaskStatus): Task {
-    return updateTask(id, { status });
+    const actor = requireCurrentUser();
+    const task = storeRef.current.tasks.find((candidate) => candidate.id === id);
+    if (!task) throw new DataProviderError("المهمة غير موجودة");
+    if (actor.role !== "employee") return updateTask(id, { status });
+    if (!canEmployeeUpdateTaskStatus(actor, task, status)) throw new AuthorizationError();
+
+    const timestamp = nowIso();
+    const updated: Task = {
+      ...task,
+      status,
+      completedAt: status === "completed" ? timestamp : null,
+      updatedAt: timestamp,
+    };
+    const next = mutate((current) => ({
+      ...current,
+      tasks: current.tasks.map((candidate) =>
+        candidate.id === id ? updated : candidate,
+      ),
+    }));
+    return next.tasks.find((candidate) => candidate.id === id) as Task;
   }
 
   function toggleTaskCompletion(id: string): Task {

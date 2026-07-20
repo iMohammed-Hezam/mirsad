@@ -25,6 +25,10 @@ import {
   filterAccessibleUsers,
 } from "@/lib/permissions";
 import { getAssignableTaskUsers } from "@/lib/task-assignees";
+import {
+  canEmployeeUpdateTaskStatus,
+  getTaskRelatedUserIds,
+} from "@/lib/employee-tasks";
 import type {
   CreateDepartmentInput,
   CreateGoalInput,
@@ -235,11 +239,6 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       : fallbackSettings,
   };
 
-  const allUsers = filterAccessibleUsers(
-    currentUser,
-    source.users,
-    source.settings.supervisorAssigneeVisibility,
-  );
   const allDepartments = filterAccessibleDepartments(currentUser, source.departments).sort(
     (a, b) => a.displayOrder - b.displayOrder,
   );
@@ -249,6 +248,17 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const allTasks = filterAccessibleTasks(currentUser, source.tasks).filter(
     (task) => task.deletedAt === null,
   );
+  const relatedTaskUserIds = getTaskRelatedUserIds(allTasks);
+  const allUsers =
+    currentUser?.role === "employee"
+      ? source.users.filter(
+          (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id),
+        )
+      : filterAccessibleUsers(
+          currentUser,
+          source.users,
+          source.settings.supervisorAssigneeVisibility,
+        );
   const users = allUsers;
   const departments = allDepartments;
   const goals = allGoals.filter((goal) => !goal.archivedAt && goal.status !== "archived");
@@ -506,7 +516,14 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function setTaskStatus(id: string, status: TaskStatus) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === id);
-    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    if (!existing) throw new AuthorizationError();
+    if (actor.role === "employee") {
+      if (!canEmployeeUpdateTaskStatus(actor, existing, status)) {
+        throw new AuthorizationError();
+      }
+      return mutate(() => requireAdapter().setEmployeeTaskStatus(id, status));
+    }
+    if (!canEditTask(actor, existing)) throw new AuthorizationError();
     return mutate(() => requireAdapter().setTaskStatus(id, status));
   }
 

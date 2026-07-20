@@ -30,6 +30,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useData } from "@/data/providers/data-provider";
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
 import { cn, initials } from "@/lib/utils";
+import { canAccessRoute } from "@/lib/permissions";
 
 type NavItem = {
   label: string;
@@ -59,6 +60,13 @@ const adminNav: NavItem[] = [
   { label: "التكاملات", href: "/admin/integrations", icon: Cable },
 ];
 
+const employeeNav: NavItem[] = [
+  { label: "لوحتي", href: "/employee", icon: LayoutDashboard, exact: true },
+  { label: "مهامي", href: "/my-tasks", icon: ClipboardList },
+  { label: "تقويم مهامي", href: "/calendar", icon: CalendarDays },
+  { label: "الملف الشخصي", href: "/profile", icon: UserRound },
+];
+
 const titleMap: Record<string, string> = {
   dashboard: "لوحة الإدارة العامة",
   department: "لوحة القسم",
@@ -69,6 +77,8 @@ const titleMap: Record<string, string> = {
   reports: "التقارير",
   archive: "الأرشيف",
   profile: "الملف الشخصي",
+  employee: "لوحة الموظف",
+  "my-tasks": "مهامي",
   users: "إدارة المستخدمين",
   departments: "إدارة الأقسام",
   settings: "إعدادات النظام",
@@ -119,8 +129,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       router.replace("/login");
       return;
     }
-    if (currentUser.role === "employee" && pathname !== "/profile") {
-      router.replace("/profile");
+    if (!canAccessRoute(currentUser, pathname)) {
+      router.replace(
+        currentUser.role === "employee"
+          ? "/employee"
+          : currentUser.role === "department_supervisor"
+            ? "/department"
+            : "/dashboard",
+      );
       return;
     }
     if (pathname.startsWith("/admin") && currentUser.role !== "admin") {
@@ -162,7 +178,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           : "موظف";
   const visibleMainNav =
     currentUser.role === "employee"
-      ? []
+      ? employeeNav
       : currentUser.role === "department_supervisor"
       ? mainNav
           .filter((item) => item.href !== "/dashboard")

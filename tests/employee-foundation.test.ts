@@ -47,12 +47,17 @@ function user(overrides: Partial<User>): User {
   };
 }
 
-test("أساس الموظف مضاف دون فتح صلاحيات المرحلة القادمة", () => {
+test("مسارات الموظف تعرض مساحة العمل ولا تفتح الإدارة العامة", () => {
   const employee = user({});
   assert.ok(USER_ROLES.includes("employee"));
-  assert.equal(hasPermission(employee, "tasks:view"), false);
+  assert.equal(hasPermission(employee, "tasks:view"), true);
+  assert.equal(canAccessRoute(employee, "/employee"), true);
+  assert.equal(canAccessRoute(employee, "/my-tasks"), true);
+  assert.equal(canAccessRoute(employee, "/calendar"), true);
   assert.equal(canAccessRoute(employee, "/profile"), true);
   assert.equal(canAccessRoute(employee, "/tasks"), false);
+  assert.equal(canAccessRoute(employee, "/tasks/task-1"), true);
+  assert.equal(canAccessRoute(employee, "/tasks/task-1/edit"), false);
   assert.deepEqual(
     filterAccessibleDepartments(employee, [marketing, technology]).map((item) => item.id),
     [marketing.id],

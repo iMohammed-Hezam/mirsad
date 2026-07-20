@@ -333,6 +333,10 @@ export interface Database {
         Args: { p_task_id: string };
         Returns: boolean;
       };
+      employee_set_assigned_task_status: {
+        Args: { p_task_id: string; p_status: TaskStatusRow };
+        Returns: TaskRow[];
+      };
     };
     Enums: {
       app_role: AppRole;

@@ -1158,6 +1158,15 @@ export class SupabaseDataAdapter {
     return this.updateTask(id, { status });
   }
 
+  async setEmployeeTaskStatus(id: string, status: TaskStatus): Promise<Task> {
+    const response = await this.client.rpc("employee_set_assigned_task_status", {
+      p_task_id: id,
+      p_status: mapTaskStatusToDatabase(status, this.onHoldDatabaseValue),
+    });
+    requireData("employee-set-task-status", response);
+    return this.getTask(id);
+  }
+
   async toggleTaskCompletion(id: string): Promise<Task> {
     const task = await this.getTask(id);
     return this.updateTask(id, {

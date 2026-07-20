@@ -12,6 +12,7 @@ import {
   Mail,
   ShieldCheck,
   Target,
+  UserRoundCheck,
   Users,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -53,6 +54,14 @@ const demoAccounts = [
     icon: Users,
     tone: "bg-[#FFF7E4] text-[#D99A1E]",
   },
+  {
+    title: "موظفة التسويق",
+    subtitle: "مهامي فقط",
+    email: "noura.marketing@mirsad.local",
+    password: "Employee123!",
+    icon: UserRoundCheck,
+    tone: "bg-violet-50 text-violet-600",
+  },
 ];
 
 export function LoginPage() {
@@ -74,7 +83,7 @@ export function LoginPage() {
     if (!isLoading && isAuthenticated && currentUser) {
       router.replace(
         currentUser.role === "employee"
-          ? "/profile"
+          ? "/employee"
           : currentUser.role === "department_supervisor"
             ? "/department"
             : "/dashboard",
@@ -230,7 +239,7 @@ export function LoginPage() {
                   <span className="h-px flex-1 bg-slate-200" />
                 </div>
 
-                <div className="grid gap-2.5 sm:grid-cols-3">
+                <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
                   {demoAccounts.map((account) => {
                     const Icon = account.icon;
                     return (

@@ -52,8 +52,10 @@ const SUPERVISOR_PERMISSIONS = [
   "reports:export",
   "archive:view",
 ] as const satisfies readonly Permission[];
-// تبقى صلاحيات الموظف مغلقة حتى تُبنى واجهة «مهامي» وفحوص الإسناد.
-const EMPLOYEE_PERMISSIONS = [] as const satisfies readonly Permission[];
+const EMPLOYEE_PERMISSIONS = [
+  "tasks:view",
+  "calendar:view",
+] as const satisfies readonly Permission[];
 
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
   admin: ADMIN_PERMISSIONS,
@@ -129,7 +131,9 @@ export function canCreateGoalInDepartment(
 }
 
 export function canViewTask(user: User | null | undefined, task: Task): boolean {
-  return hasPermission(user, "tasks:view") && canAccessDepartment(user, task.departmentId);
+  if (!hasPermission(user, "tasks:view") || task.deletedAt !== null) return false;
+  if (user?.role === "employee") return task.assigneeIds.includes(user.id);
+  return canAccessDepartment(user, task.departmentId);
 }
 
 export function canEditTask(user: User | null | undefined, task: Task): boolean {
@@ -204,7 +208,12 @@ export function filterAccessibleUsers(
 /** مساعد للـ middleware أو التخطيط؛ لا يغني عن فحص الخادم في وضع Supabase. */
 export function canAccessRoute(user: User | null | undefined, pathname: string): boolean {
   if (!user?.isActive) return false;
-  if (user.role === "employee") return pathname === "/profile";
+  if (user.role === "employee") {
+    if (["/employee", "/my-tasks", "/calendar", "/profile"].includes(pathname)) {
+      return true;
+    }
+    return /^\/tasks\/[^/]+$/.test(pathname);
+  }
   if (ADMIN_ONLY_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
     return user.role === "admin";
   }

@@ -27,6 +27,7 @@ import {
   Save,
   Table2,
   Trash2,
+  UserRound,
   UsersRound,
 } from "lucide-react";
 import Link from "next/link";
@@ -62,6 +63,7 @@ import {
   getWeekDayFromDate,
 } from "@/lib/calculations";
 import { canEditTask, hasPermission } from "@/lib/permissions";
+import { EmployeeTaskStatusActions } from "@/features/employee/employee-workspace";
 import {
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
@@ -509,7 +511,9 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const department = departments.find((item) => item.id === task.departmentId);
   const goal = goals.find((item) => item.id === task.goalId);
   const assignees = task.assigneeIds.map((id) => users.find((user) => user.id === id)).filter(Boolean);
+  const creator = users.find((user) => user.id === task.createdBy);
   const editable = canEditTask(currentUser, task);
+  const isEmployeeTask = currentUser?.role === "employee" && task.assigneeIds.includes(currentUser.id);
 
   async function changeStatus(status: TaskStatus) {
     try {
@@ -522,13 +526,13 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
 
   return (
     <div>
-      <Breadcrumb className="mb-4" homeHref="/dashboard" items={[{ label: "المهام", href: "/tasks" }, { label: task.title }]} />
+      <Breadcrumb className="mb-4" homeHref={isEmployeeTask ? "/employee" : "/dashboard"} items={[{ label: isEmployeeTask ? "مهامي" : "المهام", href: isEmployeeTask ? "/my-tasks" : "/tasks" }, { label: task.title }]} />
       <PageHeader
         eyebrow={`${department?.name ?? ""} • ${WEEK_DAY_LABELS[task.day]}`}
         title={task.title}
         description={task.notes || "لا توجد ملاحظات إضافية لهذه المهمة."}
         icon={ListChecks}
-        actions={editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : <Badge variant="outline">عرض فقط</Badge>}
+        actions={editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : <Badge variant={isEmployeeTask ? "blue" : "outline"}>{isEmployeeTask ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}
       />
 
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
@@ -542,7 +546,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
                     <button key={status} className={`focus-ring rounded-xl border px-3 py-3 text-xs font-bold transition ${task.status === status ? "border-[#2F80ED] bg-[#EAF3FF] text-[#1B64B8]" : "border-slate-200 text-slate-500 hover:bg-slate-50"}`} onClick={() => void changeStatus(status)} type="button">{TASK_STATUS_LABELS[status]}</button>
                   ))}
                 </div>
-              ) : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
+              ) : isEmployeeTask ? <EmployeeTaskStatusActions task={task} /> : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
               {task.status === "completed" && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success("أعيدت المهمة إلى قيد التنفيذ"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
             </CardContent>
           </Card>
@@ -566,6 +570,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
                 [Clock3, "تاريخ الاستحقاق", formatArabicDate(task.dueDate, "EEEE، d MMMM yyyy")],
                 [Flag, "الأولوية", TASK_PRIORITY_LABELS[task.priority]],
                 [UsersRound, "القسم", department?.name ?? "—"],
+                [UserRound, "أُسندت بواسطة", creator?.fullName ?? "مشرف القسم"],
               ].map(([Icon, label, value]) => <div key={String(label)} className="flex items-start gap-3"><Icon className="mt-0.5 h-4 w-4 shrink-0 text-[#2F80ED]" /><div><p className="text-[10px] text-slate-400">{label as string}</p><p className="mt-1 font-black text-[#123F5D]">{value as string}</p></div></div>)}
             </CardContent>
           </Card>

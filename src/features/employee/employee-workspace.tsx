@@ -1,0 +1,248 @@
+"use client";
+
+import {
+  ArrowLeft,
+  BriefcaseBusiness,
+  CalendarCheck2,
+  CheckCircle2,
+  CirclePause,
+  Clock3,
+  ListChecks,
+  Play,
+  TimerReset,
+  TriangleAlert,
+} from "lucide-react";
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { addDays } from "date-fns";
+import { toast } from "sonner";
+import { useData } from "@/data/providers/data-provider";
+import { PageHeader } from "@/components/page-header";
+import { StatCard } from "@/components/stat-card";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  EmptyState,
+  StatusBadge,
+} from "@/components/ui";
+import { formatArabicDate, toISODate } from "@/lib/date-utils";
+import {
+  canEmployeeUpdateTaskStatus,
+  getEmployeeTaskStatusOptions,
+} from "@/lib/employee-tasks";
+import {
+  TASK_PRIORITY_LABELS,
+  TASK_STATUS_LABELS,
+  type Task,
+  type TaskStatus,
+} from "@/types";
+
+type TaskFilter = "all" | "today" | "upcoming" | "overdue" | "completed";
+
+const FILTERS: { id: TaskFilter; label: string }[] = [
+  { id: "all", label: "الكل" },
+  { id: "today", label: "اليوم" },
+  { id: "upcoming", label: "قادمة" },
+  { id: "overdue", label: "متأخرة" },
+  { id: "completed", label: "مكتملة" },
+];
+
+function priorityVariant(priority: Task["priority"]) {
+  return priority === "high" ? "amber" : priority === "medium" ? "blue" : "neutral";
+}
+
+export function EmployeeTaskStatusActions({ task, compact = false }: { task: Task; compact?: boolean }) {
+  const { currentUser, setTaskStatus } = useData();
+  const [pendingStatus, setPendingStatus] = useState<TaskStatus | null>(null);
+  const options = getEmployeeTaskStatusOptions(task).filter((status) =>
+    canEmployeeUpdateTaskStatus(currentUser, task, status),
+  );
+
+  if (!options.length) {
+    if (task.status === "completed") {
+      return <Badge variant="green" dot>أنجزتها</Badge>;
+    }
+    return null;
+  }
+
+  const labels: Record<"in_progress" | "on_hold" | "completed", string> = {
+    in_progress: "بدء التنفيذ",
+    on_hold: "تعليق",
+    completed: "إكمال",
+  };
+  const icons = { in_progress: Play, on_hold: CirclePause, completed: CheckCircle2 };
+
+  return (
+    <div className="flex flex-wrap gap-2">
+      {options.map((status) => {
+        if (status !== "in_progress" && status !== "on_hold" && status !== "completed") return null;
+        const Icon = icons[status];
+        return (
+          <Button
+            key={status}
+            size={compact ? "sm" : "md"}
+            variant={status === "completed" ? "success" : status === "on_hold" ? "warning" : "primary"}
+            leadingIcon={<Icon className="h-4 w-4" />}
+            loading={pendingStatus === status}
+            disabled={pendingStatus !== null}
+            onClick={async () => {
+              setPendingStatus(status);
+              try {
+                await setTaskStatus(task.id, status);
+                toast.success(`تم تحديث المهمة إلى «${TASK_STATUS_LABELS[status]}»`);
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة");
+              } finally {
+                setPendingStatus(null);
+              }
+            }}
+          >
+            {labels[status]}
+          </Button>
+        );
+      })}
+    </div>
+  );
+}
+
+function EmployeeTaskCard({ task }: { task: Task }) {
+  const { departments, users } = useData();
+  const department = departments.find((item) => item.id === task.departmentId);
+  const creator = users.find((item) => item.id === task.createdBy);
+
+  return (
+    <Card interactive className="overflow-hidden">
+      <CardContent className="p-0">
+        <div className={`border-r-4 p-4 sm:p-5 ${task.status === "completed" ? "border-r-[#2E8B57]" : task.status === "overdue" ? "border-r-[#D64545]" : task.status === "on_hold" ? "border-r-[#D99A1E]" : "border-r-[#2F80ED]"}`}>
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+            <div className="min-w-0">
+              <div className="mb-2 flex flex-wrap items-center gap-2">
+                <StatusBadge status={TASK_STATUS_LABELS[task.status]} />
+                <Badge variant={priorityVariant(task.priority)}>أولوية {TASK_PRIORITY_LABELS[task.priority]}</Badge>
+                {department ? <Badge variant="outline">{department.name}</Badge> : null}
+              </div>
+              <Link className="text-base font-black text-[#123F5D] hover:text-[#2F80ED]" href={`/tasks/${task.id}`}>
+                {task.title}
+              </Link>
+              {task.notes ? <p className="mt-1 line-clamp-2 text-xs leading-6 text-slate-500">{task.notes}</p> : null}
+              <div className="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1.5"><CalendarCheck2 className="h-3.5 w-3.5" /> الاستحقاق {formatArabicDate(task.dueDate, "d MMMM yyyy")}</span>
+                <span className="inline-flex items-center gap-1.5"><BriefcaseBusiness className="h-3.5 w-3.5" /> أسندها {creator?.fullName ?? "مشرف القسم"}</span>
+              </div>
+            </div>
+            <Link className="focus-ring inline-flex shrink-0 items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-[#2F80ED] hover:bg-blue-50" href={`/tasks/${task.id}`}>
+              التفاصيل <ArrowLeft className="h-4 w-4" />
+            </Link>
+          </div>
+          <div className="mt-4 border-t border-slate-100 pt-4">
+            <EmployeeTaskStatusActions task={task} compact />
+          </div>
+        </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+export function EmployeeDashboard() {
+  const { currentUser, tasks, departments } = useData();
+  const today = toISODate(new Date());
+  const active = tasks.filter((task) => !["completed", "cancelled"].includes(task.status));
+  const dueToday = active.filter((task) => task.dueDate === today);
+  const overdue = active.filter((task) => task.status === "overdue");
+  const completed = tasks.filter((task) => task.status === "completed");
+  const nextTask = [...active].sort((a, b) => a.dueDate.localeCompare(b.dueDate))[0];
+  const latest = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 4);
+  const departmentNames = departments
+    .filter((department) => currentUser?.departmentIds.includes(department.id))
+    .map((department) => department.name)
+    .join("، ");
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="مساحة الموظف"
+        title={`مرحبًا ${currentUser?.fullName.split(" ")[0] ?? "بك"}`}
+        description={`هنا تظهر مهامك المسندة فقط${departmentNames ? ` ضمن ${departmentNames}` : ""}، ويمكنك تحديث حالة التنفيذ مباشرة.`}
+        icon={BriefcaseBusiness}
+        actions={<Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href="/my-tasks"><ListChecks className="h-4 w-4" /> عرض كل مهامي</Link>}
+      />
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="مهام نشطة" value={active.length} hint="مسندة لك الآن" icon={ListChecks} tone="blue" />
+        <StatCard label="استحقاق اليوم" value={dueToday.length} hint="تحتاج انتباهك اليوم" icon={Clock3} tone="amber" />
+        <StatCard label="مهام متأخرة" value={overdue.length} hint="تجاوزت موعدها" icon={TriangleAlert} tone="red" />
+        <StatCard label="مهام مكتملة" value={completed.length} hint="إجمالي ما أنجزته" icon={CheckCircle2} tone="green" />
+      </div>
+
+      <div className="mt-5 grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
+        <Card>
+          <CardHeader className="flex-row items-center justify-between">
+            <div><CardTitle>مهمتك التالية</CardTitle><p className="mt-1 text-xs text-slate-400">الأقرب حسب تاريخ الاستحقاق.</p></div>
+            <TimerReset className="h-5 w-5 text-[#2F80ED]" />
+          </CardHeader>
+          <CardContent>
+            {nextTask ? <EmployeeTaskCard task={nextTask} /> : <EmptyState compact title="لا توجد مهمة نشطة" description="أنجزت جميع المهام المسندة لك حاليًا." icon={<CheckCircle2 className="h-6 w-6" />} />}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex-row items-center justify-between"><CardTitle>مراجعة سريعة</CardTitle><Badge variant="blue">{latest.length} مهام</Badge></CardHeader>
+          <CardContent className="space-y-3">
+            {latest.length ? latest.map((task) => (
+              <Link key={task.id} href={`/tasks/${task.id}`} className="flex items-center gap-3 rounded-xl border border-slate-100 p-3 transition hover:border-blue-200 hover:bg-blue-50/30">
+                <span className={`h-9 w-1 rounded-full ${task.status === "completed" ? "bg-[#2E8B57]" : task.status === "overdue" ? "bg-[#D64545]" : "bg-[#2F80ED]"}`} />
+                <div className="min-w-0 flex-1"><p className="truncate text-xs font-black text-[#123F5D]">{task.title}</p><p className="mt-1 text-[10px] text-slate-400">{formatArabicDate(task.dueDate, "d MMMM")} • {TASK_STATUS_LABELS[task.status]}</p></div>
+                <ArrowLeft className="h-4 w-4 text-slate-300" />
+              </Link>
+            )) : <EmptyState compact />}
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+export function MyTasksPage() {
+  const { tasks } = useData();
+  const [filter, setFilter] = useState<TaskFilter>("all");
+  const today = toISODate(new Date());
+  const weekEnd = toISODate(addDays(new Date(), 7));
+
+  const visible = useMemo(() => tasks.filter((task) => {
+    if (filter === "today") return task.plannedDate === today || task.dueDate === today;
+    if (filter === "upcoming") return task.dueDate > today && task.dueDate <= weekEnd && !["completed", "cancelled"].includes(task.status);
+    if (filter === "overdue") return task.status === "overdue";
+    if (filter === "completed") return task.status === "completed";
+    return true;
+  }).sort((a, b) => a.dueDate.localeCompare(b.dueDate)), [filter, tasks, today, weekEnd]);
+
+  const counts: Record<TaskFilter, number> = {
+    all: tasks.length,
+    today: tasks.filter((task) => task.plannedDate === today || task.dueDate === today).length,
+    upcoming: tasks.filter((task) => task.dueDate > today && task.dueDate <= weekEnd && !["completed", "cancelled"].includes(task.status)).length,
+    overdue: tasks.filter((task) => task.status === "overdue").length,
+    completed: tasks.filter((task) => task.status === "completed").length,
+  };
+
+  return (
+    <div>
+      <PageHeader eyebrow="مساحة الموظف" title="مهامي" description="كل ما أُسند إليك، مع إمكانية بدء التنفيذ أو التعليق أو الإكمال فقط." icon={ListChecks} />
+      <div className="mb-5 flex flex-wrap gap-2">
+        {FILTERS.map((item) => (
+          <button key={item.id} type="button" onClick={() => setFilter(item.id)} className={`focus-ring rounded-xl px-4 py-2.5 text-xs font-bold transition ${filter === item.id ? "bg-[#123F5D] text-white shadow-sm" : "border border-slate-200 bg-white text-slate-500 hover:border-blue-200"}`}>
+            {item.label} <span className={`mr-1 rounded-full px-1.5 py-0.5 text-[9px] ${filter === item.id ? "bg-white/15" : "bg-slate-100"}`}>{counts[item.id]}</span>
+          </button>
+        ))}
+      </div>
+      <div className="space-y-4">
+        {visible.length ? visible.map((task) => <EmployeeTaskCard key={task.id} task={task} />) : (
+          <EmptyState title="لا توجد مهام في هذا العرض" description="غيّر الفلتر أو انتظر إسناد مهمة جديدة من مشرف القسم." icon={<ListChecks className="h-6 w-6" />} />
+        )}
+      </div>
+    </div>
+  );
+}

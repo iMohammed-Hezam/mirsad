@@ -11,6 +11,7 @@ import { CalendarPage } from "@/features/calendar/calendar-page";
 import { ReportsPage } from "@/features/reports/reports-page";
 import { ArchivePage } from "@/features/archive/archive-page";
 import { ProfilePage } from "@/features/profile/profile-page";
+import { EmployeeDashboard, MyTasksPage } from "@/features/employee/employee-workspace";
 import {
   DatabaseStatusPage,
   DepartmentsAdminPage,
@@ -26,6 +27,8 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
 
   if (section === "dashboard") return <ManagementDashboard />;
   if (section === "department") return <DepartmentDashboard />;
+  if (section === "employee") return <EmployeeDashboard />;
+  if (section === "my-tasks") return <MyTasksPage />;
 
   if (section === "goals") {
     if (!second) return <GoalsPage />;
