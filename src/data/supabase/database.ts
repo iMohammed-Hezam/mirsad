@@ -301,6 +301,10 @@ export interface Database {
     Views: Record<never, never>;
     Functions: {
       app_current_date: { Args: Record<PropertyKey, never>; Returns: string };
+      current_supervisor_assignee_visibility: {
+        Args: Record<PropertyKey, never>;
+        Returns: AssigneeVisibility;
+      };
       get_public_branding: {
         Args: Record<PropertyKey, never>;
         Returns: { system_name: string; company_name: string }[];

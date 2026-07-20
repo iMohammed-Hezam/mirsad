@@ -85,6 +85,10 @@ export interface DataContextValue {
   getUserById: (id: string) => User | undefined;
   getDepartmentById: (id: string) => Department | undefined;
   getUsersForDepartment: (departmentId: string) => User[];
+  getAssignableUsers: (
+    departmentId: string,
+    existingAssigneeIds?: readonly string[],
+  ) => User[];
   getGoalMetrics: (goalId: string) => GoalMetrics;
   getDashboardMetrics: (filters?: DataFilters) => DashboardMetrics;
   getDepartmentPerformance: (filters?: DataFilters) => DepartmentPerformance[];

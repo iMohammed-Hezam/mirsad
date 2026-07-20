@@ -66,6 +66,28 @@ with expected_columns(table_name, column_name) as (
   union all
 
   select
+    'نطاق إسناد المهام مطبق في قاعدة البيانات',
+    exists (
+      select 1
+      from pg_catalog.pg_proc as p
+      join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname = 'current_supervisor_assignee_visibility'
+    )
+    and position(
+      'is_profile_department_member' in pg_get_functiondef(
+        'public.is_valid_task_assignee(uuid, uuid)'::regprocedure
+      )
+    ) > 0
+    and position(
+      'all_active_users' in pg_get_functiondef(
+        'public.is_valid_task_assignee(uuid, uuid)'::regprocedure
+      )
+    ) > 0
+
+  union all
+
+  select
     'عضويات الأقسام تشمل الأقسام الأساسية',
     not exists (
       select 1

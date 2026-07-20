@@ -24,6 +24,7 @@ import {
   filterAccessibleTasks,
   filterAccessibleUsers,
 } from "@/lib/permissions";
+import { getAssignableTaskUsers } from "@/lib/task-assignees";
 import type {
   CreateDepartmentInput,
   CreateGoalInput,
@@ -234,7 +235,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       : fallbackSettings,
   };
 
-  const allUsers = filterAccessibleUsers(currentUser, source.users);
+  const allUsers = filterAccessibleUsers(
+    currentUser,
+    source.users,
+    source.settings.supervisorAssigneeVisibility,
+  );
   const allDepartments = filterAccessibleDepartments(currentUser, source.departments).sort(
     (a, b) => a.displayOrder - b.displayOrder,
   );
@@ -353,6 +358,20 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
     return allUsers.filter(
       (user) => user.departmentIds.includes(departmentId) && user.isActive,
+    );
+  }
+
+  function getAssignableUsers(
+    departmentId: string,
+    existingAssigneeIds: readonly string[] = [],
+  ): User[] {
+    const actor = requireActor();
+    return getAssignableTaskUsers(
+      actor,
+      allUsers,
+      departmentId,
+      source.settings.supervisorAssigneeVisibility,
+      existingAssigneeIds,
     );
   }
 
@@ -590,6 +609,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     getUserById,
     getDepartmentById,
     getUsersForDepartment,
+    getAssignableUsers,
     getGoalMetrics,
     getDashboardMetrics,
     getDepartmentPerformance,

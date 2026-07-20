@@ -1,4 +1,6 @@
 import type { Department, Goal, Task, User, UserRole } from "../types";
+import { isTaskAssignableUser } from "./task-assignees";
+import type { AssigneeVisibility } from "../types";
 
 export const PERMISSIONS = [
   "dashboard:view_all",
@@ -177,11 +179,22 @@ export function filterAccessibleDepartments(
   return [...departments];
 }
 
-export function filterAccessibleUsers(user: User | null, users: readonly User[]): User[] {
+export function filterAccessibleUsers(
+  user: User | null,
+  users: readonly User[],
+  supervisorAssigneeVisibility: AssigneeVisibility = "department_only",
+): User[] {
   if (!user?.isActive) return [];
   if (user.role === "department_supervisor") {
+    if (supervisorAssigneeVisibility === "all_active_users") {
+      return users.filter(
+        (candidate) => candidate.isActive && isTaskAssignableUser(candidate),
+      );
+    }
     return users.filter((candidate) =>
-      user.departmentId ? candidate.departmentIds.includes(user.departmentId) : false,
+      candidate.isActive && user.departmentId
+        ? candidate.departmentIds.includes(user.departmentId)
+        : false,
     );
   }
   if (user.role === "employee") return users.filter((candidate) => candidate.id === user.id);

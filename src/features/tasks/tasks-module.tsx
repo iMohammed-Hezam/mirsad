@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -318,7 +318,16 @@ type TaskFormValues = z.infer<typeof taskSchema>;
 export function TaskFormPage({ taskId }: { taskId?: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { currentUser, tasks, goals, users, departments, createTask, updateTask } = useData();
+  const {
+    currentUser,
+    tasks,
+    goals,
+    departments,
+    settings,
+    getAssignableUsers,
+    createTask,
+    updateTask,
+  } = useData();
   const existing = taskId ? tasks.find((task) => task.id === taskId) : undefined;
   const queryGoal = searchParams.get("goal") ?? "";
   const today = toISODate(new Date());
@@ -348,11 +357,21 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   const plannedDate = watch("plannedDate");
   const isEdit = Boolean(existing);
 
+  const preservedAssigneeIds =
+    existing?.departmentId === departmentId ? existing.assigneeIds : [];
+  const assignableUsers = getAssignableUsers(departmentId, preservedAssigneeIds);
+  const departmentGoals = goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled");
+
+  useEffect(() => {
+    const availableIds = new Set(assignableUsers.map((user) => user.id));
+    const next = assigneeIds.filter((id) => availableIds.has(id));
+    if (next.length !== assigneeIds.length) {
+      setValue("assigneeIds", next, { shouldDirty: true, shouldValidate: true });
+    }
+  }, [assignableUsers, assigneeIds, setValue]);
+
   if (taskId && !existing) return <MissingTask />;
   if (existing && !canEditTask(currentUser, existing)) return <Card><CardContent className="py-16 text-center text-sm text-slate-500">ليس لديك صلاحية تعديل هذه المهمة.</CardContent></Card>;
-
-  const departmentUsers = users.filter((user) => user.isActive && user.departmentId === departmentId);
-  const departmentGoals = goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled");
 
   async function submit(values: TaskFormValues) {
     try {
@@ -392,7 +411,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       <Breadcrumb className="mb-4" homeHref="/dashboard" items={[{ label: "المهام", href: "/tasks" }, { label: isEdit ? "تعديل المهمة" : "إضافة مهمة" }]} />
       <PageHeader
         title={isEdit ? "تعديل المهمة" : "إضافة مهمة جديدة"}
-        description="يمكن إسناد المهمة إلى أكثر من مسؤول داخل القسم، وتُحسب حالة التأخير تلقائيًا."
+        description="يمكن إسناد المهمة إلى موظف أو مشرف واحد أو أكثر حسب نطاق الإسناد الذي حدده مدير النظام."
         icon={isEdit ? Edit3 : Plus}
         actions={<Button variant="outline" leadingIcon={<ArrowRight className="h-4 w-4" />} onClick={() => router.back()}>رجوع</Button>}
       />
@@ -429,12 +448,36 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
               <FormField label="الحالة" required error={errors.status?.message}>
                 <Select {...register("status")} invalid={Boolean(errors.status)}>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue").map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
               </FormField>
-              <FormField className="md:col-span-2" label="المسؤولون عن المهمة" required error={errors.assigneeIds?.message}>
-                <div className="grid gap-2 rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
-                  {departmentUsers.map((user) => (
-                    <Checkbox key={user.id} checked={assigneeIds.includes(user.id)} onChange={(event) => toggleAssignee(user.id, event.target.checked)} label={user.fullName} description={user.jobTitle ?? "مسؤول بالقسم"} />
-                  ))}
-                  {departmentUsers.length === 0 ? <p className="col-span-2 py-4 text-center text-xs text-slate-400">لا يوجد مستخدمون نشطون في هذا القسم.</p> : null}
+              <FormField
+                className="md:col-span-2"
+                label="المسؤولون عن المهمة"
+                required
+                error={errors.assigneeIds?.message}
+                hint={currentUser?.role === "department_supervisor"
+                  ? settings.supervisorAssigneeVisibility === "all_active_users"
+                    ? "يعرض النظام جميع الموظفين والمشرفين النشطين حسب إعداد مدير النظام."
+                    : "يعرض النظام الموظفين والمشرفين المنتمين إلى قسم المهمة فقط."
+                  : "مدير النظام يستطيع الإسناد إلى أي موظف أو مشرف نشط."}
+              >
+                <div className="grid max-h-72 gap-2 overflow-y-auto rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
+                  {assignableUsers.map((user) => {
+                    const belongsToTaskDepartment = user.departmentIds.includes(departmentId);
+                    return (
+                    <Checkbox
+                      key={user.id}
+                      checked={assigneeIds.includes(user.id)}
+                      onChange={(event) => toggleAssignee(user.id, event.target.checked)}
+                      label={user.fullName}
+                      description={
+                        !user.isActive
+                          ? "حساب معطل مرتبط بالمهمة — أزله قبل الحفظ"
+                          : `${user.jobTitle ?? (user.role === "employee" ? "موظف" : "مشرف قسم")}${belongsToTaskDepartment ? " · ضمن قسم المهمة" : " · متاح من قسم آخر"}`
+                      }
+                      className={!user.isActive ? "border border-red-100 bg-red-50/60 p-2" : "p-2"}
+                    />
+                    );
+                  })}
+                  {assignableUsers.length === 0 ? <p className="col-span-2 py-4 text-center text-xs text-slate-400">لا يوجد موظفون أو مشرفون نشطون ضمن نطاق الإسناد الحالي.</p> : null}
                 </div>
               </FormField>
             </CardContent>

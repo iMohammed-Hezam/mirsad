@@ -37,6 +37,10 @@ import {
   isDepartmentScopedRole,
   normalizeUserDepartmentIds,
 } from "../../lib/user-departments";
+import {
+  canAssignUserToTask,
+  getAssignableTaskUsers,
+} from "../../lib/task-assignees";
 import type {
   CreateDepartmentInput,
   CreateGoalInput,
@@ -429,7 +433,11 @@ export function DataProvider({
     }
   }
 
-  const accessibleUsers = filterAccessibleUsers(currentUser, store.users);
+  const accessibleUsers = filterAccessibleUsers(
+    currentUser,
+    store.users,
+    store.settings.supervisorAssigneeVisibility,
+  );
   const accessibleDepartments = filterAccessibleDepartments(currentUser, store.departments);
   const accessibleGoals = filterAccessibleGoals(currentUser, store.goals).filter(
     (goal) => goal.deletedAt === null,
@@ -478,6 +486,20 @@ export function DataProvider({
     }
     return storeRef.current.users.filter(
       (user) => user.departmentIds.includes(departmentId) && user.isActive,
+    );
+  }
+
+  function getAssignableUsers(
+    departmentId: string,
+    existingAssigneeIds: readonly string[] = [],
+  ): User[] {
+    const actor = requireCurrentUser();
+    return getAssignableTaskUsers(
+      actor,
+      storeRef.current.users,
+      departmentId,
+      storeRef.current.settings.supervisorAssigneeVisibility,
+      existingAssigneeIds,
     );
   }
 
@@ -727,16 +749,19 @@ export function DataProvider({
     if (uniqueAssignees.size !== candidate.assigneeIds.length) {
       throw new ValidationError("لا يمكن تكرار المسؤول عن المهمة");
     }
-    const assigneesAreValid = candidate.assigneeIds.every((id) =>
-      storeRef.current.users.some(
-        (user) =>
-          user.id === id &&
-          (!requireActiveAssignees || user.isActive) &&
-          user.departmentIds.includes(candidate.departmentId),
-      ),
-    );
+    const assigneesAreValid = candidate.assigneeIds.every((id) => {
+      const assignee = storeRef.current.users.find((user) => user.id === id);
+      if (!assignee) return false;
+      if (!requireActiveAssignees) return true;
+      return canAssignUserToTask(
+        actor,
+        assignee,
+        candidate.departmentId,
+        storeRef.current.settings.supervisorAssigneeVisibility,
+      );
+    });
     if (!assigneesAreValid) {
-      throw new ValidationError("يجب أن يكون جميع المسؤولين فعالين ومن القسم نفسه");
+      throw new ValidationError("أحد المسؤولين غير فعال أو خارج نطاق الإسناد المسموح");
     }
   }
 
@@ -1143,6 +1168,7 @@ export function DataProvider({
     getUserById,
     getDepartmentById,
     getUsersForDepartment,
+    getAssignableUsers,
     getGoalMetrics,
     getDashboardMetrics,
     getDepartmentPerformance,
