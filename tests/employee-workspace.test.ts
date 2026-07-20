@@ -94,3 +94,16 @@ test("ترحيل Supabase يفرض الإسناد ويستخدم دالة حال
   assert.match(migration, /returns setof public\.tasks/);
   assert.doesNotMatch(migration, /grant (insert|update|delete) on public\.tasks to authenticated/i);
 });
+
+test("سياسة قراءة المهام لا تعيد قراءة السجل أثناء إنشاء مهمة جديدة", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202607200004_task_insert_returning_fix.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(migration, /public\.can_read_department\(department_id\)/);
+  assert.match(migration, /public\.is_task_assignee\(id, auth\.uid\(\)\)/);
+  assert.doesNotMatch(migration, /using \(public\.can_read_task\(id\)\)/);
+});
