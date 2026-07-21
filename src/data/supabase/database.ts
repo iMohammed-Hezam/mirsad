@@ -56,6 +56,7 @@ export type ProfileRow = {
   department_id: string | null;
   job_title: string | null;
   avatar_url: string | null;
+  task_timer_enabled: boolean;
   is_active: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -95,12 +96,23 @@ export type TaskRow = {
   priority: TaskPriorityRow;
   status: TaskStatusRow;
   completed_at: string | null;
+  estimated_minutes: number | null;
   completion_delay_days: number;
   archived_at: string | null;
   deleted_at: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
+}
+
+export type TaskTimeEntryRow = {
+  id: string;
+  task_id: string;
+  profile_id: string;
+  started_at: string;
+  stopped_at: string | null;
+  duration_seconds: number;
+  created_at: string;
 }
 
 export type TaskAssigneeRow = {
@@ -127,6 +139,7 @@ export type SystemSettingsRow = {
   week_starts_on: number;
   goal_limit_per_period: number;
   supervisor_assignee_visibility: AssigneeVisibility;
+  task_timer_enabled: boolean;
   date_format: string;
   auto_archive_enabled: boolean;
   archive_after_days: number;
@@ -151,12 +164,12 @@ export type DepartmentUpdate = Partial<DepartmentInsert>;
 
 export type ProfileInsert = Omit<
   ProfileRow,
-  "job_title" | "avatar_url" | "is_active" | "last_login_at" | "created_at" | "updated_at"
+  "job_title" | "avatar_url" | "task_timer_enabled" | "is_active" | "last_login_at" | "created_at" | "updated_at"
 > &
   Partial<
     Pick<
       ProfileRow,
-      "job_title" | "avatar_url" | "is_active" | "last_login_at" | "created_at" | "updated_at"
+      "job_title" | "avatar_url" | "task_timer_enabled" | "is_active" | "last_login_at" | "created_at" | "updated_at"
     >
   >;
 export type ProfileUpdate = Partial<Omit<ProfileInsert, "id">>;
@@ -203,6 +216,7 @@ export type TaskInsert = Omit<
   | "priority"
   | "status"
   | "completed_at"
+  | "estimated_minutes"
   | "completion_delay_days"
   | "archived_at"
   | "deleted_at"
@@ -219,6 +233,7 @@ export type TaskInsert = Omit<
       | "priority"
       | "status"
       | "completed_at"
+      | "estimated_minutes"
       | "completion_delay_days"
       | "archived_at"
       | "deleted_at"
@@ -232,6 +247,18 @@ export type TaskUpdate = Partial<TaskInsert>;
 export type TaskAssigneeInsert = Omit<TaskAssigneeRow, "id" | "created_at"> &
   Partial<Pick<TaskAssigneeRow, "id" | "created_at">>;
 export type TaskAssigneeUpdate = Partial<TaskAssigneeInsert>;
+
+export type TaskTimeEntryInsert = Omit<
+  TaskTimeEntryRow,
+  "id" | "started_at" | "stopped_at" | "duration_seconds" | "created_at"
+> &
+  Partial<
+    Pick<
+      TaskTimeEntryRow,
+      "id" | "started_at" | "stopped_at" | "duration_seconds" | "created_at"
+    >
+  >;
+export type TaskTimeEntryUpdate = Partial<TaskTimeEntryInsert>;
 
 export type ProfileDepartmentInsert = Omit<ProfileDepartmentRow, "id" | "created_at"> &
   Partial<Pick<ProfileDepartmentRow, "id" | "created_at">>;
@@ -287,6 +314,11 @@ export interface Database {
         TaskAssigneeInsert,
         TaskAssigneeUpdate
       >;
+      task_time_entries: TableDefinition<
+        TaskTimeEntryRow,
+        TaskTimeEntryInsert,
+        TaskTimeEntryUpdate
+      >;
       profile_departments: TableDefinition<
         ProfileDepartmentRow,
         ProfileDepartmentInsert,
@@ -336,6 +368,14 @@ export interface Database {
       employee_set_assigned_task_status: {
         Args: { p_task_id: string; p_status: TaskStatusRow };
         Returns: TaskRow[];
+      };
+      employee_start_task_timer: {
+        Args: { p_task_id: string };
+        Returns: TaskTimeEntryRow[];
+      };
+      employee_pause_task_timer: {
+        Args: { p_task_id: string };
+        Returns: TaskTimeEntryRow[];
       };
     };
     Enums: {

@@ -229,11 +229,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, snapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 1,
+    schemaVersion: 4,
     users: [],
     departments: [],
     goals: [],
     tasks: [],
+    timeEntries: [],
     settings: publicBranding
       ? { ...fallbackSettings, ...publicBranding }
       : fallbackSettings,
@@ -247,6 +248,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   );
   const allTasks = filterAccessibleTasks(currentUser, source.tasks).filter(
     (task) => task.deletedAt === null,
+  );
+  const accessibleTaskIds = new Set(allTasks.map((task) => task.id));
+  const timeEntries = source.timeEntries.filter(
+    (entry) =>
+      accessibleTaskIds.has(entry.taskId) &&
+      (currentUser?.role !== "employee" || entry.profileId === currentUser.id),
   );
   const relatedTaskUserIds = getTaskRelatedUserIds(allTasks);
   const allUsers =
@@ -534,6 +541,24 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return mutate(() => requireAdapter().toggleTaskCompletion(id));
   }
 
+  async function startTaskTimer(taskId: string) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === taskId);
+    if (!existing || actor.role !== "employee" || !existing.assigneeIds.includes(actor.id)) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().startTaskTimer(taskId));
+  }
+
+  async function pauseTaskTimer(taskId: string) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === taskId);
+    if (!existing || actor.role !== "employee" || !existing.assigneeIds.includes(actor.id)) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().pauseTaskTimer(taskId));
+  }
+
   async function createUser(input: CreateUserInput) {
     assertPermission(requireActor(), "users:manage");
     return mutate(() => requireAdapter().createUser(input));
@@ -604,6 +629,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     departments,
     goals,
     tasks,
+    timeEntries,
     archivedGoals,
     archivedTasks,
     allUsers,
@@ -647,6 +673,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     cancelTask,
     setTaskStatus,
     toggleTaskCompletion,
+    startTaskTimer,
+    pauseTaskTimer,
     createUser,
     addUser: createUser,
     updateUser,

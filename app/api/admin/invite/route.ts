@@ -41,6 +41,7 @@ const invitationSchema = z
       .array(z.uuid("أحد معرفات الأقسام غير صحيح."))
       .max(20, "عدد الأقسام المختارة أكبر من الحد المسموح.")
       .optional(),
+    taskTimerEnabled: z.boolean().optional().default(false),
   })
   .superRefine((value, context) => {
     if (
@@ -247,6 +248,7 @@ export async function POST(request: Request): Promise<NextResponse> {
         role: input.role,
         department_id: departmentId,
         is_active: true,
+        task_timer_enabled: input.role === "employee" && input.taskTimerEnabled,
       },
       { onConflict: "id" },
     );
@@ -296,6 +298,7 @@ export async function POST(request: Request): Promise<NextResponse> {
           role: input.role,
           departmentId,
           departmentIds,
+          taskTimerEnabled: input.role === "employee" && input.taskTimerEnabled,
         },
       },
       { status: 201 },

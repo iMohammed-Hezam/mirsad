@@ -23,6 +23,7 @@ import type {
   GoalType,
   SystemSettings,
   Task,
+  TaskTimeEntry,
   TaskStatus,
   UpdateDepartmentInput,
   UpdateGoalInput,
@@ -47,6 +48,7 @@ import type {
   TaskInsert,
   TaskRow,
   TaskUpdate,
+  TaskTimeEntryRow,
 } from "./database";
 import {
   mapDepartmentRow,
@@ -54,6 +56,7 @@ import {
   mapProfileRow,
   mapSystemSettingsRow,
   mapTaskRow,
+  mapTaskTimeEntryRow,
   mapTaskStatusToDatabase,
 } from "./mappers";
 
@@ -353,6 +356,7 @@ export class SupabaseDataAdapter {
       goalsResult,
       tasksResult,
       assigneesResult,
+      timeEntriesResult,
       settingsResult,
       currentDateResult,
     ] =
@@ -363,6 +367,7 @@ export class SupabaseDataAdapter {
         this.client.from("goals").select("*").order("created_at"),
         this.client.from("tasks").select("*").order("created_at"),
         this.client.from("task_assignees").select("*").order("created_at"),
+        this.client.from("task_time_entries").select("*").order("created_at"),
         this.client
           .from("system_settings")
           .select("*")
@@ -381,6 +386,7 @@ export class SupabaseDataAdapter {
     const goalRows = requireData("load-goals", goalsResult);
     const taskRows = requireData("load-tasks", tasksResult);
     const assigneeRows = requireData("load-task-assignees", assigneesResult);
+    const timeEntryRows = requireData("load-task-time-entries", timeEntriesResult);
     const settingsRow = requireData("load-settings", settingsResult);
     const applicationNow = dateAtLocalNoon(
       requireData("load-application-date", currentDateResult),
@@ -417,12 +423,13 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 3,
+      schemaVersion: 4,
       currentUser,
       users,
       departments: departmentRows.map(mapDepartmentRow),
       goals: recalculated.goals,
       tasks: recalculated.tasks,
+      timeEntries: timeEntryRows.map(mapTaskTimeEntryRow),
       settings: mapSystemSettingsRow(settingsRow),
     };
   }
@@ -586,6 +593,7 @@ export class SupabaseDataAdapter {
           role: input.role,
           departmentId: isDepartmentScopedRole(input.role) ? input.departmentId : null,
           departmentIds,
+          taskTimerEnabled: input.role === "employee" ? input.taskTimerEnabled ?? false : false,
         }),
       });
     } catch (error) {
@@ -607,6 +615,9 @@ export class SupabaseDataAdapter {
     const extras: ProfileUpdate = {};
     if (input.jobTitle !== undefined) extras.job_title = input.jobTitle.trim() || null;
     if (input.avatarUrl !== undefined) extras.avatar_url = input.avatarUrl;
+    if (input.taskTimerEnabled !== undefined) {
+      extras.task_timer_enabled = input.role === "employee" && input.taskTimerEnabled;
+    }
     if (input.isActive !== undefined) extras.is_active = input.isActive;
 
     if (Object.keys(extras).length > 0) {
@@ -718,6 +729,9 @@ export class SupabaseDataAdapter {
     if (input.username !== undefined) payload.username = nonEmpty(input.username, "اسم المستخدم").toLowerCase();
     if (input.jobTitle !== undefined) payload.job_title = input.jobTitle.trim() || null;
     if (input.avatarUrl !== undefined) payload.avatar_url = input.avatarUrl;
+    if (input.taskTimerEnabled !== undefined || role !== "employee") {
+      payload.task_timer_enabled = role === "employee" && (input.taskTimerEnabled ?? existing.taskTimerEnabled);
+    }
     if (input.isActive !== undefined) payload.is_active = input.isActive;
 
     const response = await this.client
@@ -1004,6 +1018,7 @@ export class SupabaseDataAdapter {
       priority: row.priority,
       status: row.status,
       completed_at: row.completed_at,
+      estimated_minutes: row.estimated_minutes,
       archived_at: row.archived_at,
       deleted_at: row.deleted_at,
     };
@@ -1046,6 +1061,7 @@ export class SupabaseDataAdapter {
       priority: input.priority,
       status: mapTaskStatusToDatabase(status, this.onHoldDatabaseValue),
       completed_at: status === "completed" ? input.completedAt ?? this.nowIso() : null,
+      estimated_minutes: input.estimatedMinutes ?? null,
     };
     const row = await this.insertTaskRow(payload);
     try {
@@ -1103,6 +1119,7 @@ export class SupabaseDataAdapter {
       if (input.status !== "completed") payload.completed_at = null;
     }
     if (input.completedAt !== undefined) payload.completed_at = input.completedAt;
+    if (input.estimatedMinutes !== undefined) payload.estimated_minutes = input.estimatedMinutes;
 
     const nextAssignees = input.assigneeIds === undefined ? null : uniqueIds(input.assigneeIds);
     if (nextAssignees && nextAssignees.length === 0) {
@@ -1167,6 +1184,24 @@ export class SupabaseDataAdapter {
     return this.getTask(id);
   }
 
+  async startTaskTimer(taskId: string): Promise<TaskTimeEntry> {
+    const response = await this.client.rpc("employee_start_task_timer", {
+      p_task_id: taskId,
+    });
+    const row = requireData("employee-start-task-timer", response)[0];
+    if (!row) throw new SupabaseNotFoundError("employee-start-task-timer", "سجل المؤقت");
+    return mapTaskTimeEntryRow(row as TaskTimeEntryRow);
+  }
+
+  async pauseTaskTimer(taskId: string): Promise<TaskTimeEntry> {
+    const response = await this.client.rpc("employee_pause_task_timer", {
+      p_task_id: taskId,
+    });
+    const row = requireData("employee-pause-task-timer", response)[0];
+    if (!row) throw new SupabaseNotFoundError("employee-pause-task-timer", "سجل المؤقت");
+    return mapTaskTimeEntryRow(row as TaskTimeEntryRow);
+  }
+
   async toggleTaskCompletion(id: string): Promise<Task> {
     const task = await this.getTask(id);
     return this.updateTask(id, {
@@ -1221,6 +1256,7 @@ export class SupabaseDataAdapter {
     if (input.supervisorAssigneeVisibility !== undefined) {
       payload.supervisor_assignee_visibility = input.supervisorAssigneeVisibility;
     }
+    if (input.taskTimerEnabled !== undefined) payload.task_timer_enabled = input.taskTimerEnabled;
     if (input.dateFormat !== undefined) payload.date_format = nonEmpty(input.dateFormat, "تنسيق التاريخ");
     if (input.slackEnabled !== undefined) payload.slack_enabled = input.slackEnabled;
     if (input.version !== undefined) payload.version = nonEmpty(input.version, "الإصدار");

@@ -29,6 +29,8 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Timer,
+  TimerOff,
   Users,
   Webhook,
 } from "lucide-react";
@@ -70,6 +72,7 @@ const userSchema = z.object({
   role: z.enum(["admin", "management", "department_supervisor", "employee"]),
   departmentId: z.string().optional(),
   departmentIds: z.array(z.string()).optional(),
+  taskTimerEnabled: z.boolean().optional(),
 }).refine(
   (values) =>
     (values.role !== "department_supervisor" && values.role !== "employee") ||
@@ -147,6 +150,7 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
       role: existing?.role ?? "employee",
       departmentId: existing?.departmentId ?? "",
       departmentIds: existing?.departmentIds ?? [],
+      taskTimerEnabled: existing?.taskTimerEnabled ?? false,
     },
   });
   const role = watch("role");
@@ -166,6 +170,7 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
           departmentId,
           values.departmentIds,
         ),
+        taskTimerEnabled: values.role === "employee" && Boolean(values.taskTimerEnabled),
       };
       if (existing) {
         await updateUser(existing.id, payload);
@@ -245,6 +250,14 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
               <p className="rounded-xl border border-dashed border-slate-200 bg-white p-3 text-center text-xs text-slate-400">لا توجد أقسام إضافية متاحة.</p>
             ) : null}
           </div>
+        ) : null}
+        {role === "employee" ? (
+          <Checkbox
+            {...register("taskTimerEnabled")}
+            className="sm:col-span-2 border border-blue-100 bg-blue-50/50 p-4"
+            label="السماح للموظف باستخدام مؤقت المهام"
+            description="يعمل فقط عندما يكون المفتاح الرئيسي للمؤقت مفعّلًا من إعدادات النظام."
+          />
         ) : null}
         <div className="sm:col-span-2 mt-2 flex justify-end gap-2"><Button variant="outline" onClick={() => onOpenChange(false)}>إلغاء</Button><Button type="submit" loading={isSubmitting} leadingIcon={<Save className="h-4 w-4" />}>{existing ? "حفظ التعديلات" : "إضافة المستخدم"}</Button></div>
       </form>
@@ -431,12 +444,22 @@ function TemporaryPasswordDialog({
 }
 
 export function UsersAdminPage() {
-  const { allUsers, allDepartments, currentUser, setUserActive, dataMode } = useData();
+  const { allUsers, allDepartments, currentUser, setUserActive, updateUser, updateSettings, settings, dataMode } = useData();
   const [formUser, setFormUser] = useState<User | "new" | null>(null);
   const [toggleUser, setToggleUser] = useState<User | null>(null);
   const [recoveryUser, setRecoveryUser] = useState<User | null>(null);
   const [temporaryPasswordUser, setTemporaryPasswordUser] = useState<User | null>(null);
   const [actionsUser, setActionsUser] = useState<User | null>(null);
+  const [confirmGlobalTimerOff, setConfirmGlobalTimerOff] = useState(false);
+
+  async function setGlobalTimerEnabled(enabled: boolean) {
+    try {
+      await updateSettings({ taskTimerEnabled: enabled });
+      toast.success(enabled ? "تم تفعيل المؤقت على مستوى النظام" : "تم إيقاف المؤقت على مستوى النظام");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر تحديث إعداد المؤقت");
+    }
+  }
 
   async function sendPasswordRecovery(user: User) {
     const client = getSupabaseBrowserClient();
@@ -496,6 +519,20 @@ export function UsersAdminPage() {
       },
     },
     { accessorKey: "isActive", header: "الحالة", cell: ({ row }) => <Badge variant={row.original.isActive ? "green" : "red"} dot>{row.original.isActive ? "نشط" : "معطل"}</Badge> },
+    {
+      accessorKey: "taskTimerEnabled",
+      header: "مؤقت المهام",
+      cell: ({ row }) =>
+        row.original.role === "employee" ? (
+          <Badge variant={row.original.taskTimerEnabled && settings.taskTimerEnabled ? "green" : row.original.taskTimerEnabled ? "amber" : "neutral"} dot>
+            {row.original.taskTimerEnabled
+              ? settings.taskTimerEnabled
+                ? "مفعّل"
+                : "بانتظار التفعيل العام"
+              : "متوقف"}
+          </Badge>
+        ) : <span className="text-slate-300">—</span>,
+    },
     { accessorKey: "lastLoginAt", header: "آخر تسجيل", cell: ({ row }) => row.original.lastLoginAt ? formatArabicDate(row.original.lastLoginAt, "d MMM yyyy، HH:mm") : "لم يسجل" },
     { accessorKey: "createdAt", header: "تاريخ الإضافة", cell: ({ row }) => formatArabicDate(row.original.createdAt, "d MMM yyyy") },
     {
@@ -518,8 +555,42 @@ export function UsersAdminPage() {
   return (
     <div>
       <PageHeader eyebrow="مدير النظام" title="إدارة المستخدمين" description="إضافة الحسابات وتغيير أدوارها وأقسامها وتعطيلها دون فقد البيانات التاريخية." icon={Users} actions={<Button leadingIcon={<Plus className="h-4 w-4" />} onClick={() => setFormUser("new")}>إضافة مستخدم</Button>} />
+      <Card className={`mb-5 ${settings.taskTimerEnabled ? "border-emerald-200 bg-emerald-50/40" : "border-slate-200"}`}>
+        <CardContent className="flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
+          <div className="flex items-start gap-3">
+            <span className={`grid h-11 w-11 shrink-0 place-items-center rounded-xl ${settings.taskTimerEnabled ? "bg-emerald-100 text-[#2E8B57]" : "bg-slate-100 text-slate-500"}`}>
+              {settings.taskTimerEnabled ? <Timer className="h-5 w-5" /> : <TimerOff className="h-5 w-5" />}
+            </span>
+            <div>
+              <p className="text-sm font-black text-[#123F5D]">المفتاح الرئيسي لمؤقت المهام</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">{settings.taskTimerEnabled ? "المؤقت متاح الآن للموظفين المفعّلين أدناه فقط." : "المؤقت مخفي عن جميع الموظفين حاليًا. يمكنك تجهيزه لكل موظف قبل تشغيله."}</p>
+            </div>
+          </div>
+          <Button
+            variant={settings.taskTimerEnabled ? "danger" : "success"}
+            leadingIcon={settings.taskTimerEnabled ? <TimerOff className="h-4 w-4" /> : <Timer className="h-4 w-4" />}
+            onClick={() => settings.taskTimerEnabled
+              ? setConfirmGlobalTimerOff(true)
+              : void setGlobalTimerEnabled(true)}
+          >
+            {settings.taskTimerEnabled ? "إيقاف المؤقت عامًّا" : "تفعيل المؤقت عامًّا"}
+          </Button>
+        </CardContent>
+      </Card>
       <div className="mb-5 grid gap-4 sm:grid-cols-3"><Card><CardContent className="flex items-center justify-between p-5"><div><p className="text-xs text-slate-400">إجمالي المستخدمين</p><p className="mt-2 text-2xl font-black text-[#123F5D]">{allUsers.length}</p></div><Users className="h-6 w-6 text-[#2F80ED]" /></CardContent></Card><Card><CardContent className="flex items-center justify-between p-5"><div><p className="text-xs text-slate-400">حسابات نشطة</p><p className="mt-2 text-2xl font-black text-[#2E8B57]">{allUsers.filter((user) => user.isActive).length}</p></div><CheckCircle2 className="h-6 w-6 text-[#2E8B57]" /></CardContent></Card><Card><CardContent className="flex items-center justify-between p-5"><div><p className="text-xs text-slate-400">حسابات معطلة</p><p className="mt-2 text-2xl font-black text-[#D64545]">{allUsers.filter((user) => !user.isActive).length}</p></div><CircleOff className="h-6 w-6 text-[#D64545]" /></CardContent></Card></div>
       <DataTable columns={columns} data={allUsers} pageSize={10} />
+      <ConfirmDialog
+        open={confirmGlobalTimerOff}
+        onOpenChange={setConfirmGlobalTimerOff}
+        title="إيقاف مؤقت المهام عامًّا"
+        description="سيختفي المؤقت عن جميع الموظفين، وستُغلق جلسات الوقت التي تعمل الآن مع حفظ مدتها. يمكن إعادة التفعيل لاحقًا."
+        confirmLabel="إيقاف المؤقت"
+        confirmVariant="danger"
+        onConfirm={async () => {
+          await setGlobalTimerEnabled(false);
+          setConfirmGlobalTimerOff(false);
+        }}
+      />
       {actionsUser ? (
         <Modal
           open
@@ -542,6 +613,29 @@ export function UsersAdminPage() {
                 description={actionsUser.isActive ? "إرسال رابط آمن إلى البريد المسجل." : "فعّل الحساب أولًا لإرسال الرابط."}
                 disabled={!actionsUser.isActive}
                 onClick={() => { const selected = actionsUser; setActionsUser(null); setRecoveryUser(selected); }}
+              />
+            ) : null}
+            {actionsUser.role === "employee" ? (
+              <UserActionOption
+                icon={actionsUser.taskTimerEnabled ? <TimerOff className="h-4.5 w-4.5" /> : <Timer className="h-4.5 w-4.5" />}
+                title={actionsUser.taskTimerEnabled ? "إيقاف مؤقت المهام" : "تفعيل مؤقت المهام"}
+                description={actionsUser.taskTimerEnabled
+                  ? "إيقاف المؤقت لهذا الموظف وإغلاق أي جلسة وقت مفتوحة."
+                  : settings.taskTimerEnabled
+                    ? "السماح للموظف بتوقيت مهامه المسندة."
+                    : "سيصبح متاحًا بعد تشغيل المفتاح الرئيسي من إعدادات النظام."}
+                tone={actionsUser.taskTimerEnabled ? "red" : "green"}
+                disabled={!actionsUser.isActive}
+                onClick={async () => {
+                  const selected = actionsUser;
+                  setActionsUser(null);
+                  try {
+                    await updateUser(selected.id, { taskTimerEnabled: !selected.taskTimerEnabled });
+                    toast.success(selected.taskTimerEnabled ? "تم إيقاف المؤقت للموظف" : "تم تفعيل المؤقت للموظف");
+                  } catch (error) {
+                    toast.error(error instanceof Error ? error.message : "تعذر تحديث المؤقت");
+                  }
+                }}
               />
             ) : null}
             {dataMode === "supabase" ? (
@@ -611,13 +705,13 @@ export function DepartmentsAdminPage() {
   );
 }
 
-const settingsSchema = z.object({ systemName: z.string().min(2, "أدخل اسم النظام"), companyName: z.string().min(2, "أدخل اسم الشركة"), timezone: z.string().min(1), dateFormat: z.string().min(1), goalLimitPerPeriod: z.number().min(1).max(100), archiveAfterDays: z.number().min(1).max(3650), supervisorAssigneeVisibility: z.enum(["department_only", "all_active_users"]) });
+const settingsSchema = z.object({ systemName: z.string().min(2, "أدخل اسم النظام"), companyName: z.string().min(2, "أدخل اسم الشركة"), timezone: z.string().min(1), dateFormat: z.string().min(1), goalLimitPerPeriod: z.number().min(1).max(100), archiveAfterDays: z.number().min(1).max(3650), supervisorAssigneeVisibility: z.enum(["department_only", "all_active_users"]), taskTimerEnabled: z.boolean() });
 type SettingsFormValues = z.infer<typeof settingsSchema>;
 
 export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean }) {
   const { settings, updateSettings, allDepartments, setDepartmentActive, dataMode } = useData();
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<SettingsFormValues>({ resolver: zodResolver(settingsSchema), defaultValues: { systemName: settings.systemName, companyName: settings.companyName, timezone: settings.timezone, dateFormat: settings.dateFormat, goalLimitPerPeriod: settings.goalLimitPerPeriod, archiveAfterDays: settings.archive.archiveAfterDays, supervisorAssigneeVisibility: settings.supervisorAssigneeVisibility } });
-  async function submit(values: SettingsFormValues) { try { await updateSettings({ systemName: values.systemName, companyName: values.companyName, timezone: values.timezone, dateFormat: values.dateFormat, goalLimitPerPeriod: Number(values.goalLimitPerPeriod), supervisorAssigneeVisibility: values.supervisorAssigneeVisibility, archive: { archiveAfterDays: Number(values.archiveAfterDays) } }); toast.success(dataMode === "supabase" ? "تم حفظ إعدادات النظام" : "تم حفظ إعدادات النظام محليًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حفظ الإعدادات"); } }
+  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<SettingsFormValues>({ resolver: zodResolver(settingsSchema), defaultValues: { systemName: settings.systemName, companyName: settings.companyName, timezone: settings.timezone, dateFormat: settings.dateFormat, goalLimitPerPeriod: settings.goalLimitPerPeriod, archiveAfterDays: settings.archive.archiveAfterDays, supervisorAssigneeVisibility: settings.supervisorAssigneeVisibility, taskTimerEnabled: settings.taskTimerEnabled } });
+  async function submit(values: SettingsFormValues) { try { await updateSettings({ systemName: values.systemName, companyName: values.companyName, timezone: values.timezone, dateFormat: values.dateFormat, goalLimitPerPeriod: Number(values.goalLimitPerPeriod), supervisorAssigneeVisibility: values.supervisorAssigneeVisibility, taskTimerEnabled: values.taskTimerEnabled, archive: { archiveAfterDays: Number(values.archiveAfterDays) } }); toast.success(dataMode === "supabase" ? "تم حفظ إعدادات النظام" : "تم حفظ إعدادات النظام محليًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حفظ الإعدادات"); } }
   return (
     <div>
       <PageHeader eyebrow="مدير النظام" title={limitsOnly ? "إعدادات الحد الأعلى للأهداف" : "إعدادات النظام"} description={limitsOnly ? "تحكم في عدد الأهداف المسموح به لكل قسم داخل كل فترة ومستوى." : "هوية النظام والمنطقة الزمنية وسياسة الأرشفة ونطاق إسناد المهام."} icon={limitsOnly ? SlidersHorizontal : Settings} />
@@ -627,6 +721,7 @@ export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean
           <CardContent className="grid gap-5 sm:grid-cols-2">
             {!limitsOnly ? <><FormField label="اسم النظام" required error={errors.systemName?.message}><Input {...register("systemName")} invalid={Boolean(errors.systemName)} /></FormField><FormField label="اسم الشركة" required error={errors.companyName?.message}><Input {...register("companyName")} invalid={Boolean(errors.companyName)} /></FormField><FormField label="المنطقة الزمنية" required error={errors.timezone?.message}><Select {...register("timezone")}><option value="Asia/Riyadh">Asia/Riyadh</option><option value="Asia/Dubai">Asia/Dubai</option><option value="UTC">UTC</option></Select></FormField><FormField label="اللغة الافتراضية"><Input value="العربية" disabled /></FormField><FormField label="بداية الأسبوع"><Input value="السبت" disabled /></FormField><FormField label="تنسيق التاريخ" error={errors.dateFormat?.message}><Select {...register("dateFormat")}><option value="dd/MM/yyyy">dd/MM/yyyy</option><option value="yyyy-MM-dd">yyyy-MM-dd</option><option value="d MMMM yyyy">d MMMM yyyy</option></Select></FormField></> : null}
             {!limitsOnly ? <FormField className="sm:col-span-2" label="المستخدمون المتاحون لمشرف القسم عند إسناد مهمة" required error={errors.supervisorAssigneeVisibility?.message} hint="يطبق على مشرفي الأقسام فقط؛ مدير النظام يستطيع دائمًا الإسناد إلى جميع الموظفين والمشرفين النشطين."><Select {...register("supervisorAssigneeVisibility")} invalid={Boolean(errors.supervisorAssigneeVisibility)}><option value="department_only">موظفو ومشرفو قسم المهمة فقط</option><option value="all_active_users">جميع الموظفين والمشرفين النشطين</option></Select></FormField> : null}
+            {!limitsOnly ? <Checkbox {...register("taskTimerEnabled")} className="sm:col-span-2 border border-blue-100 bg-blue-50/50 p-4" label="تفعيل مؤقت المهام في النظام" description="مفتاح رئيسي. عند إيقافه لا يظهر المؤقت للموظفين، وتُغلق جلسات الوقت المفتوحة بأمان." /> : null}
             <FormField className={limitsOnly ? "sm:col-span-2" : ""} label="الحد الأعلى للأهداف لكل فترة ومستوى" required error={errors.goalLimitPerPeriod?.message} hint="يطبق مثلًا على أهداف القسم الأسبوعية داخل أسبوع محدد."><Input {...register("goalLimitPerPeriod", { valueAsNumber: true })} invalid={Boolean(errors.goalLimitPerPeriod)} min={1} max={100} type="number" /></FormField>
             {!limitsOnly ? <FormField label="الأرشفة التلقائية بعد (يوم)" error={errors.archiveAfterDays?.message}><Input {...register("archiveAfterDays", { valueAsNumber: true })} invalid={Boolean(errors.archiveAfterDays)} min={1} type="number" /></FormField> : null}
             <div className="sm:col-span-2 flex justify-end"><Button type="submit" loading={isSubmitting} leadingIcon={<Save className="h-4 w-4" />}>حفظ الإعدادات</Button></div>

@@ -18,6 +18,7 @@ import type {
   LoginResult,
   SystemSettings,
   Task,
+  TaskTimeEntry,
   TaskPriority,
   TaskStatus,
   UpdateDepartmentInput,
@@ -61,6 +62,7 @@ export interface DataContextValue {
   departments: Department[];
   goals: Goal[];
   tasks: Task[];
+  timeEntries: TaskTimeEntry[];
   archivedGoals: Goal[];
   archivedTasks: Task[];
   /** ضمن صلاحية المستخدم وتشمل المؤرشف، وتفيد التقارير والأرشيف. */
@@ -111,6 +113,8 @@ export interface DataContextValue {
   cancelTask: (id: string) => DataActionResult<Task>;
   setTaskStatus: (id: string, status: TaskStatus) => DataActionResult<Task>;
   toggleTaskCompletion: (id: string) => DataActionResult<Task>;
+  startTaskTimer: (taskId: string) => DataActionResult<TaskTimeEntry>;
+  pauseTaskTimer: (taskId: string) => DataActionResult<TaskTimeEntry>;
 
   createUser: (input: CreateUserInput) => DataActionResult<User>;
   addUser: (input: CreateUserInput) => DataActionResult<User>;

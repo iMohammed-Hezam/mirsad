@@ -83,6 +83,8 @@ export interface User {
   departmentIds: string[];
   jobTitle?: string;
   avatarUrl?: string | null;
+  /** يحدد السماح لهذا الموظف باستخدام مؤقت تنفيذ المهام. */
+  taskTimerEnabled: boolean;
   isActive: boolean;
   lastLoginAt: string | null;
   createdAt: string;
@@ -128,6 +130,8 @@ export interface Task {
   priority: TaskPriority;
   status: TaskStatus;
   completedAt: string | null;
+  /** المدة المتوقعة بالدقائق، وتبقى اختيارية. */
+  estimatedMinutes: number | null;
   /** قيمة مشتقة تحفظ مدة التأخير الفعلية حتى بعد الإنجاز. */
   delayDays: number;
   archivedAt: string | null;
@@ -135,6 +139,16 @@ export interface Task {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TaskTimeEntry {
+  id: string;
+  taskId: string;
+  profileId: string;
+  startedAt: string;
+  stoppedAt: string | null;
+  durationSeconds: number;
+  createdAt: string;
 }
 
 export interface SlackNotificationSettings {
@@ -158,6 +172,8 @@ export interface SystemSettings {
   weekStartsOn: 6;
   goalLimitPerPeriod: number;
   supervisorAssigneeVisibility: AssigneeVisibility;
+  /** المفتاح الرئيسي للمؤقت على مستوى النظام. */
+  taskTimerEnabled: boolean;
   dateFormat: string;
   archive: ArchiveSettings;
   slackEnabled: boolean;
@@ -182,6 +198,7 @@ export interface DataStore {
   departments: Department[];
   goals: Goal[];
   tasks: Task[];
+  timeEntries: TaskTimeEntry[];
   settings: SystemSettings;
 }
 
@@ -233,7 +250,12 @@ export type CreateTaskInput = Pick<
   | "assigneeIds"
   | "priority"
 > &
-  Partial<Pick<Task, "notes" | "day" | "goalId" | "status" | "completedAt">>;
+  Partial<
+    Pick<
+      Task,
+      "notes" | "day" | "goalId" | "status" | "completedAt" | "estimatedMinutes"
+    >
+  >;
 
 export type UpdateTaskInput = Partial<
   Omit<
@@ -252,7 +274,12 @@ export type CreateUserInput = Pick<
   User,
   "fullName" | "email" | "username" | "role" | "departmentId"
 > &
-  Partial<Pick<User, "departmentIds" | "jobTitle" | "avatarUrl" | "isActive">>;
+  Partial<
+    Pick<
+      User,
+      "departmentIds" | "jobTitle" | "avatarUrl" | "isActive" | "taskTimerEnabled"
+    >
+  >;
 
 export type UpdateUserInput = Partial<
   Omit<User, "id" | "createdAt" | "updatedAt" | "lastLoginAt">

@@ -63,7 +63,7 @@ import {
   getWeekDayFromDate,
 } from "@/lib/calculations";
 import { canEditTask, hasPermission } from "@/lib/permissions";
-import { EmployeeTaskStatusActions } from "@/features/employee/employee-workspace";
+import { EmployeeTaskStatusActions, TaskTimerPanel } from "@/features/employee/employee-workspace";
 import {
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
@@ -312,6 +312,13 @@ const taskSchema = z
     assigneeIds: z.array(z.string()).min(1, "اختر مسؤولًا واحدًا على الأقل"),
     priority: z.enum(["low", "medium", "high"]),
     status: z.enum(["not_started", "in_progress", "completed", "overdue", "on_hold", "cancelled"]),
+    estimatedMinutes: z
+      .string()
+      .refine(
+        (value) => !value || (Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 10080),
+        "المدة يجب أن تكون بين دقيقة و7 أيام",
+      )
+      .optional(),
   })
   .refine((values) => values.dueDate >= values.plannedDate, { message: "تاريخ الاستحقاق يجب ألا يسبق تاريخ المهمة", path: ["dueDate"] });
 
@@ -352,6 +359,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       assigneeIds: existing?.assigneeIds ?? (currentUser?.departmentId ? [currentUser.id] : []),
       priority: existing?.priority ?? "medium",
       status: existing?.status ?? "not_started",
+      estimatedMinutes: existing?.estimatedMinutes?.toString() ?? "",
     },
   });
   const departmentId = watch("departmentId");
@@ -363,6 +371,12 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
     existing?.departmentId === departmentId ? existing.assigneeIds : [];
   const assignableUsers = getAssignableUsers(departmentId, preservedAssigneeIds);
   const departmentGoals = goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled");
+  const hasTimerEligibleAssignee = assignableUsers.some(
+    (user) =>
+      assigneeIds.includes(user.id) &&
+      user.role === "employee" &&
+      user.taskTimerEnabled,
+  );
 
   useEffect(() => {
     const availableIds = new Set(assignableUsers.map((user) => user.id));
@@ -388,6 +402,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
         assigneeIds: values.assigneeIds,
         priority: values.priority,
         status: values.status,
+        estimatedMinutes: values.estimatedMinutes ? Number(values.estimatedMinutes) : null,
       };
       if (existing) {
         await updateTask(existing.id, payload);
@@ -450,6 +465,23 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
               <FormField label="الحالة" required error={errors.status?.message}>
                 <Select {...register("status")} invalid={Boolean(errors.status)}>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue").map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
               </FormField>
+              {settings.taskTimerEnabled && (hasTimerEligibleAssignee || Boolean(existing?.estimatedMinutes)) ? (
+                <FormField
+                  className="md:col-span-2"
+                  label="المدة المتوقعة للتنفيذ بالدقائق"
+                  error={errors.estimatedMinutes?.message}
+                  hint="اختيارية. تساعد الموظف على مقارنة الوقت الفعلي بالمدة المخططة."
+                >
+                  <Input
+                    {...register("estimatedMinutes")}
+                    invalid={Boolean(errors.estimatedMinutes)}
+                    min={1}
+                    max={10080}
+                    placeholder="مثال: 90"
+                    type="number"
+                  />
+                </FormField>
+              ) : null}
               <FormField
                 className="md:col-span-2"
                 label="المسؤولون عن المهمة"
@@ -551,6 +583,8 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
             </CardContent>
           </Card>
 
+          {isEmployeeTask ? <TaskTimerPanel task={task} /> : null}
+
           <Card>
             <CardHeader><CardTitle>المسؤولون</CardTitle></CardHeader>
             <CardContent className="grid gap-3 sm:grid-cols-2">
@@ -569,6 +603,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
                 [CalendarDays, "تاريخ المهمة", formatArabicDate(task.plannedDate, "EEEE، d MMMM yyyy")],
                 [Clock3, "تاريخ الاستحقاق", formatArabicDate(task.dueDate, "EEEE، d MMMM yyyy")],
                 [Flag, "الأولوية", TASK_PRIORITY_LABELS[task.priority]],
+                [Clock3, "المدة المتوقعة", task.estimatedMinutes ? `${task.estimatedMinutes} دقيقة` : "غير محددة"],
                 [UsersRound, "القسم", department?.name ?? "—"],
                 [UserRound, "أُسندت بواسطة", creator?.fullName ?? "مشرف القسم"],
               ].map(([Icon, label, value]) => <div key={String(label)} className="flex items-start gap-3"><Icon className="mt-0.5 h-4 w-4 shrink-0 text-[#2F80ED]" /><div><p className="text-[10px] text-slate-400">{label as string}</p><p className="mt-1 font-black text-[#123F5D]">{value as string}</p></div></div>)}

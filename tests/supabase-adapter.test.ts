@@ -38,6 +38,7 @@ const profile: ProfileRow = {
   department_id: null,
   job_title: null,
   avatar_url: null,
+  task_timer_enabled: false,
   is_active: true,
   last_login_at: now,
   created_at: now,
@@ -75,6 +76,7 @@ const task: TaskRow = {
   priority: "high",
   status: "paused",
   completed_at: null,
+  estimated_minutes: null,
   completion_delay_days: 0,
   archived_at: null,
   deleted_at: null,
@@ -104,6 +106,7 @@ const settings: SystemSettingsRow = {
   week_starts_on: 6,
   goal_limit_per_period: 15,
   supervisor_assignee_visibility: "department_only",
+  task_timer_enabled: false,
   date_format: "yyyy/MM/dd",
   auto_archive_enabled: false,
   archive_after_days: 30,
@@ -122,6 +125,7 @@ function readClient() {
     goals: [goal],
     tasks: [task],
     task_assignees: [assignee],
+    task_time_entries: [],
     system_settings: [settings],
   };
   const rpcCalls: string[] = [];

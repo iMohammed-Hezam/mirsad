@@ -17,7 +17,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 export const DEMO_PASSWORDS = {
   admin: "Admin123!",
@@ -316,6 +316,7 @@ function createUsers(createdAt: string): User[] {
       departmentIds: [],
       jobTitle: "مديرة النظام",
       avatarUrl: null,
+      taskTimerEnabled: false,
       isActive: true,
       lastLoginAt: null,
       createdAt,
@@ -331,6 +332,7 @@ function createUsers(createdAt: string): User[] {
       departmentIds: [],
       jobTitle: "مدير الإدارة العامة",
       avatarUrl: null,
+      taskTimerEnabled: false,
       isActive: true,
       lastLoginAt: null,
       createdAt,
@@ -346,6 +348,7 @@ function createUsers(createdAt: string): User[] {
       departmentIds: [],
       jobTitle: "محللة أداء",
       avatarUrl: null,
+      taskTimerEnabled: false,
       isActive: true,
       lastLoginAt: null,
       createdAt,
@@ -365,6 +368,7 @@ function createUsers(createdAt: string): User[] {
         departmentIds: [blueprint.id],
         jobTitle: `مشرف ${blueprint.name}`,
         avatarUrl: null,
+        taskTimerEnabled: false,
         isActive: true,
         lastLoginAt: null,
         createdAt,
@@ -380,6 +384,7 @@ function createUsers(createdAt: string): User[] {
         departmentIds: [blueprint.id],
         jobTitle: `موظف ${blueprint.name}`,
         avatarUrl: null,
+        taskTimerEnabled: false,
         isActive: true,
         lastLoginAt: null,
         createdAt,
@@ -633,6 +638,7 @@ function taskRecord(options: TaskOptions): Task {
       options.status === "completed"
         ? (options.completedAt ?? atHour(options.date, 15))
         : null,
+    estimatedMinutes: 60,
     delayDays: 0,
     archivedAt: options.archivedAt ?? null,
     deletedAt: null,
@@ -840,6 +846,7 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
     departments,
     goals: recalculated.goals,
     tasks: recalculated.tasks,
+    timeEntries: [],
     settings: {
       id: "settings-primary",
       systemName: "مِرصد",
@@ -849,6 +856,7 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
       weekStartsOn: 6,
       goalLimitPerPeriod: 15,
       supervisorAssigneeVisibility: "department_only",
+      taskTimerEnabled: false,
       dateFormat: "dd/MM/yyyy",
       archive: {
         autoArchiveEnabled: false,

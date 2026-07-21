@@ -13,7 +13,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { addDays } from "date-fns";
 import { toast } from "sonner";
 import { useData } from "@/data/providers/data-provider";
@@ -35,6 +35,11 @@ import {
   getEmployeeTaskStatusOptions,
 } from "@/lib/employee-tasks";
 import {
+  canUseTaskTimer,
+  formatTrackedDuration,
+  getTaskTrackedSeconds,
+} from "@/lib/task-timer";
+import {
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
   type Task,
@@ -50,6 +55,113 @@ const FILTERS: { id: TaskFilter; label: string }[] = [
   { id: "overdue", label: "متأخرة" },
   { id: "completed", label: "مكتملة" },
 ];
+
+export function TaskTimerPanel({ task }: { task: Task }) {
+  const {
+    currentUser,
+    settings,
+    timeEntries,
+    startTaskTimer,
+    pauseTaskTimer,
+  } = useData();
+  const [now, setNow] = useState(() => new Date());
+  const [pending, setPending] = useState<"start" | "pause" | null>(null);
+  const userId = currentUser?.id ?? "";
+  const entries = timeEntries.filter(
+    (entry) => entry.taskId === task.id && entry.profileId === userId,
+  );
+  const running = entries.find((entry) => !entry.stoppedAt);
+
+  useEffect(() => {
+    if (!running) return;
+    const interval = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(interval);
+  }, [running]);
+
+  if (!settings.taskTimerEnabled || !currentUser?.taskTimerEnabled) return null;
+
+  const trackedSeconds = getTaskTrackedSeconds(entries, task.id, userId, now);
+  const estimatedSeconds = task.estimatedMinutes ? task.estimatedMinutes * 60 : null;
+  const progress = estimatedSeconds
+    ? Math.min(100, Math.round((trackedSeconds / estimatedSeconds) * 100))
+    : 0;
+  const canStart = canUseTaskTimer(settings, currentUser, task);
+
+  async function run(action: "start" | "pause") {
+    setPending(action);
+    try {
+      if (action === "start") await startTaskTimer(task.id);
+      else await pauseTaskTimer(task.id);
+      toast.success(action === "start" ? "بدأ تسجيل وقت المهمة" : "تم إيقاف المؤقت وحفظ الوقت");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر تحديث المؤقت");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return (
+    <Card className={running ? "border-blue-200 bg-blue-50/30" : ""}>
+      <CardHeader className="flex-row items-center justify-between">
+        <div>
+          <CardTitle>مؤقت تنفيذ المهمة</CardTitle>
+          <p className="mt-1 text-xs text-slate-400">يسجل وقت العمل الفعلي لهذا الموظف فقط.</p>
+        </div>
+        <Badge variant={running ? "green" : "neutral"} dot>
+          {running ? "يعمل الآن" : "متوقف"}
+        </Badge>
+      </CardHeader>
+      <CardContent>
+        <div className="rounded-2xl bg-[#123F5D] p-5 text-center text-white">
+          <p className="font-mono text-4xl font-black tracking-wider" dir="ltr">
+            {formatTrackedDuration(trackedSeconds)}
+          </p>
+          <p className="mt-2 text-[11px] text-white/60">إجمالي الوقت المسجل</p>
+        </div>
+        {estimatedSeconds ? (
+          <div className="mt-4">
+            <div className="mb-2 flex justify-between text-[11px] text-slate-500">
+              <span>المدة المتوقعة: {task.estimatedMinutes} دقيقة</span>
+              <span>{progress}٪</span>
+            </div>
+            <div className="h-2 overflow-hidden rounded-full bg-slate-100">
+              <div className="h-full rounded-full bg-[#2F80ED] transition-all" style={{ width: `${progress}%` }} />
+            </div>
+          </div>
+        ) : (
+          <p className="mt-3 text-center text-[11px] text-slate-400">لم يحدد المشرف مدة متوقعة لهذه المهمة.</p>
+        )}
+        <div className="mt-5 flex gap-2">
+          {running ? (
+            <Button
+              className="flex-1"
+              variant="warning"
+              leadingIcon={<CirclePause className="h-4 w-4" />}
+              loading={pending === "pause"}
+              disabled={pending !== null}
+              onClick={() => void run("pause")}
+            >
+              إيقاف المؤقت
+            </Button>
+          ) : (
+            <Button
+              className="flex-1"
+              leadingIcon={<Play className="h-4 w-4" />}
+              loading={pending === "start"}
+              disabled={!canStart || pending !== null}
+              onClick={() => void run("start")}
+            >
+              {entries.length ? "متابعة التوقيت" : "بدء المؤقت"}
+            </Button>
+          )}
+        </div>
+        {!canStart && !running && ["completed", "cancelled"].includes(task.status) ? (
+          <p className="mt-3 text-center text-[11px] text-slate-400">أُغلق المؤقت لأن المهمة لم تعد قيد التنفيذ.</p>
+        ) : null}
+      </CardContent>
+    </Card>
+  );
+}
 
 function priorityVariant(priority: Task["priority"]) {
   return priority === "high" ? "amber" : priority === "medium" ? "blue" : "neutral";

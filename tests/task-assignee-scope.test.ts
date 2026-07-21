@@ -20,6 +20,7 @@ function user(overrides: Partial<User> = {}): User {
     role: "employee",
     departmentId: "marketing",
     departmentIds: ["marketing"],
+    taskTimerEnabled: false,
     isActive: true,
     lastLoginAt: null,
     createdAt: now,

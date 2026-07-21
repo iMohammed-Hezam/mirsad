@@ -13,7 +13,7 @@ import {
 } from "./client";
 
 const PROFILE_COLUMNS =
-  "id, full_name, email, username, role, department_id, job_title, avatar_url, is_active, last_login_at, created_at, updated_at";
+  "id, full_name, email, username, role, department_id, job_title, avatar_url, task_timer_enabled, is_active, last_login_at, created_at, updated_at";
 
 const USER_ROLES = new Set<UserRole>([
   "admin",
@@ -31,6 +31,7 @@ interface SupabaseProfileRow {
   department_id: string | null;
   job_title: string | null;
   avatar_url: string | null;
+  task_timer_enabled: boolean;
   is_active: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -125,6 +126,7 @@ function mapProfile(row: SupabaseProfileRow): User {
     departmentIds: row.department_id ? [row.department_id] : [],
     jobTitle: row.job_title ?? undefined,
     avatarUrl: row.avatar_url,
+    taskTimerEnabled: row.task_timer_enabled,
     isActive: row.is_active,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,

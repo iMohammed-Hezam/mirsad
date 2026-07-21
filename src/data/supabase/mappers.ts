@@ -4,6 +4,7 @@ import type {
   Goal,
   SystemSettings,
   Task,
+  TaskTimeEntry,
   TaskStatus,
   User,
 } from "../../types";
@@ -14,6 +15,7 @@ import type {
   ProfileRow,
   SystemSettingsRow,
   TaskRow,
+  TaskTimeEntryRow,
   TaskStatusRow,
 } from "./database";
 
@@ -74,6 +76,7 @@ export function mapProfileRow(
     departmentIds: [...memberships],
     jobTitle: row.job_title ?? undefined,
     avatarUrl: row.avatar_url ?? null,
+    taskTimerEnabled: row.task_timer_enabled,
     isActive: row.is_active,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,
@@ -145,12 +148,25 @@ export function mapTaskRow(
     priority: row.priority,
     status: mapDatabaseTaskStatus(row.status),
     completedAt: row.completed_at,
+    estimatedMinutes: row.estimated_minutes,
     delayDays: row.completion_delay_days,
     archivedAt: row.archived_at,
     deletedAt: row.deleted_at ?? null,
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+export function mapTaskTimeEntryRow(row: TaskTimeEntryRow): TaskTimeEntry {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    profileId: row.profile_id,
+    startedAt: row.started_at,
+    stoppedAt: row.stopped_at,
+    durationSeconds: row.duration_seconds,
+    createdAt: row.created_at,
   };
 }
 
@@ -176,6 +192,7 @@ export function mapSystemSettingsRow(row: SystemSettingsRow): SystemSettings {
     weekStartsOn: 6,
     goalLimitPerPeriod: row.goal_limit_per_period,
     supervisorAssigneeVisibility: row.supervisor_assignee_visibility,
+    taskTimerEnabled: row.task_timer_enabled,
     dateFormat: row.date_format,
     archive: {
       autoArchiveEnabled: row.auto_archive_enabled,
