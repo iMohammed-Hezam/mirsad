@@ -229,13 +229,14 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, snapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 5,
+    schemaVersion: 6,
     users: [],
     departments: [],
     goals: [],
     tasks: [],
     timeEntries: [],
     timePauses: [],
+    nonCompletionReports: [],
     settings: publicBranding
       ? { ...fallbackSettings, ...publicBranding }
       : fallbackSettings,
@@ -260,6 +261,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     (pause) =>
       accessibleTaskIds.has(pause.taskId) &&
       (currentUser?.role !== "employee" || pause.profileId === currentUser.id),
+  );
+  const nonCompletionReports = source.nonCompletionReports.filter(
+    (report) =>
+      accessibleTaskIds.has(report.taskId) &&
+      (currentUser?.role !== "employee" || report.profileId === currentUser.id),
   );
   const relatedTaskUserIds = getTaskRelatedUserIds(allTasks);
   const allUsers =
@@ -565,6 +571,19 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return mutate(() => requireAdapter().pauseTaskTimer(taskId));
   }
 
+  async function markTaskNotCompleted(taskId: string, reason: string) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === taskId);
+    if (
+      !existing ||
+      actor.role !== "employee" ||
+      !existing.assigneeIds.includes(actor.id)
+    ) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().markTaskNotCompleted(taskId, reason));
+  }
+
   async function createUser(input: CreateUserInput) {
     assertPermission(requireActor(), "users:manage");
     return mutate(() => requireAdapter().createUser(input));
@@ -637,6 +656,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     tasks,
     timeEntries,
     timePauses,
+    nonCompletionReports,
     archivedGoals,
     archivedTasks,
     allUsers,
@@ -682,6 +702,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     toggleTaskCompletion,
     startTaskTimer,
     pauseTaskTimer,
+    markTaskNotCompleted,
     createUser,
     addUser: createUser,
     updateUser,

@@ -11,7 +11,13 @@ export const EMPLOYEE_TASK_STATUSES = [
  * حالات التشغيل المحددة. حالة التأخير آلية، لذلك لا يمكن استبدالها يدويًا.
  */
 export function getEmployeeTaskStatusOptions(task: Task): TaskStatus[] {
-  if (task.deletedAt || task.archivedAt || task.status === "cancelled" || task.status === "completed") {
+  if (
+    task.deletedAt ||
+    task.archivedAt ||
+    task.status === "cancelled" ||
+    task.status === "completed" ||
+    task.status === "not_completed"
+  ) {
     return [];
   }
   if (task.status === "overdue") return ["completed"];

@@ -98,6 +98,57 @@ test("ترحيل Supabase يفرض الإسناد ويستخدم دالة حال
   assert.doesNotMatch(migration, /grant (insert|update|delete) on public\.tasks to authenticated/i);
 });
 
+test("حالة لم تُنجز لا تسمح بتغيير إضافي من الموظف", () => {
+  assert.deepEqual(getEmployeeTaskStatusOptions(task({ status: "not_completed" })), []);
+  assert.equal(canEmployeeUpdateTaskStatus(employee, task(), "not_completed"), false);
+});
+
+test("ترحيل عدم الإنجاز يفرض السبب ويغلق المؤقت ويحفظ السجل", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202607220002_task_non_completion.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(migration, /task_non_completion_reports/);
+  assert.match(migration, /employee_mark_task_not_completed/);
+  assert.match(migration, /char_length\(v_reason\)/);
+  assert.match(migration, /'completed', 'not_completed', 'cancelled'/);
+  assert.match(migration, /resolve_task_non_completion_reports/);
+});
+
+test("المشرف والإدارة يريان وقت التنفيذ وأسباب عدم الإنجاز", () => {
+  const tasksModule = readFileSync(
+    new URL("../src/features/tasks/tasks-module.tsx", import.meta.url),
+    "utf8",
+  );
+  const departmentDashboard = readFileSync(
+    new URL("../src/features/dashboard/department-dashboard.tsx", import.meta.url),
+    "utf8",
+  );
+  const managementDashboard = readFileSync(
+    new URL("../src/features/dashboard/management-dashboard.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(tasksModule, /سجل وقت التنفيذ/);
+  assert.match(tasksModule, /أسباب عدم الإنجاز/);
+  assert.match(departmentDashboard, /تحتاج متابعة المشرف/);
+  assert.match(managementDashboard, /مهام أُغلقت دون إنجاز/);
+});
+
+test("الموظف لا يستطيع إعادة فتح المهمة غير المنجزة من الخادم", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202607220003_protect_not_completed_reopen.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(migration, /protect_not_completed_reopen/);
+  assert.match(migration, /current_profile_role\(\) = 'employee'/);
+});
+
 test("سياسة قراءة المهام لا تعيد قراءة السجل أثناء إنشاء مهمة جديدة", () => {
   const migration = readFileSync(
     new URL(

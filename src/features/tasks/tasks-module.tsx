@@ -65,6 +65,12 @@ import {
 import { canEditTask, hasPermission } from "@/lib/permissions";
 import { EmployeeTaskStatusActions, TaskTimerPanel } from "@/features/employee/employee-workspace";
 import {
+  formatTrackedDuration,
+  getTaskElapsedSeconds,
+  getTaskPausedSeconds,
+  getTaskTrackedSeconds,
+} from "@/lib/task-timer";
+import {
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
   WEEK_DAY_LABELS,
@@ -77,8 +83,82 @@ function priorityVariant(priority: TaskPriority) {
   return priority === "high" ? "amber" : priority === "medium" ? "blue" : "neutral";
 }
 
+function TaskExecutionSummary({ task }: { task: Task }) {
+  const { users, timeEntries, timePauses } = useData();
+  const [now, setNow] = useState(() => new Date());
+  const taskEntries = timeEntries.filter((entry) => entry.taskId === task.id);
+  const taskPauses = timePauses.filter((pause) => pause.taskId === task.id);
+  const hasLiveTimer = taskEntries.some((entry) => !entry.stoppedAt) || taskPauses.some((pause) => !pause.endedAt);
+
+  useEffect(() => {
+    if (!hasLiveTimer) return;
+    const interval = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(interval);
+  }, [hasLiveTimer]);
+
+  if (!task.timerEnabled && taskEntries.length === 0 && taskPauses.length === 0) return null;
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between">
+        <div>
+          <CardTitle>سجل وقت التنفيذ</CardTitle>
+          <p className="mt-1 text-xs text-slate-500">الوقت الفعلي والوقفات لكل موظف مسند إليه.</p>
+        </div>
+        <Badge variant={hasLiveTimer ? "green" : "outline"} dot>{hasLiveTimer ? "يوجد مؤقت يعمل" : "سجل محفوظ"}</Badge>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {task.assigneeIds.map((assigneeId) => {
+          const user = users.find((candidate) => candidate.id === assigneeId);
+          const entries = taskEntries.filter((entry) => entry.profileId === assigneeId);
+          const pauses = taskPauses.filter((pause) => pause.profileId === assigneeId);
+          const running = entries.some((entry) => !entry.stoppedAt);
+          const paused = pauses.some((pause) => !pause.endedAt);
+          const tracked = getTaskTrackedSeconds(entries, task.id, assigneeId, now);
+          const pausedSeconds = getTaskPausedSeconds(pauses, task.id, assigneeId, now);
+          const elapsed = getTaskElapsedSeconds(entries, task, assigneeId, now);
+          const expectedSeconds = task.estimatedMinutes ? task.estimatedMinutes * 60 : null;
+          const progress = expectedSeconds ? Math.round((tracked / expectedSeconds) * 100) : null;
+          return (
+            <div key={assigneeId} className="rounded-2xl border border-slate-100 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-black text-[#123F5D]">{user?.fullName ?? "مستخدم"}</p>
+                  <p className="mt-1 text-[10px] text-slate-400">{user?.jobTitle ?? "مسؤول عن المهمة"}</p>
+                </div>
+                <Badge variant={running ? "green" : paused ? "amber" : entries.length ? "blue" : "neutral"} dot>
+                  {running ? "يعمل الآن" : paused ? "متوقف مؤقتًا" : entries.length ? "تم حفظ الوقت" : "لم يبدأ المؤقت"}
+                </Badge>
+              </div>
+              <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                {[
+                  ["وقت العمل", formatTrackedDuration(tracked)],
+                  ["مدة التوقف", formatTrackedDuration(pausedSeconds)],
+                  ["عدد الوقفات", String(pauses.length)],
+                  ["المدة الكلية", formatTrackedDuration(elapsed)],
+                ].map(([label, value]) => (
+                  <div key={label} className="rounded-xl bg-slate-50 p-3 text-center">
+                    <p className="font-mono text-xs font-black text-[#123F5D]" dir={label === "عدد الوقفات" ? "rtl" : "ltr"}>{value}</p>
+                    <p className="mt-1 text-[9px] text-slate-400">{label}</p>
+                  </div>
+                ))}
+              </div>
+              {progress !== null ? (
+                <p className={`mt-3 text-[10px] font-bold ${progress > 100 ? "text-[#D64545]" : "text-[#2E8B57]"}`}>
+                  استُخدم {progress}٪ من المدة المتوقعة ({task.estimatedMinutes} دقيقة)
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
 function taskAccent(task: Task) {
   if (task.status === "completed") return "border-r-[#2E8B57]";
+  if (task.status === "not_completed") return "border-r-slate-500";
   if (task.status === "overdue") return "border-r-[#D64545]";
   if (task.status === "on_hold") return "border-r-[#D99A1E]";
   return "border-r-[#2F80ED]";
@@ -95,12 +175,12 @@ function TaskActions({ task }: { task: Task }) {
         {editable ? (
           <>
             <button
-              aria-label={task.status === "completed" ? "إعادة المهمة لقيد التنفيذ" : "إكمال المهمة"}
-              className={`focus-ring rounded-lg p-2 ${task.status === "completed" ? "text-[#D99A1E] hover:bg-amber-50" : "text-[#2E8B57] hover:bg-emerald-50"}`}
-              onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success(task.status === "completed" ? "أعيدت المهمة إلى قيد التنفيذ" : "تم إكمال المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}
+              aria-label={["completed", "not_completed"].includes(task.status) ? "إعادة المهمة لقيد التنفيذ" : "إكمال المهمة"}
+              className={`focus-ring rounded-lg p-2 ${["completed", "not_completed"].includes(task.status) ? "text-[#D99A1E] hover:bg-amber-50" : "text-[#2E8B57] hover:bg-emerald-50"}`}
+              onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success(["completed", "not_completed"].includes(task.status) ? "أعيدت المهمة إلى قيد التنفيذ" : "تم إكمال المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}
               type="button"
             >
-              {task.status === "completed" ? <RotateCcw className="h-4 w-4" /> : <Check className="h-4 w-4" />}
+              {["completed", "not_completed"].includes(task.status) ? <RotateCcw className="h-4 w-4" /> : <Check className="h-4 w-4" />}
             </button>
             <Link aria-label="تعديل المهمة" className="focus-ring rounded-lg p-2 text-[#2F80ED] hover:bg-blue-50" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /></Link>
             <button aria-label="أرشفة المهمة" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveTask(task.id); toast.success("تمت أرشفة المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة"); } }} type="button"><Archive className="h-4 w-4" /></button>
@@ -254,7 +334,7 @@ export function WeeklyTasksPage() {
                           <p className="mt-2 line-clamp-2 text-[9px] leading-4 text-slate-400">{task.notes || "لا توجد ملاحظات"}</p>
                           <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
                             <span className="flex -space-x-1.5 space-x-reverse">{task.assigneeIds.slice(0, 3).map((id) => <span key={id} title={users.find((user) => user.id === id)?.fullName} className="grid h-6 w-6 place-items-center rounded-full border-2 border-white bg-[#EAF3FF] text-[7px] font-black text-[#2F80ED]">{users.find((user) => user.id === id)?.fullName.slice(0, 1)}</span>)}</span>
-                            {editable ? <button aria-label={task.status === "completed" ? "إعادة فتح المهمة" : "إكمال المهمة"} className={`focus-ring grid h-7 w-7 place-items-center rounded-lg ${task.status === "completed" ? "bg-[#E8F6EF] text-[#2E8B57]" : "bg-slate-100 text-slate-400 hover:text-[#2E8B57]"}`} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success(task.status === "completed" ? "أعيد فتح المهمة" : "تم إكمال المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }} type="button">{task.status === "completed" ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}</button> : <StatusBadge status={TASK_STATUS_LABELS[task.status]} className="px-1.5 py-0.5 text-[8px]" />}
+                            {editable ? <button aria-label={["completed", "not_completed"].includes(task.status) ? "إعادة فتح المهمة" : "إكمال المهمة"} className={`focus-ring grid h-7 w-7 place-items-center rounded-lg ${["completed", "not_completed"].includes(task.status) ? "bg-[#E8F6EF] text-[#2E8B57]" : "bg-slate-100 text-slate-400 hover:text-[#2E8B57]"}`} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success(["completed", "not_completed"].includes(task.status) ? "أعيد فتح المهمة" : "تم إكمال المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }} type="button">{["completed", "not_completed"].includes(task.status) ? <CheckCircle2 className="h-4 w-4" /> : <Circle className="h-4 w-4" />}</button> : <StatusBadge status={TASK_STATUS_LABELS[task.status]} className="px-1.5 py-0.5 text-[8px]" />}
                           </div>
                         </article>
                       );
@@ -295,7 +375,7 @@ export function AllTasksPage() {
         <Select value={filters.assignee} onChange={(event) => setFilters((current) => ({ ...current, assignee: event.target.value }))}><option value="all">كل المسؤولين</option>{users.filter((user) => filters.department === "all" || user.departmentId === filters.department).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}</Select>
         <Select value={filters.month} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value }))}><option value="all">كل الأشهر</option>{ARABIC_MONTHS.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}</Select>
       </div></CardContent></Card>
-      <div className="mb-4 flex flex-wrap gap-2">{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <Badge key={status} variant={status === "completed" ? "green" : status === "overdue" ? "red" : status === "on_hold" ? "amber" : "blue"}>{TASK_STATUS_LABELS[status]}: {visible.filter((task) => task.status === status).length}</Badge>)}</div>
+      <div className="mb-4 flex flex-wrap gap-2">{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <Badge key={status} variant={status === "completed" ? "green" : status === "overdue" || status === "not_completed" ? "red" : status === "on_hold" ? "amber" : "blue"}>{TASK_STATUS_LABELS[status]}: {visible.filter((task) => task.status === status).length}</Badge>)}</div>
       <DataTable columns={columns} data={visible} emptyMessage="لا توجد مهام مطابقة للفلاتر الحالية." pageSize={10} />
     </div>
   );
@@ -311,7 +391,7 @@ const taskSchema = z
     goalId: z.string().optional(),
     assigneeIds: z.array(z.string()).min(1, "اختر مسؤولًا واحدًا على الأقل"),
     priority: z.enum(["low", "medium", "high"]),
-    status: z.enum(["not_started", "in_progress", "completed", "overdue", "on_hold", "cancelled"]),
+    status: z.enum(["not_started", "in_progress", "completed", "not_completed", "overdue", "on_hold", "cancelled"]),
     timerEnabled: z.boolean(),
     estimatedMinutes: z
       .string()
@@ -478,7 +558,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                 <Select {...register("priority")} invalid={Boolean(errors.priority)}>{(Object.keys(TASK_PRIORITY_LABELS) as TaskPriority[]).map((priority) => <option key={priority} value={priority}>{TASK_PRIORITY_LABELS[priority]}</option>)}</Select>
               </FormField>
               <FormField label="الحالة" required error={errors.status?.message}>
-                <Select {...register("status")} invalid={Boolean(errors.status)}>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue").map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
+                <Select {...register("status")} invalid={Boolean(errors.status)}>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue" && status !== "not_completed").map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
               </FormField>
               {settings.taskTimerEnabled && (hasTimerEligibleAssignee || Boolean(existing?.timerEnabled)) ? (
                 <div className="md:col-span-2 rounded-2xl border border-blue-100 bg-blue-50/40 p-4">
@@ -564,7 +644,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
 
 export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const router = useRouter();
-  const { currentUser, tasks, goals, departments, users, setTaskStatus, toggleTaskCompletion, deleteTask, archiveTask } = useData();
+  const { currentUser, tasks, goals, departments, users, nonCompletionReports, setTaskStatus, toggleTaskCompletion, deleteTask, archiveTask } = useData();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const task = tasks.find((item) => item.id === taskId);
   if (!task) return <MissingTask />;
@@ -574,6 +654,9 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const creator = users.find((user) => user.id === task.createdBy);
   const editable = canEditTask(currentUser, task);
   const isEmployeeTask = currentUser?.role === "employee" && task.assigneeIds.includes(currentUser.id);
+  const taskReports = nonCompletionReports
+    .filter((report) => report.taskId === task.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   async function changeStatus(status: TaskStatus) {
     try {
@@ -602,16 +685,41 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
             <CardContent>
               {editable ? (
                 <div className="grid gap-2 sm:grid-cols-3">
-                  {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue").map((status) => (
+                  {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue" && status !== "not_completed").map((status) => (
                     <button key={status} className={`focus-ring rounded-xl border px-3 py-3 text-xs font-bold transition ${task.status === status ? "border-[#2F80ED] bg-[#EAF3FF] text-[#1B64B8]" : "border-slate-200 text-slate-500 hover:bg-slate-50"}`} onClick={() => void changeStatus(status)} type="button">{TASK_STATUS_LABELS[status]}</button>
                   ))}
                 </div>
               ) : isEmployeeTask ? <EmployeeTaskStatusActions task={task} /> : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
-              {task.status === "completed" && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success("أعيدت المهمة إلى قيد التنفيذ"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
+              {["completed", "not_completed"].includes(task.status) && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success("أعيدت المهمة إلى قيد التنفيذ وبقي سجل الإغلاق محفوظًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
             </CardContent>
           </Card>
 
           {isEmployeeTask ? <TaskTimerPanel task={task} /> : null}
+          {!isEmployeeTask ? <TaskExecutionSummary task={task} /> : null}
+
+          {taskReports.length ? (
+            <Card className={task.status === "not_completed" ? "border-red-200 bg-red-50/30" : ""}>
+              <CardHeader className="flex-row items-center justify-between">
+                <div><CardTitle>أسباب عدم الإنجاز</CardTitle><p className="mt-1 text-xs text-slate-500">سجل محفوظ حتى عند إعادة فتح المهمة.</p></div>
+                <Badge variant={task.status === "not_completed" ? "red" : "outline"}>{taskReports.length} سجل</Badge>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {taskReports.map((report) => {
+                  const reporter = users.find((user) => user.id === report.profileId);
+                  return (
+                    <div key={report.id} className="rounded-xl border border-red-100 bg-white p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-black text-[#123F5D]">{reporter?.fullName ?? "موظف"}</p>
+                        <Badge variant={report.resolvedAt ? "outline" : "red"}>{report.resolvedAt ? "أعيد فتحها" : "إغلاق حالي"}</Badge>
+                      </div>
+                      <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-slate-600">{report.reason}</p>
+                      <p className="mt-2 text-[10px] text-slate-400">سُجل في {formatArabicDate(report.createdAt, "d MMMM yyyy، HH:mm")}</p>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          ) : null}
 
           <Card>
             <CardHeader><CardTitle>المسؤولون</CardTitle></CardHeader>

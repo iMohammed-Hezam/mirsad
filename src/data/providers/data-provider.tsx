@@ -60,6 +60,7 @@ import type {
   SystemSettings,
   Task,
   TaskPauseEntry,
+  TaskNonCompletionReport,
   TaskTimeEntry,
   TaskStatus,
   UpdateDepartmentInput,
@@ -112,7 +113,7 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5) &&
+    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6) &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -144,7 +145,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   }));
   return {
     ...store,
-    schemaVersion: 5,
+    schemaVersion: 6,
     users,
     goals: recalculated.goals,
     tasks: recalculated.tasks.map((task) => ({
@@ -154,6 +155,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
     })),
     timeEntries: store.timeEntries ?? [],
     timePauses: store.timePauses ?? [],
+    nonCompletionReports: store.nonCompletionReports ?? [],
     settings: {
       ...store.settings,
       supervisorAssigneeVisibility:
@@ -524,6 +526,11 @@ export function DataProvider({
     (pause) =>
       accessibleTaskIds.has(pause.taskId) &&
       (currentUser?.role !== "employee" || pause.profileId === currentUser.id),
+  );
+  const nonCompletionReports = store.nonCompletionReports.filter(
+    (report) =>
+      accessibleTaskIds.has(report.taskId) &&
+      (currentUser?.role !== "employee" || report.profileId === currentUser.id),
   );
   // تبقى الجهات والمستخدمون المعطلون ظاهرين لعرض السجل التاريخي؛
   // getUsersForDepartment وحده يعيد الفعالين لأغراض الإسناد.
@@ -902,7 +909,7 @@ export function DataProvider({
       actor,
       input.assigneeIds !== undefined || input.departmentId !== undefined,
     );
-    const terminal = ["completed", "cancelled"].includes(updated.status);
+    const terminal = ["completed", "not_completed", "cancelled"].includes(updated.status);
     const closeTimer = terminal || !updated.timerEnabled || Boolean(updated.archivedAt || updated.deletedAt);
     const next = mutate((current) => ({
       ...current,
@@ -913,6 +920,14 @@ export function DataProvider({
       timePauses: closeTimer
         ? closeRunningPauses(current.timePauses, (pause) => pause.taskId === id, updated.updatedAt)
         : current.timePauses,
+      nonCompletionReports:
+        existing.status === "not_completed" && updated.status !== "not_completed"
+          ? current.nonCompletionReports.map((report) =>
+              report.taskId === id && !report.resolvedAt
+                ? { ...report, resolvedAt: updated.updatedAt }
+                : report,
+            )
+          : current.nonCompletionReports,
     }));
     return next.tasks.find((task) => task.id === id) as Task;
   }
@@ -1034,9 +1049,58 @@ export function DataProvider({
     const task = storeRef.current.tasks.find((candidate) => candidate.id === id);
     if (!task || !canEditTask(actor, task)) throw new AuthorizationError();
     return updateTask(id, {
-      status: task.status === "completed" ? "in_progress" : "completed",
-      completedAt: task.status === "completed" ? null : nowIso(),
+      status: ["completed", "not_completed"].includes(task.status) ? "in_progress" : "completed",
+      completedAt: ["completed", "not_completed"].includes(task.status) ? null : nowIso(),
     });
+  }
+
+  function markTaskNotCompleted(taskId: string, rawReason: string): Task {
+    const actor = requireCurrentUser();
+    const task = storeRef.current.tasks.find((candidate) => candidate.id === taskId);
+    const reason = rawReason.trim();
+    if (
+      !task ||
+      actor.role !== "employee" ||
+      !actor.isActive ||
+      !task.assigneeIds.includes(actor.id) ||
+      task.deletedAt ||
+      task.archivedAt ||
+      ["completed", "not_completed", "cancelled"].includes(task.status)
+    ) {
+      throw new AuthorizationError();
+    }
+    if (reason.length < 5) throw new ValidationError("اكتب سببًا واضحًا لا يقل عن 5 أحرف");
+    if (reason.length > 1000) throw new ValidationError("سبب عدم الإنجاز يجب ألا يتجاوز 1000 حرف");
+
+    const timestamp = nowIso();
+    const report: TaskNonCompletionReport = {
+      id: createId("not-completed"),
+      taskId,
+      profileId: actor.id,
+      reason,
+      createdAt: timestamp,
+      resolvedAt: null,
+    };
+    const next = mutate((current) => ({
+      ...current,
+      tasks: current.tasks.map((candidate) =>
+        candidate.id === taskId
+          ? { ...candidate, status: "not_completed", completedAt: null, updatedAt: timestamp }
+          : candidate,
+      ),
+      nonCompletionReports: [...current.nonCompletionReports, report],
+      timeEntries: closeRunningEntries(
+        current.timeEntries,
+        (entry) => entry.taskId === taskId,
+        timestamp,
+      ),
+      timePauses: closeRunningPauses(
+        current.timePauses,
+        (pause) => pause.taskId === taskId,
+        timestamp,
+      ),
+    }));
+    return next.tasks.find((candidate) => candidate.id === taskId) as Task;
   }
 
   function startTaskTimer(taskId: string): TaskTimeEntry {
@@ -1426,6 +1490,7 @@ export function DataProvider({
     tasks,
     timeEntries,
     timePauses,
+    nonCompletionReports,
     archivedGoals,
     archivedTasks,
     allUsers,
@@ -1466,6 +1531,7 @@ export function DataProvider({
     toggleTaskCompletion,
     startTaskTimer,
     pauseTaskTimer,
+    markTaskNotCompleted,
     createUser,
     addUser: createUser,
     updateUser,

@@ -32,6 +32,7 @@ type CalendarEvent = {
 function eventTone(event: CalendarEvent) {
   if (event.kind !== "task") return "border-r-[#123F5D] bg-[#E9F0F4] text-[#123F5D]";
   if (event.status === "completed") return "border-r-[#2E8B57] bg-[#E8F6EF] text-[#267648]";
+  if (event.status === "not_completed") return "border-r-slate-500 bg-slate-100 text-slate-700";
   if (event.status === "overdue") return "border-r-[#D64545] bg-[#FCECEC] text-[#BD3838]";
   if (event.status === "on_hold") return "border-r-[#D99A1E] bg-[#FFF7E4] text-[#9A6B0F]";
   return "border-r-[#2F80ED] bg-[#EAF3FF] text-[#1B64B8]";

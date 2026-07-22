@@ -128,6 +128,7 @@ function readClient() {
     task_assignees: [assignee],
     task_time_entries: [],
     task_time_pauses: [],
+    task_non_completion_reports: [],
     system_settings: [settings],
   };
   const rpcCalls: string[] = [];

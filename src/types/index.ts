@@ -35,6 +35,7 @@ export const TASK_STATUSES = [
   "not_started",
   "in_progress",
   "completed",
+  "not_completed",
   "overdue",
   "on_hold",
   "cancelled",
@@ -163,6 +164,15 @@ export interface TaskPauseEntry {
   createdAt: string;
 }
 
+export interface TaskNonCompletionReport {
+  id: string;
+  taskId: string;
+  profileId: string;
+  reason: string;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
 export interface SlackNotificationSettings {
   assignment: boolean;
   dueMorning: boolean;
@@ -212,6 +222,7 @@ export interface DataStore {
   tasks: Task[];
   timeEntries: TaskTimeEntry[];
   timePauses: TaskPauseEntry[];
+  nonCompletionReports: TaskNonCompletionReport[];
   settings: SystemSettings;
 }
 
@@ -333,6 +344,7 @@ export interface GoalDashboardMetrics {
 export interface TaskDashboardMetrics {
   total: number;
   completed: number;
+  notCompleted: number;
   overdue: number;
   inProgress: number;
   notStarted: number;
@@ -407,6 +419,7 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   not_started: "لم تبدأ",
   in_progress: "قيد التنفيذ",
   completed: "مكتملة",
+  not_completed: "لم تُنجز",
   overdue: "متأخرة",
   on_hold: "معلقة",
   cancelled: "ملغاة",

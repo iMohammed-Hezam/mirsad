@@ -93,7 +93,7 @@ test("مشرف القسم يتعرف على الموظف ذي العضوية ا�
 
 test("البيانات التجريبية تحمل القيمة الآمنة لنطاق الإسناد", () => {
   const seed = createSeedData(new Date("2026-07-20T12:00:00+03:00"));
-  assert.equal(seed.schemaVersion, 5);
+  assert.equal(seed.schemaVersion, 6);
   assert.equal(seed.settings.supervisorAssigneeVisibility, "department_only");
   assert.ok(
     seed.users

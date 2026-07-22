@@ -169,7 +169,7 @@ export function isDateInMonthWeek(
 export function calculateTaskDelay(task: Task, now: Date = new Date()): number {
   if (task.status === "cancelled") return 0;
 
-  if (task.completedAt || task.status === "completed") {
+  if (task.completedAt || task.status === "completed" || task.status === "not_completed") {
     const completedOn = task.completedAt ?? task.updatedAt;
     return Math.max(0, differenceInCalendarDays(completedOn, task.dueDate));
   }
@@ -185,7 +185,12 @@ export function normalizeTask(task: Task, now: Date = new Date()): Task {
   const delayDays = calculateTaskDelay(task, now);
   let status = task.status;
 
-  if (status !== "cancelled" && status !== "completed" && delayDays > 0) {
+  if (
+    status !== "cancelled" &&
+    status !== "completed" &&
+    status !== "not_completed" &&
+    delayDays > 0
+  ) {
     status = "overdue";
   }
 
@@ -298,6 +303,7 @@ export function calculateTaskDashboardMetrics(
   return {
     total: included.length,
     completed: completedTasks.length,
+    notCompleted: included.filter((task) => task.status === "not_completed").length,
     overdue: included.filter((task) => task.status === "overdue").length,
     inProgress: included.filter((task) => task.status === "in_progress").length,
     notStarted: included.filter((task) => task.status === "not_started").length,

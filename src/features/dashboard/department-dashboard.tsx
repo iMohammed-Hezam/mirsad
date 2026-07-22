@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   CalendarClock,
   CheckCircle2,
+  CircleX,
   ClipboardList,
   Flag,
   Goal as GoalIcon,
@@ -36,7 +37,7 @@ function priorityVariant(priority: Task["priority"]) {
 }
 
 export function DepartmentDashboard() {
-  const { currentUser, departments, goals, tasks, users } = useData();
+  const { currentUser, departments, goals, tasks, users, nonCompletionReports } = useData();
   const canSwitchDepartment = currentUser?.role !== "department_supervisor";
   const defaultDepartment = currentUser?.departmentId ?? departments.find((department) => department.isActive)?.id ?? "";
   const [selectedDepartment, setSelectedDepartment] = useState(defaultDepartment);
@@ -56,9 +57,14 @@ export function DepartmentDashboard() {
   const weekTasks = departmentTasks.filter((task) => isWithinDateRange(task.plannedDate, weekStart, weekEnd));
   const achieved = departmentGoals.filter((goal) => goal.status === "achieved").length;
   const overdue = departmentTasks.filter((task) => task.status === "overdue");
-  const highPriority = weekTasks.filter((task) => task.priority === "high" && task.status !== "completed");
+  const notCompleted = departmentTasks.filter((task) => task.status === "not_completed");
+  const notCompletedTaskIds = new Set(notCompleted.map((task) => task.id));
+  const currentNonCompletionReports = nonCompletionReports
+    .filter((report) => notCompletedTaskIds.has(report.taskId) && !report.resolvedAt)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const highPriority = weekTasks.filter((task) => task.priority === "high" && !["completed", "not_completed"].includes(task.status));
   const upcoming = departmentTasks
-    .filter((task) => task.status !== "completed" && task.status !== "cancelled" && parseISO(task.dueDate) >= new Date())
+    .filter((task) => !["completed", "not_completed", "cancelled"].includes(task.status) && parseISO(task.dueDate) >= new Date())
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
     .slice(0, 5);
   const latest = [...departmentTasks].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 6);
@@ -96,12 +102,38 @@ export function DepartmentDashboard() {
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <StatCard label="أهداف القسم" value={departmentGoals.length} icon={GoalIcon} tone="navy" />
         <StatCard label="نسبة تحقيق الأهداف" value={`${percent(achieved, departmentGoals.length)}٪`} icon={Target} tone="green" />
         <StatCard label="مهام الأسبوع" value={weekTasks.length} icon={ClipboardList} tone="blue" />
         <StatCard label="مهام متأخرة" value={overdue.length} icon={AlertTriangle} tone="red" />
+        <StatCard label="لم تُنجز" value={notCompleted.length} icon={CircleX} tone="red" />
       </div>
+
+      {currentNonCompletionReports.length ? (
+        <section className="mt-6">
+          <Card className="border-red-100">
+            <CardHeader className="flex-row items-center justify-between">
+              <div><CardTitle>تحتاج متابعة المشرف</CardTitle><p className="mt-1 text-xs text-slate-500">مهام أغلقها الموظفون دون إنجاز مع الأسباب المسجلة.</p></div>
+              <Badge variant="red">{currentNonCompletionReports.length} مهمة</Badge>
+            </CardHeader>
+            <CardContent className="grid gap-3 lg:grid-cols-2">
+              {currentNonCompletionReports.slice(0, 6).map((report) => {
+                const task = notCompleted.find((candidate) => candidate.id === report.taskId);
+                const reporter = users.find((user) => user.id === report.profileId);
+                if (!task) return null;
+                return (
+                  <Link key={report.id} href={`/tasks/${task.id}`} className="rounded-xl border border-red-100 bg-red-50/30 p-4 transition hover:border-red-200">
+                    <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs font-black text-[#123F5D]">{task.title}</p><Badge variant="red">لم تُنجز</Badge></div>
+                    <p className="mt-2 line-clamp-2 text-xs leading-6 text-slate-600">{report.reason}</p>
+                    <p className="mt-2 text-[10px] text-slate-400">{reporter?.fullName ?? "موظف"} • {formatArabicDate(report.createdAt, "d MMM yyyy، HH:mm")}</p>
+                  </Link>
+                );
+              })}
+            </CardContent>
+          </Card>
+        </section>
+      ) : null}
 
       <section className="mt-6 grid gap-5 xl:grid-cols-[1.15fr_.85fr]">
         <Card>

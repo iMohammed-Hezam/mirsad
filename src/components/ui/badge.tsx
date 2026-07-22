@@ -71,7 +71,7 @@ export function statusBadgeVariant(status: string): BadgeVariant {
   const normalized = status.trim().toLowerCase();
 
   if (["مكتملة", "محقق", "نشط", "فعال"].includes(normalized)) return "green";
-  if (["متأخرة", "غير محقق", "معطل", "ملغي", "ملغاة"].includes(normalized)) {
+  if (["متأخرة", "لم تُنجز", "غير محقق", "معطل", "ملغي", "ملغاة"].includes(normalized)) {
     return "red";
   }
   if (["قيد التنفيذ", "لم تبدأ"].includes(normalized)) return "blue";

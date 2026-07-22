@@ -7,6 +7,7 @@ import {
   CalendarCheck2,
   CircleAlert,
   CircleDashed,
+  CircleX,
   ClipboardCheck,
   Clock3,
   Filter,
@@ -20,6 +21,7 @@ import {
   UserRoundCheck,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { differenceInCalendarDays, getMonth, getYear, parseISO } from "date-fns";
 import { useData } from "@/data/providers/data-provider";
 import { DataTable } from "@/components/data-table";
@@ -159,7 +161,7 @@ function computeAssigneeRows(
 }
 
 export function ManagementDashboard() {
-  const { goals, tasks, departments, users } = useData();
+  const { goals, tasks, departments, users, nonCompletionReports } = useData();
   const currentYear = new Date().getFullYear();
   const [filters, setFilters] = useState<Filters>({
     year: String(currentYear),
@@ -221,6 +223,11 @@ export function ManagementDashboard() {
   const achievedGoals = visibleGoals.filter((goal) => goal.status === "achieved").length;
   const taskActive = visibleTasks.filter((task) => task.status !== "cancelled");
   const taskCompleted = taskActive.filter((task) => task.status === "completed");
+  const taskNotCompleted = taskActive.filter((task) => task.status === "not_completed");
+  const visibleTaskIds = new Set(visibleTasks.map((task) => task.id));
+  const visibleNonCompletionReports = nonCompletionReports
+    .filter((report) => visibleTaskIds.has(report.taskId) && !report.resolvedAt)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const onTimeCompleted = taskCompleted.filter((task) => task.delayDays === 0);
   const completionDurations = taskCompleted.map((task) =>
     Math.max(
@@ -379,6 +386,7 @@ export function ManagementDashboard() {
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
           <StatCard label="إجمالي المهام" value={taskActive.length} icon={ClipboardCheck} tone="navy" />
           <StatCard label="مكتملة" value={taskCompleted.length} icon={CalendarCheck2} tone="green" />
+          <StatCard label="لم تُنجز" value={taskNotCompleted.length} icon={CircleX} tone="red" />
           <StatCard label="متأخرة" value={taskActive.filter((task) => task.status === "overdue").length} icon={TriangleAlert} tone="red" />
           <StatCard label="قيد التنفيذ" value={taskActive.filter((task) => task.status === "in_progress").length} icon={Clock3} tone="blue" />
           <StatCard label="معلقة" value={taskActive.filter((task) => task.status === "on_hold").length} icon={PauseCircle} tone="amber" />
@@ -388,6 +396,35 @@ export function ManagementDashboard() {
           <StatCard label="الإنجاز في الموعد" value={`${percent(onTimeCompleted.length, taskCompleted.length)}٪`} icon={CalendarCheck2} tone="green" trend={2} />
         </div>
       </section>
+
+      {visibleNonCompletionReports.length ? (
+        <section className="mt-7">
+          <Card className="border-red-100">
+            <CardHeader className="flex-row items-center justify-between">
+              <div><CardTitle>مهام أُغلقت دون إنجاز</CardTitle><p className="mt-1 text-xs text-slate-500">أحدث الأسباب التي سجلها الموظفون ضمن الفلاتر الحالية.</p></div>
+              <Badge variant="red">{visibleNonCompletionReports.length} مهمة</Badge>
+            </CardHeader>
+            <CardContent className="grid gap-3 lg:grid-cols-2">
+              {visibleNonCompletionReports.slice(0, 6).map((report) => {
+                const task = visibleTasks.find((candidate) => candidate.id === report.taskId);
+                const reporter = users.find((user) => user.id === report.profileId);
+                const department = departments.find((item) => item.id === task?.departmentId);
+                if (!task) return null;
+                return (
+                  <Link key={report.id} href={`/tasks/${task.id}`} className="rounded-xl border border-red-100 bg-red-50/35 p-4 transition hover:border-red-200 hover:bg-red-50">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-black text-[#123F5D]">{task.title}</p>
+                      <Badge variant="outline">{department?.name ?? "القسم"}</Badge>
+                    </div>
+                    <p className="mt-2 line-clamp-2 text-xs leading-6 text-slate-600">{report.reason}</p>
+                    <p className="mt-2 text-[10px] text-slate-400">{reporter?.fullName ?? "موظف"} • {formatArabicDate(report.createdAt, "d MMM yyyy، HH:mm")}</p>
+                  </Link>
+                );
+              })}
+            </CardContent>
+          </Card>
+        </section>
+      ) : null}
 
       <div className="mt-7">
         <DashboardCharts {...chartData} />

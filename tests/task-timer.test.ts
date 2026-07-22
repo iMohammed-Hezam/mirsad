@@ -21,6 +21,7 @@ test("المؤقت متوقف افتراضيًا على مستوى النظام 
   );
   assert.deepEqual(seed.timeEntries, []);
   assert.deepEqual(seed.timePauses, []);
+  assert.deepEqual(seed.nonCompletionReports, []);
 });
 
 test("السماح بالمؤقت يحتاج المفتاحين ومهمة مسندة غير منتهية", () => {

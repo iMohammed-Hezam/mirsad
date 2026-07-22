@@ -25,6 +25,35 @@ with expected_columns(table_name, column_name) as (
   union all
 
   select
+    'حالة وسجل عدم إنجاز المهمة',
+    exists (
+      select 1
+      from pg_catalog.pg_enum as e
+      join pg_catalog.pg_type as t on t.oid = e.enumtypid
+      join pg_catalog.pg_namespace as n on n.oid = t.typnamespace
+      where n.nspname = 'public'
+        and t.typname = 'task_status'
+        and e.enumlabel = 'not_completed'
+    )
+    and exists (
+      select 1
+      from pg_catalog.pg_class as c
+      join pg_catalog.pg_namespace as n on n.oid = c.relnamespace
+      where n.nspname = 'public'
+        and c.relname = 'task_non_completion_reports'
+        and c.relrowsecurity
+    )
+    and exists (
+      select 1
+      from pg_catalog.pg_proc as p
+      join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname = 'employee_mark_task_not_completed'
+    )
+
+  union all
+
+  select
     'سير عمل مؤقت المهمة والوقفات',
     exists (
       select 1
@@ -178,6 +207,7 @@ with expected_columns(table_name, column_name) as (
     and not has_table_privilege('anon', 'public.system_settings', 'SELECT')
     and not has_table_privilege('anon', 'public.task_time_entries', 'SELECT')
     and not has_table_privilege('anon', 'public.task_time_pauses', 'SELECT')
+    and not has_table_privilege('anon', 'public.task_non_completion_reports', 'SELECT')
 
   union all
 

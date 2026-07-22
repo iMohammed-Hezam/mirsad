@@ -30,6 +30,7 @@ export type TaskStatusRow =
   | "not_started"
   | "in_progress"
   | "completed"
+  | "not_completed"
   | "overdue"
   | "on_hold"
   | "paused"
@@ -124,6 +125,15 @@ export type TaskPauseEntryRow = {
   ended_at: string | null;
   duration_seconds: number;
   created_at: string;
+}
+
+export type TaskNonCompletionReportRow = {
+  id: string;
+  task_id: string;
+  profile_id: string;
+  reason: string;
+  created_at: string;
+  resolved_at: string | null;
 }
 
 export type TaskAssigneeRow = {
@@ -285,6 +295,13 @@ export type TaskPauseEntryInsert = Omit<
   >;
 export type TaskPauseEntryUpdate = Partial<TaskPauseEntryInsert>;
 
+export type TaskNonCompletionReportInsert = Omit<
+  TaskNonCompletionReportRow,
+  "id" | "created_at" | "resolved_at"
+> &
+  Partial<Pick<TaskNonCompletionReportRow, "id" | "created_at" | "resolved_at">>;
+export type TaskNonCompletionReportUpdate = Partial<TaskNonCompletionReportInsert>;
+
 export type ProfileDepartmentInsert = Omit<ProfileDepartmentRow, "id" | "created_at"> &
   Partial<Pick<ProfileDepartmentRow, "id" | "created_at">>;
 export type ProfileDepartmentUpdate = Partial<ProfileDepartmentInsert>;
@@ -349,6 +366,11 @@ export interface Database {
         TaskPauseEntryInsert,
         TaskPauseEntryUpdate
       >;
+      task_non_completion_reports: TableDefinition<
+        TaskNonCompletionReportRow,
+        TaskNonCompletionReportInsert,
+        TaskNonCompletionReportUpdate
+      >;
       profile_departments: TableDefinition<
         ProfileDepartmentRow,
         ProfileDepartmentInsert,
@@ -406,6 +428,10 @@ export interface Database {
       employee_pause_task_timer: {
         Args: { p_task_id: string };
         Returns: TaskTimeEntryRow[];
+      };
+      employee_mark_task_not_completed: {
+        Args: { p_task_id: string; p_reason: string };
+        Returns: TaskRow[];
       };
     };
     Enums: {

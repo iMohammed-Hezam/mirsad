@@ -5,6 +5,7 @@ import type {
   SystemSettings,
   Task,
   TaskPauseEntry,
+  TaskNonCompletionReport,
   TaskTimeEntry,
   TaskStatus,
   User,
@@ -17,6 +18,7 @@ import type {
   SystemSettingsRow,
   TaskRow,
   TaskPauseEntryRow,
+  TaskNonCompletionReportRow,
   TaskTimeEntryRow,
   TaskStatusRow,
 } from "./database";
@@ -170,6 +172,19 @@ export function mapTaskPauseEntryRow(row: TaskPauseEntryRow): TaskPauseEntry {
     endedAt: row.ended_at,
     durationSeconds: row.duration_seconds,
     createdAt: row.created_at,
+  };
+}
+
+export function mapTaskNonCompletionReportRow(
+  row: TaskNonCompletionReportRow,
+): TaskNonCompletionReport {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    profileId: row.profile_id,
+    reason: row.reason,
+    createdAt: row.created_at,
+    resolvedAt: row.resolved_at,
   };
 }
 

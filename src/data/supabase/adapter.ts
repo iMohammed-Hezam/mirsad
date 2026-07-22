@@ -57,6 +57,7 @@ import {
   mapSystemSettingsRow,
   mapTaskRow,
   mapTaskPauseEntryRow,
+  mapTaskNonCompletionReportRow,
   mapTaskTimeEntryRow,
   mapTaskStatusToDatabase,
 } from "./mappers";
@@ -359,6 +360,7 @@ export class SupabaseDataAdapter {
       assigneesResult,
       timeEntriesResult,
       timePausesResult,
+      nonCompletionReportsResult,
       settingsResult,
       currentDateResult,
     ] =
@@ -371,6 +373,7 @@ export class SupabaseDataAdapter {
         this.client.from("task_assignees").select("*").order("created_at"),
         this.client.from("task_time_entries").select("*").order("created_at"),
         this.client.from("task_time_pauses").select("*").order("created_at"),
+        this.client.from("task_non_completion_reports").select("*").order("created_at"),
         this.client
           .from("system_settings")
           .select("*")
@@ -391,6 +394,10 @@ export class SupabaseDataAdapter {
     const assigneeRows = requireData("load-task-assignees", assigneesResult);
     const timeEntryRows = requireData("load-task-time-entries", timeEntriesResult);
     const timePauseRows = requireData("load-task-time-pauses", timePausesResult);
+    const nonCompletionReportRows = requireData(
+      "load-task-non-completion-reports",
+      nonCompletionReportsResult,
+    );
     const settingsRow = requireData("load-settings", settingsResult);
     const applicationNow = dateAtLocalNoon(
       requireData("load-application-date", currentDateResult),
@@ -427,7 +434,7 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 5,
+      schemaVersion: 6,
       currentUser,
       users,
       departments: departmentRows.map(mapDepartmentRow),
@@ -435,6 +442,7 @@ export class SupabaseDataAdapter {
       tasks: recalculated.tasks,
       timeEntries: timeEntryRows.map(mapTaskTimeEntryRow),
       timePauses: timePauseRows.map(mapTaskPauseEntryRow),
+      nonCompletionReports: nonCompletionReportRows.map(mapTaskNonCompletionReportRow),
       settings: mapSystemSettingsRow(settingsRow),
     };
   }
@@ -1210,11 +1218,20 @@ export class SupabaseDataAdapter {
     return mapTaskTimeEntryRow(row as TaskTimeEntryRow);
   }
 
+  async markTaskNotCompleted(taskId: string, reason: string): Promise<Task> {
+    const response = await this.client.rpc("employee_mark_task_not_completed", {
+      p_task_id: taskId,
+      p_reason: reason.trim(),
+    });
+    requireData("employee-mark-task-not-completed", response);
+    return this.getTask(taskId);
+  }
+
   async toggleTaskCompletion(id: string): Promise<Task> {
     const task = await this.getTask(id);
     return this.updateTask(id, {
-      status: task.status === "completed" ? "in_progress" : "completed",
-      completedAt: task.status === "completed" ? null : this.nowIso(),
+      status: ["completed", "not_completed"].includes(task.status) ? "in_progress" : "completed",
+      completedAt: ["completed", "not_completed"].includes(task.status) ? null : this.nowIso(),
     });
   }
 

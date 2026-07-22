@@ -21,6 +21,7 @@ export function canUseTaskTimer(
       !task.deletedAt &&
       !task.archivedAt &&
       task.status !== "completed" &&
+      task.status !== "not_completed" &&
       task.status !== "cancelled",
   );
 }
@@ -90,7 +91,11 @@ export function getTaskElapsedSeconds(
     .map((entry) => entry.startedAt)
     .sort()[0];
   if (!firstStartedAt) return 0;
-  const end = task.completedAt ? new Date(task.completedAt) : now;
+  const end = task.completedAt
+    ? new Date(task.completedAt)
+    : task.status === "not_completed"
+      ? new Date(task.updatedAt)
+      : now;
   return Math.max(
     0,
     Math.floor((end.getTime() - new Date(firstStartedAt).getTime()) / 1000),

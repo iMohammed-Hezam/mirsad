@@ -5,6 +5,7 @@ import {
   BriefcaseBusiness,
   CalendarCheck2,
   CheckCircle2,
+  CircleX,
   CirclePause,
   Clock3,
   ListChecks,
@@ -28,7 +29,9 @@ import {
   CardTitle,
   ConfirmDialog,
   EmptyState,
+  Modal,
   StatusBadge,
+  Textarea,
 } from "@/components/ui";
 import { formatArabicDate, toISODate } from "@/lib/date-utils";
 import {
@@ -50,7 +53,7 @@ import {
   type TaskStatus,
 } from "@/types";
 
-type TaskFilter = "all" | "today" | "upcoming" | "overdue" | "completed";
+type TaskFilter = "all" | "today" | "upcoming" | "overdue" | "completed" | "not_completed";
 
 const FILTERS: { id: TaskFilter; label: string }[] = [
   { id: "all", label: "الكل" },
@@ -58,6 +61,7 @@ const FILTERS: { id: TaskFilter; label: string }[] = [
   { id: "upcoming", label: "قادمة" },
   { id: "overdue", label: "متأخرة" },
   { id: "completed", label: "مكتملة" },
+  { id: "not_completed", label: "لم تُنجز" },
 ];
 
 export function TaskTimerPanel({ task }: { task: Task }) {
@@ -92,6 +96,8 @@ export function TaskTimerPanel({ task }: { task: Task }) {
   const isAdministrativelyDisabled = !settings.taskTimerEnabled || !currentUser?.taskTimerEnabled;
   const timerLabel = task.status === "completed"
     ? "اكتملت"
+    : task.status === "not_completed"
+      ? "أُغلقت دون إنجاز"
     : running
       ? "يعمل الآن"
       : activePause
@@ -166,9 +172,12 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
     setTaskStatus,
     startTaskTimer,
     pauseTaskTimer,
+    markTaskNotCompleted,
   } = useData();
   const [pendingStatus, setPendingStatus] = useState<TaskStatus | null>(null);
   const [confirmUntrackedCompletion, setConfirmUntrackedCompletion] = useState(false);
+  const [showNotCompleted, setShowNotCompleted] = useState(false);
+  const [notCompletedReason, setNotCompletedReason] = useState("");
   const userId = currentUser?.id ?? "";
   const entries = timeEntries.filter(
     (entry) => entry.taskId === task.id && entry.profileId === userId,
@@ -184,6 +193,7 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
       currentUser.role === "employee" &&
       task.assigneeIds.includes(currentUser.id),
   );
+  const terminal = ["completed", "not_completed", "cancelled"].includes(task.status);
   const options: TaskStatus[] = timerWorkflow && isAssignedEmployee
     ? running
       ? ["on_hold", "completed"]
@@ -192,9 +202,12 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
         canEmployeeUpdateTaskStatus(currentUser, task, status),
       );
 
-  if (!options.length) {
+  if (!options.length && terminal) {
     if (task.status === "completed") {
       return <Badge variant="green" dot>أنجزتها</Badge>;
+    }
+    if (task.status === "not_completed") {
+      return <Badge variant="red" dot>أُغلقت دون إنجاز</Badge>;
     }
     return null;
   }
@@ -255,6 +268,25 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
     }
   }
 
+  async function submitNotCompleted() {
+    const reason = notCompletedReason.trim();
+    if (reason.length < 5) {
+      toast.error("اكتب سببًا واضحًا لا يقل عن 5 أحرف");
+      return;
+    }
+    setPendingStatus("not_completed");
+    try {
+      await markTaskNotCompleted(task.id, reason);
+      toast.success("تم تسجيل المهمة كغير منجزة وحفظ السبب والوقت");
+      setShowNotCompleted(false);
+      setNotCompletedReason("");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر تسجيل سبب عدم الإنجاز");
+    } finally {
+      setPendingStatus(null);
+    }
+  }
+
   return (
     <>
       <div className="flex flex-wrap gap-2">
@@ -275,6 +307,17 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
             </Button>
           );
         })}
+        {isAssignedEmployee && !terminal ? (
+          <Button
+            size={compact ? "sm" : "md"}
+            variant="danger"
+            leadingIcon={<CircleX className="h-4 w-4" />}
+            disabled={pendingStatus !== null}
+            onClick={() => setShowNotCompleted(true)}
+          >
+            لم تُنجز
+          </Button>
+        ) : null}
       </div>
       <ConfirmDialog
         open={confirmUntrackedCompletion}
@@ -286,6 +329,53 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
         icon={<Clock3 className="h-5 w-5" />}
         onConfirm={completeTask}
       />
+      <Modal
+        open={showNotCompleted}
+        onOpenChange={(open) => {
+          if (pendingStatus !== "not_completed") setShowNotCompleted(open);
+        }}
+        title="لماذا لم تُنجز المهمة؟"
+        description="سيظهر السبب لمشرف القسم والإدارة، وسيتوقف المؤقت مع حفظ جميع أوقات العمل والوقفات."
+        size="sm"
+        closeOnBackdrop={pendingStatus !== "not_completed"}
+        showCloseButton={pendingStatus !== "not_completed"}
+        footer={
+          <>
+            <Button
+              variant="outline"
+              disabled={pendingStatus === "not_completed"}
+              onClick={() => setShowNotCompleted(false)}
+            >
+              رجوع
+            </Button>
+            <Button
+              variant="danger"
+              leadingIcon={<CircleX className="h-4 w-4" />}
+              loading={pendingStatus === "not_completed"}
+              loadingText="جارٍ الحفظ..."
+              onClick={() => void submitNotCompleted()}
+            >
+              تسجيل «لم تُنجز»
+            </Button>
+          </>
+        }
+      >
+        <label className="block text-sm font-bold text-[#123F5D]" htmlFor={`not-completed-${task.id}`}>
+          سبب عدم الإنجاز <span className="text-[#D64545]">*</span>
+        </label>
+        <Textarea
+          id={`not-completed-${task.id}`}
+          className="mt-2 min-h-32"
+          maxLength={1000}
+          value={notCompletedReason}
+          onChange={(event) => setNotCompletedReason(event.target.value)}
+          placeholder="مثال: تعذر الوصول إلى بيانات العميل المطلوبة رغم المتابعة..."
+        />
+        <div className="mt-2 flex justify-between text-[10px] text-slate-400">
+          <span>الحد الأدنى 5 أحرف</span>
+          <span>{notCompletedReason.length}/1000</span>
+        </div>
+      </Modal>
     </>
   );
 }
@@ -338,7 +428,7 @@ function EmployeeTaskCard({ task }: { task: Task }) {
   return (
     <Card interactive className={`overflow-hidden ${timerIsRunning ? "border-blue-300 bg-blue-50/30 ring-2 ring-blue-100" : ""}`}>
       <CardContent className="p-0">
-        <div className={`border-r-4 p-4 sm:p-5 ${task.status === "completed" ? "border-r-[#2E8B57]" : task.status === "overdue" ? "border-r-[#D64545]" : task.status === "on_hold" ? "border-r-[#D99A1E]" : "border-r-[#2F80ED]"}`}>
+        <div className={`border-r-4 p-4 sm:p-5 ${task.status === "completed" ? "border-r-[#2E8B57]" : task.status === "not_completed" ? "border-r-slate-500" : task.status === "overdue" ? "border-r-[#D64545]" : task.status === "on_hold" ? "border-r-[#D99A1E]" : "border-r-[#2F80ED]"}`}>
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
             <div className="min-w-0">
               <div className="mb-2 flex flex-wrap items-center gap-2">
@@ -372,7 +462,7 @@ function EmployeeTaskCard({ task }: { task: Task }) {
 export function EmployeeDashboard() {
   const { currentUser, tasks, departments } = useData();
   const today = toISODate(new Date());
-  const active = tasks.filter((task) => !["completed", "cancelled"].includes(task.status));
+  const active = tasks.filter((task) => !["completed", "not_completed", "cancelled"].includes(task.status));
   const dueToday = active.filter((task) => task.dueDate === today);
   const overdue = active.filter((task) => task.status === "overdue");
   const completed = tasks.filter((task) => task.status === "completed");
@@ -436,18 +526,20 @@ export function MyTasksPage() {
 
   const visible = useMemo(() => tasks.filter((task) => {
     if (filter === "today") return task.plannedDate === today || task.dueDate === today;
-    if (filter === "upcoming") return task.dueDate > today && task.dueDate <= weekEnd && !["completed", "cancelled"].includes(task.status);
+    if (filter === "upcoming") return task.dueDate > today && task.dueDate <= weekEnd && !["completed", "not_completed", "cancelled"].includes(task.status);
     if (filter === "overdue") return task.status === "overdue";
     if (filter === "completed") return task.status === "completed";
+    if (filter === "not_completed") return task.status === "not_completed";
     return true;
   }).sort((a, b) => a.dueDate.localeCompare(b.dueDate)), [filter, tasks, today, weekEnd]);
 
   const counts: Record<TaskFilter, number> = {
     all: tasks.length,
     today: tasks.filter((task) => task.plannedDate === today || task.dueDate === today).length,
-    upcoming: tasks.filter((task) => task.dueDate > today && task.dueDate <= weekEnd && !["completed", "cancelled"].includes(task.status)).length,
+    upcoming: tasks.filter((task) => task.dueDate > today && task.dueDate <= weekEnd && !["completed", "not_completed", "cancelled"].includes(task.status)).length,
     overdue: tasks.filter((task) => task.status === "overdue").length,
     completed: tasks.filter((task) => task.status === "completed").length,
+    not_completed: tasks.filter((task) => task.status === "not_completed").length,
   };
 
   return (
