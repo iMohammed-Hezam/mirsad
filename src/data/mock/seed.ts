@@ -17,7 +17,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 export const DEMO_PASSWORDS = {
   admin: "Admin123!",
@@ -638,6 +638,7 @@ function taskRecord(options: TaskOptions): Task {
       options.status === "completed"
         ? (options.completedAt ?? atHour(options.date, 15))
         : null,
+    timerEnabled: false,
     estimatedMinutes: 60,
     delayDays: 0,
     archivedAt: options.archivedAt ?? null,
@@ -847,6 +848,7 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
     goals: recalculated.goals,
     tasks: recalculated.tasks,
     timeEntries: [],
+    timePauses: [],
     settings: {
       id: "settings-primary",
       systemName: "مِرصد",

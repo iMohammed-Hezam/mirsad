@@ -40,6 +40,7 @@ function task(overrides: Partial<Task> = {}): Task {
     priority: "high",
     status: "not_started",
     completedAt: null,
+    timerEnabled: false,
     estimatedMinutes: null,
     delayDays: 0,
     archivedAt: null,

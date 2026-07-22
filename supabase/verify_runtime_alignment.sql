@@ -1,4 +1,4 @@
--- فحص قراءة فقط بعد تشغيل 202607130002_runtime_alignment.sql.
+-- فحص قراءة فقط بعد تطبيق جميع ترحيلات مِرصد.
 -- يجب أن تكون قيمة passed = true لكل الصفوف.
 
 with expected_columns(table_name, column_name) as (
@@ -9,6 +9,7 @@ with expected_columns(table_name, column_name) as (
     ('profiles', 'avatar_url'),
     ('goals', 'deleted_at'),
     ('tasks', 'deleted_at'),
+    ('tasks', 'timer_enabled'),
     ('system_settings', 'version'),
     ('system_settings', 'supervisor_assignee_visibility')
 ), checks as (
@@ -20,6 +21,33 @@ with expected_columns(table_name, column_name) as (
     on e.table_name = c.table_name
    and e.column_name = c.column_name
   where c.table_schema = 'public'
+
+  union all
+
+  select
+    'سير عمل مؤقت المهمة والوقفات',
+    exists (
+      select 1
+      from pg_catalog.pg_class as c
+      join pg_catalog.pg_namespace as n on n.oid = c.relnamespace
+      where n.nspname = 'public'
+        and c.relname = 'task_time_pauses'
+        and c.relrowsecurity
+    )
+    and exists (
+      select 1
+      from pg_catalog.pg_proc as p
+      join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname = 'employee_start_task_timer'
+    )
+    and exists (
+      select 1
+      from pg_catalog.pg_proc as p
+      join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname = 'employee_pause_task_timer'
+    )
 
   union all
 
@@ -148,6 +176,8 @@ with expected_columns(table_name, column_name) as (
     and not has_table_privilege('anon', 'public.task_assignees', 'SELECT')
     and not has_table_privilege('anon', 'public.profile_departments', 'SELECT')
     and not has_table_privilege('anon', 'public.system_settings', 'SELECT')
+    and not has_table_privilege('anon', 'public.task_time_entries', 'SELECT')
+    and not has_table_privilege('anon', 'public.task_time_pauses', 'SELECT')
 
   union all
 

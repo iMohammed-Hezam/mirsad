@@ -26,6 +26,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ConfirmDialog,
   EmptyState,
   StatusBadge,
 } from "@/components/ui";
@@ -37,6 +38,9 @@ import {
 import {
   canUseTaskTimer,
   formatTrackedDuration,
+  getPauseEntrySeconds,
+  getTaskElapsedSeconds,
+  getTaskPausedSeconds,
   getTaskTrackedSeconds,
 } from "@/lib/task-timer";
 import {
@@ -57,48 +61,44 @@ const FILTERS: { id: TaskFilter; label: string }[] = [
 ];
 
 export function TaskTimerPanel({ task }: { task: Task }) {
-  const {
-    currentUser,
-    settings,
-    timeEntries,
-    startTaskTimer,
-    pauseTaskTimer,
-  } = useData();
+  const { currentUser, settings, timeEntries, timePauses } = useData();
   const [now, setNow] = useState(() => new Date());
-  const [pending, setPending] = useState<"start" | "pause" | null>(null);
   const userId = currentUser?.id ?? "";
   const entries = timeEntries.filter(
     (entry) => entry.taskId === task.id && entry.profileId === userId,
   );
+  const pauses = timePauses.filter(
+    (pause) => pause.taskId === task.id && pause.profileId === userId,
+  );
   const running = entries.find((entry) => !entry.stoppedAt);
+  const activePause = pauses.find((pause) => !pause.endedAt);
+  const hasHistory = entries.length > 0 || pauses.length > 0;
 
   useEffect(() => {
-    if (!running) return;
+    if (!running && !activePause) return;
     const interval = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(interval);
-  }, [running]);
+  }, [activePause, running]);
 
-  if (!settings.taskTimerEnabled || !currentUser?.taskTimerEnabled) return null;
+  if (!task.timerEnabled && !hasHistory) return null;
 
   const trackedSeconds = getTaskTrackedSeconds(entries, task.id, userId, now);
+  const pausedSeconds = getTaskPausedSeconds(pauses, task.id, userId, now);
+  const elapsedSeconds = getTaskElapsedSeconds(entries, task, userId, now);
   const estimatedSeconds = task.estimatedMinutes ? task.estimatedMinutes * 60 : null;
   const progress = estimatedSeconds
     ? Math.min(100, Math.round((trackedSeconds / estimatedSeconds) * 100))
     : 0;
-  const canStart = canUseTaskTimer(settings, currentUser, task);
-
-  async function run(action: "start" | "pause") {
-    setPending(action);
-    try {
-      if (action === "start") await startTaskTimer(task.id);
-      else await pauseTaskTimer(task.id);
-      toast.success(action === "start" ? "بدأ تسجيل وقت المهمة" : "تم إيقاف المؤقت وحفظ الوقت");
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "تعذر تحديث المؤقت");
-    } finally {
-      setPending(null);
-    }
-  }
+  const isAdministrativelyDisabled = !settings.taskTimerEnabled || !currentUser?.taskTimerEnabled;
+  const timerLabel = task.status === "completed"
+    ? "اكتملت"
+    : running
+      ? "يعمل الآن"
+      : activePause
+        ? "متوقف مؤقتًا"
+        : isAdministrativelyDisabled
+          ? "متوقف من الإدارة"
+          : "جاهز للبدء";
 
   return (
     <Card className={running ? "border-blue-200 bg-blue-50/30" : ""}>
@@ -107,8 +107,8 @@ export function TaskTimerPanel({ task }: { task: Task }) {
           <CardTitle>مؤقت تنفيذ المهمة</CardTitle>
           <p className="mt-1 text-xs text-slate-400">يسجل وقت العمل الفعلي لهذا الموظف فقط.</p>
         </div>
-        <Badge variant={running ? "green" : "neutral"} dot>
-          {running ? "يعمل الآن" : "متوقف"}
+        <Badge variant={running ? "green" : activePause ? "amber" : "neutral"} dot>
+          {timerLabel}
         </Badge>
       </CardHeader>
       <CardContent>
@@ -117,6 +117,20 @@ export function TaskTimerPanel({ task }: { task: Task }) {
             {formatTrackedDuration(trackedSeconds)}
           </p>
           <p className="mt-2 text-[11px] text-white/60">إجمالي الوقت المسجل</p>
+        </div>
+        <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-xl border border-slate-100 p-3">
+            <p className="font-mono text-xs font-black text-[#123F5D]" dir="ltr">{formatTrackedDuration(trackedSeconds)}</p>
+            <p className="mt-1 text-[10px] text-slate-400">وقت العمل</p>
+          </div>
+          <div className="rounded-xl border border-slate-100 p-3">
+            <p className="font-mono text-xs font-black text-[#D99A1E]" dir="ltr">{formatTrackedDuration(pausedSeconds)}</p>
+            <p className="mt-1 text-[10px] text-slate-400">{pauses.length} وقفات</p>
+          </div>
+          <div className="rounded-xl border border-slate-100 p-3">
+            <p className="font-mono text-xs font-black text-slate-600" dir="ltr">{formatTrackedDuration(elapsedSeconds)}</p>
+            <p className="mt-1 text-[10px] text-slate-400">من أول بدء</p>
+          </div>
         </div>
         {estimatedSeconds ? (
           <div className="mt-4">
@@ -131,33 +145,9 @@ export function TaskTimerPanel({ task }: { task: Task }) {
         ) : (
           <p className="mt-3 text-center text-[11px] text-slate-400">لم يحدد المشرف مدة متوقعة لهذه المهمة.</p>
         )}
-        <div className="mt-5 flex gap-2">
-          {running ? (
-            <Button
-              className="flex-1"
-              variant="warning"
-              leadingIcon={<CirclePause className="h-4 w-4" />}
-              loading={pending === "pause"}
-              disabled={pending !== null}
-              onClick={() => void run("pause")}
-            >
-              إيقاف المؤقت
-            </Button>
-          ) : (
-            <Button
-              className="flex-1"
-              leadingIcon={<Play className="h-4 w-4" />}
-              loading={pending === "start"}
-              disabled={!canStart || pending !== null}
-              onClick={() => void run("start")}
-            >
-              {entries.length ? "متابعة التوقيت" : "بدء المؤقت"}
-            </Button>
-          )}
-        </div>
-        {!canStart && !running && ["completed", "cancelled"].includes(task.status) ? (
-          <p className="mt-3 text-center text-[11px] text-slate-400">أُغلق المؤقت لأن المهمة لم تعد قيد التنفيذ.</p>
-        ) : null}
+        <p className="mt-4 text-center text-[11px] leading-5 text-slate-400">
+          يتحكم زر حالة المهمة بالمؤقت تلقائيًا: البدء والاستئناف يشغلانه، والتعليق أو الإكمال يوقفانه.
+        </p>
       </CardContent>
     </Card>
   );
@@ -168,11 +158,39 @@ function priorityVariant(priority: Task["priority"]) {
 }
 
 export function EmployeeTaskStatusActions({ task, compact = false }: { task: Task; compact?: boolean }) {
-  const { currentUser, setTaskStatus } = useData();
+  const {
+    currentUser,
+    settings,
+    timeEntries,
+    timePauses,
+    setTaskStatus,
+    startTaskTimer,
+    pauseTaskTimer,
+  } = useData();
   const [pendingStatus, setPendingStatus] = useState<TaskStatus | null>(null);
-  const options = getEmployeeTaskStatusOptions(task).filter((status) =>
-    canEmployeeUpdateTaskStatus(currentUser, task, status),
+  const [confirmUntrackedCompletion, setConfirmUntrackedCompletion] = useState(false);
+  const userId = currentUser?.id ?? "";
+  const entries = timeEntries.filter(
+    (entry) => entry.taskId === task.id && entry.profileId === userId,
   );
+  const pauses = timePauses.filter(
+    (pause) => pause.taskId === task.id && pause.profileId === userId,
+  );
+  const running = entries.some((entry) => !entry.stoppedAt);
+  const activePause = pauses.some((pause) => !pause.endedAt);
+  const timerWorkflow = canUseTaskTimer(settings, currentUser, task);
+  const isAssignedEmployee = Boolean(
+    currentUser?.isActive &&
+      currentUser.role === "employee" &&
+      task.assigneeIds.includes(currentUser.id),
+  );
+  const options: TaskStatus[] = timerWorkflow && isAssignedEmployee
+    ? running
+      ? ["on_hold", "completed"]
+      : ["in_progress", "completed"]
+    : getEmployeeTaskStatusOptions(task).filter((status) =>
+        canEmployeeUpdateTaskStatus(currentUser, task, status),
+      );
 
   if (!options.length) {
     if (task.status === "completed") {
@@ -182,52 +200,143 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
   }
 
   const labels: Record<"in_progress" | "on_hold" | "completed", string> = {
-    in_progress: "بدء التنفيذ",
-    on_hold: "تعليق",
-    completed: "إكمال",
+    in_progress: entries.length || activePause ? "استئناف المهمة" : "بدء المهمة",
+    on_hold: "تعليق المهمة",
+    completed: "إكمال المهمة",
   };
   const icons = { in_progress: Play, on_hold: CirclePause, completed: CheckCircle2 };
 
-  return (
-    <div className="flex flex-wrap gap-2">
-      {options.map((status) => {
-        if (status !== "in_progress" && status !== "on_hold" && status !== "completed") return null;
-        const Icon = icons[status];
-        return (
-          <Button
-            key={status}
-            size={compact ? "sm" : "md"}
-            variant={status === "completed" ? "success" : status === "on_hold" ? "warning" : "primary"}
-            leadingIcon={<Icon className="h-4 w-4" />}
-            loading={pendingStatus === status}
-            disabled={pendingStatus !== null}
-            onClick={async () => {
-              setPendingStatus(status);
-              try {
-                await setTaskStatus(task.id, status);
-                toast.success(`تم تحديث المهمة إلى «${TASK_STATUS_LABELS[status]}»`);
-              } catch (error) {
-                toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة");
-              } finally {
-                setPendingStatus(null);
-              }
-            }}
-          >
-            {labels[status]}
-          </Button>
+  async function completeTask() {
+    setPendingStatus("completed");
+    try {
+      await setTaskStatus(task.id, "completed");
+      toast.success(
+        entries.length
+          ? "اكتملت المهمة وتم حفظ وقت العمل والوقفات"
+          : "اكتملت المهمة بدون وقت مسجل",
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر إكمال المهمة");
+    } finally {
+      setPendingStatus(null);
+    }
+  }
+
+  async function run(status: "in_progress" | "on_hold" | "completed") {
+    if (status === "completed" && timerWorkflow && entries.length === 0) {
+      setConfirmUntrackedCompletion(true);
+      return;
+    }
+    if (status === "completed") {
+      await completeTask();
+      return;
+    }
+
+    setPendingStatus(status);
+    try {
+      if (timerWorkflow) {
+        if (status === "in_progress") await startTaskTimer(task.id);
+        else await pauseTaskTimer(task.id);
+        toast.success(
+          status === "in_progress"
+            ? entries.length || activePause
+              ? "تم استئناف المهمة وتشغيل المؤقت"
+              : "بدأت المهمة وبدأ تسجيل الوقت"
+            : "تم تعليق المهمة وبدأ حساب مدة التوقف",
         );
-      })}
-    </div>
+      } else {
+        await setTaskStatus(task.id, status);
+        toast.success(`تم تحديث المهمة إلى «${TASK_STATUS_LABELS[status]}»`);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة");
+    } finally {
+      setPendingStatus(null);
+    }
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap gap-2">
+        {options.map((status) => {
+          if (status !== "in_progress" && status !== "on_hold" && status !== "completed") return null;
+          const Icon = icons[status];
+          return (
+            <Button
+              key={status}
+              size={compact ? "sm" : "md"}
+              variant={status === "completed" ? "success" : status === "on_hold" ? "warning" : "primary"}
+              leadingIcon={<Icon className="h-4 w-4" />}
+              loading={pendingStatus === status}
+              disabled={pendingStatus !== null}
+              onClick={() => void run(status)}
+            >
+              {labels[status]}
+            </Button>
+          );
+        })}
+      </div>
+      <ConfirmDialog
+        open={confirmUntrackedCompletion}
+        onOpenChange={setConfirmUntrackedCompletion}
+        title="إكمال المهمة بدون وقت مسجل؟"
+        description="لم تبدأ مؤقت هذه المهمة. يمكنك إكمالها الآن، لكن سيُحفظ وقت العمل ومدة التوقف بصفر."
+        confirmLabel="إكمال بدون توقيت"
+        confirmVariant="success"
+        icon={<Clock3 className="h-5 w-5" />}
+        onConfirm={completeTask}
+      />
+    </>
   );
 }
 
+function EmployeeTaskTimerBadge({ task }: { task: Task }) {
+  const { currentUser, timeEntries, timePauses } = useData();
+  const [now, setNow] = useState(() => new Date());
+  const userId = currentUser?.id ?? "";
+  const entries = timeEntries.filter(
+    (entry) => entry.taskId === task.id && entry.profileId === userId,
+  );
+  const pauses = timePauses.filter(
+    (pause) => pause.taskId === task.id && pause.profileId === userId,
+  );
+  const running = entries.find((entry) => !entry.stoppedAt);
+  const activePause = pauses.find((pause) => !pause.endedAt);
+
+  useEffect(() => {
+    if (!running && !activePause) return;
+    const interval = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(interval);
+  }, [activePause, running]);
+
+  if (!task.timerEnabled) return null;
+  if (running) {
+    return (
+      <Badge variant="green" dot>
+        يعمل الآن · {formatTrackedDuration(getTaskTrackedSeconds(entries, task.id, userId, now))}
+      </Badge>
+    );
+  }
+  if (activePause) {
+    return (
+      <Badge variant="amber" dot>
+        متوقف مؤقتًا · {formatTrackedDuration(getPauseEntrySeconds(activePause, now))}
+      </Badge>
+    );
+  }
+  return <Badge variant="outline">مؤقت مفعّل</Badge>;
+}
+
 function EmployeeTaskCard({ task }: { task: Task }) {
-  const { departments, users } = useData();
+  const { currentUser, departments, users, timeEntries } = useData();
   const department = departments.find((item) => item.id === task.departmentId);
   const creator = users.find((item) => item.id === task.createdBy);
+  const timerIsRunning = timeEntries.some(
+    (entry) => entry.taskId === task.id && entry.profileId === currentUser?.id && !entry.stoppedAt,
+  );
 
   return (
-    <Card interactive className="overflow-hidden">
+    <Card interactive className={`overflow-hidden ${timerIsRunning ? "border-blue-300 bg-blue-50/30 ring-2 ring-blue-100" : ""}`}>
       <CardContent className="p-0">
         <div className={`border-r-4 p-4 sm:p-5 ${task.status === "completed" ? "border-r-[#2E8B57]" : task.status === "overdue" ? "border-r-[#D64545]" : task.status === "on_hold" ? "border-r-[#D99A1E]" : "border-r-[#2F80ED]"}`}>
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
@@ -236,6 +345,7 @@ function EmployeeTaskCard({ task }: { task: Task }) {
                 <StatusBadge status={TASK_STATUS_LABELS[task.status]} />
                 <Badge variant={priorityVariant(task.priority)}>أولوية {TASK_PRIORITY_LABELS[task.priority]}</Badge>
                 {department ? <Badge variant="outline">{department.name}</Badge> : null}
+                <EmployeeTaskTimerBadge task={task} />
               </div>
               <Link className="text-base font-black text-[#123F5D] hover:text-[#2F80ED]" href={`/tasks/${task.id}`}>
                 {task.title}

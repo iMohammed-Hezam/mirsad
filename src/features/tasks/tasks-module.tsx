@@ -312,6 +312,7 @@ const taskSchema = z
     assigneeIds: z.array(z.string()).min(1, "اختر مسؤولًا واحدًا على الأقل"),
     priority: z.enum(["low", "medium", "high"]),
     status: z.enum(["not_started", "in_progress", "completed", "overdue", "on_hold", "cancelled"]),
+    timerEnabled: z.boolean(),
     estimatedMinutes: z
       .string()
       .refine(
@@ -359,12 +360,14 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       assigneeIds: existing?.assigneeIds ?? (currentUser?.departmentId ? [currentUser.id] : []),
       priority: existing?.priority ?? "medium",
       status: existing?.status ?? "not_started",
+      timerEnabled: existing?.timerEnabled ?? false,
       estimatedMinutes: existing?.estimatedMinutes?.toString() ?? "",
     },
   });
   const departmentId = watch("departmentId");
   const assigneeIds = watch("assigneeIds");
   const plannedDate = watch("plannedDate");
+  const timerEnabled = watch("timerEnabled");
   const isEdit = Boolean(existing);
 
   const preservedAssigneeIds =
@@ -386,6 +389,12 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
     }
   }, [assignableUsers, assigneeIds, setValue]);
 
+  useEffect(() => {
+    if ((!settings.taskTimerEnabled || !hasTimerEligibleAssignee) && timerEnabled) {
+      setValue("timerEnabled", false, { shouldDirty: true, shouldValidate: true });
+    }
+  }, [hasTimerEligibleAssignee, setValue, settings.taskTimerEnabled, timerEnabled]);
+
   if (taskId && !existing) return <MissingTask />;
   if (existing && !canEditTask(currentUser, existing)) return <Card><CardContent className="py-16 text-center text-sm text-slate-500">ليس لديك صلاحية تعديل هذه المهمة.</CardContent></Card>;
 
@@ -402,7 +411,13 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
         assigneeIds: values.assigneeIds,
         priority: values.priority,
         status: values.status,
-        estimatedMinutes: values.estimatedMinutes ? Number(values.estimatedMinutes) : null,
+        timerEnabled: Boolean(
+          values.timerEnabled && settings.taskTimerEnabled && hasTimerEligibleAssignee,
+        ),
+        estimatedMinutes:
+          values.timerEnabled && values.estimatedMinutes
+            ? Number(values.estimatedMinutes)
+            : null,
       };
       if (existing) {
         await updateTask(existing.id, payload);
@@ -465,22 +480,35 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
               <FormField label="الحالة" required error={errors.status?.message}>
                 <Select {...register("status")} invalid={Boolean(errors.status)}>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue").map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
               </FormField>
-              {settings.taskTimerEnabled && (hasTimerEligibleAssignee || Boolean(existing?.estimatedMinutes)) ? (
-                <FormField
-                  className="md:col-span-2"
-                  label="المدة المتوقعة للتنفيذ بالدقائق"
-                  error={errors.estimatedMinutes?.message}
-                  hint="اختيارية. تساعد الموظف على مقارنة الوقت الفعلي بالمدة المخططة."
-                >
-                  <Input
-                    {...register("estimatedMinutes")}
-                    invalid={Boolean(errors.estimatedMinutes)}
-                    min={1}
-                    max={10080}
-                    placeholder="مثال: 90"
-                    type="number"
+              {settings.taskTimerEnabled && (hasTimerEligibleAssignee || Boolean(existing?.timerEnabled)) ? (
+                <div className="md:col-span-2 rounded-2xl border border-blue-100 bg-blue-50/40 p-4">
+                  <Checkbox
+                    {...register("timerEnabled")}
+                    label="تفعيل مؤقت العمل لهذه المهمة"
+                    description="عند التفعيل يبدأ تسجيل الوقت تلقائيًا مع بدء الموظف للمهمة، ويتوقف عند التعليق أو الإكمال."
                   />
-                </FormField>
+                  {timerEnabled ? (
+                    <FormField
+                      className="mt-4"
+                      label="المدة المتوقعة للتنفيذ بالدقائق"
+                      error={errors.estimatedMinutes?.message}
+                      hint="اختيارية. تساعد الموظف على مقارنة الوقت الفعلي بالمدة المخططة."
+                    >
+                      <Input
+                        {...register("estimatedMinutes")}
+                        invalid={Boolean(errors.estimatedMinutes)}
+                        min={1}
+                        max={10080}
+                        placeholder="مثال: 90"
+                        type="number"
+                      />
+                    </FormField>
+                  ) : null}
+                </div>
+              ) : settings.taskTimerEnabled ? (
+                <div className="md:col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs leading-6 text-slate-500">
+                  يظهر خيار المؤقت بعد إسناد المهمة إلى موظف مفعّل له المؤقت من إدارة المستخدمين.
+                </div>
               ) : null}
               <FormField
                 className="md:col-span-2"
@@ -603,6 +631,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
                 [CalendarDays, "تاريخ المهمة", formatArabicDate(task.plannedDate, "EEEE، d MMMM yyyy")],
                 [Clock3, "تاريخ الاستحقاق", formatArabicDate(task.dueDate, "EEEE، d MMMM yyyy")],
                 [Flag, "الأولوية", TASK_PRIORITY_LABELS[task.priority]],
+                [Clock3, "مؤقت العمل", task.timerEnabled ? "مفعّل لهذه المهمة" : "غير مفعّل"],
                 [Clock3, "المدة المتوقعة", task.estimatedMinutes ? `${task.estimatedMinutes} دقيقة` : "غير محددة"],
                 [UsersRound, "القسم", department?.name ?? "—"],
                 [UserRound, "أُسندت بواسطة", creator?.fullName ?? "مشرف القسم"],

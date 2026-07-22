@@ -229,12 +229,13 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, snapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 4,
+    schemaVersion: 5,
     users: [],
     departments: [],
     goals: [],
     tasks: [],
     timeEntries: [],
+    timePauses: [],
     settings: publicBranding
       ? { ...fallbackSettings, ...publicBranding }
       : fallbackSettings,
@@ -254,6 +255,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     (entry) =>
       accessibleTaskIds.has(entry.taskId) &&
       (currentUser?.role !== "employee" || entry.profileId === currentUser.id),
+  );
+  const timePauses = source.timePauses.filter(
+    (pause) =>
+      accessibleTaskIds.has(pause.taskId) &&
+      (currentUser?.role !== "employee" || pause.profileId === currentUser.id),
   );
   const relatedTaskUserIds = getTaskRelatedUserIds(allTasks);
   const allUsers =
@@ -630,6 +636,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     goals,
     tasks,
     timeEntries,
+    timePauses,
     archivedGoals,
     archivedTasks,
     allUsers,

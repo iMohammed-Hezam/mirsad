@@ -76,6 +76,7 @@ const task: TaskRow = {
   priority: "high",
   status: "paused",
   completed_at: null,
+  timer_enabled: false,
   estimated_minutes: null,
   completion_delay_days: 0,
   archived_at: null,
@@ -126,6 +127,7 @@ function readClient() {
     tasks: [task],
     task_assignees: [assignee],
     task_time_entries: [],
+    task_time_pauses: [],
     system_settings: [settings],
   };
   const rpcCalls: string[] = [];

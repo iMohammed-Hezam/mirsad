@@ -1,4 +1,10 @@
-import type { SystemSettings, Task, TaskTimeEntry, User } from "@/types";
+import type {
+  SystemSettings,
+  Task,
+  TaskPauseEntry,
+  TaskTimeEntry,
+  User,
+} from "@/types";
 
 export function canUseTaskTimer(
   settings: Pick<SystemSettings, "taskTimerEnabled">,
@@ -10,6 +16,7 @@ export function canUseTaskTimer(
       user?.isActive &&
       user.role === "employee" &&
       user.taskTimerEnabled &&
+      task.timerEnabled &&
       task.assigneeIds.includes(user.id) &&
       !task.deletedAt &&
       !task.archivedAt &&
@@ -48,4 +55,44 @@ export function formatTrackedDuration(totalSeconds: number): string {
   return [hours, minutes, seconds]
     .map((value) => value.toString().padStart(2, "0"))
     .join(":");
+}
+
+export function getPauseEntrySeconds(
+  pause: TaskPauseEntry,
+  now: Date = new Date(),
+): number {
+  if (pause.endedAt) return Math.max(0, pause.durationSeconds);
+  return Math.max(
+    0,
+    Math.floor((now.getTime() - new Date(pause.startedAt).getTime()) / 1000),
+  );
+}
+
+export function getTaskPausedSeconds(
+  pauses: readonly TaskPauseEntry[],
+  taskId: string,
+  profileId: string,
+  now: Date = new Date(),
+): number {
+  return pauses
+    .filter((pause) => pause.taskId === taskId && pause.profileId === profileId)
+    .reduce((total, pause) => total + getPauseEntrySeconds(pause, now), 0);
+}
+
+export function getTaskElapsedSeconds(
+  entries: readonly TaskTimeEntry[],
+  task: Task,
+  profileId: string,
+  now: Date = new Date(),
+): number {
+  const firstStartedAt = entries
+    .filter((entry) => entry.taskId === task.id && entry.profileId === profileId)
+    .map((entry) => entry.startedAt)
+    .sort()[0];
+  if (!firstStartedAt) return 0;
+  const end = task.completedAt ? new Date(task.completedAt) : now;
+  return Math.max(
+    0,
+    Math.floor((end.getTime() - new Date(firstStartedAt).getTime()) / 1000),
+  );
 }

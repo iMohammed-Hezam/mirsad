@@ -4,6 +4,7 @@ import type {
   Goal,
   SystemSettings,
   Task,
+  TaskPauseEntry,
   TaskTimeEntry,
   TaskStatus,
   User,
@@ -15,6 +16,7 @@ import type {
   ProfileRow,
   SystemSettingsRow,
   TaskRow,
+  TaskPauseEntryRow,
   TaskTimeEntryRow,
   TaskStatusRow,
 } from "./database";
@@ -148,6 +150,7 @@ export function mapTaskRow(
     priority: row.priority,
     status: mapDatabaseTaskStatus(row.status),
     completedAt: row.completed_at,
+    timerEnabled: row.timer_enabled,
     estimatedMinutes: row.estimated_minutes,
     delayDays: row.completion_delay_days,
     archivedAt: row.archived_at,
@@ -155,6 +158,18 @@ export function mapTaskRow(
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+export function mapTaskPauseEntryRow(row: TaskPauseEntryRow): TaskPauseEntry {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    profileId: row.profile_id,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    durationSeconds: row.duration_seconds,
+    createdAt: row.created_at,
   };
 }
 

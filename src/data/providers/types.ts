@@ -19,6 +19,7 @@ import type {
   SystemSettings,
   Task,
   TaskTimeEntry,
+  TaskPauseEntry,
   TaskPriority,
   TaskStatus,
   UpdateDepartmentInput,
@@ -63,6 +64,7 @@ export interface DataContextValue {
   goals: Goal[];
   tasks: Task[];
   timeEntries: TaskTimeEntry[];
+  timePauses: TaskPauseEntry[];
   archivedGoals: Goal[];
   archivedTasks: Task[];
   /** ضمن صلاحية المستخدم وتشمل المؤرشف، وتفيد التقارير والأرشيف. */

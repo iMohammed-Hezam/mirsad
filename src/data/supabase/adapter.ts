@@ -56,6 +56,7 @@ import {
   mapProfileRow,
   mapSystemSettingsRow,
   mapTaskRow,
+  mapTaskPauseEntryRow,
   mapTaskTimeEntryRow,
   mapTaskStatusToDatabase,
 } from "./mappers";
@@ -357,6 +358,7 @@ export class SupabaseDataAdapter {
       tasksResult,
       assigneesResult,
       timeEntriesResult,
+      timePausesResult,
       settingsResult,
       currentDateResult,
     ] =
@@ -368,6 +370,7 @@ export class SupabaseDataAdapter {
         this.client.from("tasks").select("*").order("created_at"),
         this.client.from("task_assignees").select("*").order("created_at"),
         this.client.from("task_time_entries").select("*").order("created_at"),
+        this.client.from("task_time_pauses").select("*").order("created_at"),
         this.client
           .from("system_settings")
           .select("*")
@@ -387,6 +390,7 @@ export class SupabaseDataAdapter {
     const taskRows = requireData("load-tasks", tasksResult);
     const assigneeRows = requireData("load-task-assignees", assigneesResult);
     const timeEntryRows = requireData("load-task-time-entries", timeEntriesResult);
+    const timePauseRows = requireData("load-task-time-pauses", timePausesResult);
     const settingsRow = requireData("load-settings", settingsResult);
     const applicationNow = dateAtLocalNoon(
       requireData("load-application-date", currentDateResult),
@@ -423,13 +427,14 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 4,
+      schemaVersion: 5,
       currentUser,
       users,
       departments: departmentRows.map(mapDepartmentRow),
       goals: recalculated.goals,
       tasks: recalculated.tasks,
       timeEntries: timeEntryRows.map(mapTaskTimeEntryRow),
+      timePauses: timePauseRows.map(mapTaskPauseEntryRow),
       settings: mapSystemSettingsRow(settingsRow),
     };
   }
@@ -1018,6 +1023,7 @@ export class SupabaseDataAdapter {
       priority: row.priority,
       status: row.status,
       completed_at: row.completed_at,
+      timer_enabled: row.timer_enabled,
       estimated_minutes: row.estimated_minutes,
       archived_at: row.archived_at,
       deleted_at: row.deleted_at,
@@ -1061,6 +1067,7 @@ export class SupabaseDataAdapter {
       priority: input.priority,
       status: mapTaskStatusToDatabase(status, this.onHoldDatabaseValue),
       completed_at: status === "completed" ? input.completedAt ?? this.nowIso() : null,
+      timer_enabled: input.timerEnabled ?? false,
       estimated_minutes: input.estimatedMinutes ?? null,
     };
     const row = await this.insertTaskRow(payload);
@@ -1119,6 +1126,7 @@ export class SupabaseDataAdapter {
       if (input.status !== "completed") payload.completed_at = null;
     }
     if (input.completedAt !== undefined) payload.completed_at = input.completedAt;
+    if (input.timerEnabled !== undefined) payload.timer_enabled = input.timerEnabled;
     if (input.estimatedMinutes !== undefined) payload.estimated_minutes = input.estimatedMinutes;
 
     const nextAssignees = input.assigneeIds === undefined ? null : uniqueIds(input.assigneeIds);

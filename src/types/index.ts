@@ -130,6 +130,8 @@ export interface Task {
   priority: TaskPriority;
   status: TaskStatus;
   completedAt: string | null;
+  /** يفعله المشرف للمهمة التي تحتاج قياس وقت. */
+  timerEnabled: boolean;
   /** المدة المتوقعة بالدقائق، وتبقى اختيارية. */
   estimatedMinutes: number | null;
   /** قيمة مشتقة تحفظ مدة التأخير الفعلية حتى بعد الإنجاز. */
@@ -147,6 +149,16 @@ export interface TaskTimeEntry {
   profileId: string;
   startedAt: string;
   stoppedAt: string | null;
+  durationSeconds: number;
+  createdAt: string;
+}
+
+export interface TaskPauseEntry {
+  id: string;
+  taskId: string;
+  profileId: string;
+  startedAt: string;
+  endedAt: string | null;
   durationSeconds: number;
   createdAt: string;
 }
@@ -199,6 +211,7 @@ export interface DataStore {
   goals: Goal[];
   tasks: Task[];
   timeEntries: TaskTimeEntry[];
+  timePauses: TaskPauseEntry[];
   settings: SystemSettings;
 }
 
@@ -253,7 +266,7 @@ export type CreateTaskInput = Pick<
   Partial<
     Pick<
       Task,
-      "notes" | "day" | "goalId" | "status" | "completedAt" | "estimatedMinutes"
+      "notes" | "day" | "goalId" | "status" | "completedAt" | "timerEnabled" | "estimatedMinutes"
     >
   >;
 

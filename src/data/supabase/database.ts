@@ -96,6 +96,7 @@ export type TaskRow = {
   priority: TaskPriorityRow;
   status: TaskStatusRow;
   completed_at: string | null;
+  timer_enabled: boolean;
   estimated_minutes: number | null;
   completion_delay_days: number;
   archived_at: string | null;
@@ -111,6 +112,16 @@ export type TaskTimeEntryRow = {
   profile_id: string;
   started_at: string;
   stopped_at: string | null;
+  duration_seconds: number;
+  created_at: string;
+}
+
+export type TaskPauseEntryRow = {
+  id: string;
+  task_id: string;
+  profile_id: string;
+  started_at: string;
+  ended_at: string | null;
   duration_seconds: number;
   created_at: string;
 }
@@ -216,6 +227,7 @@ export type TaskInsert = Omit<
   | "priority"
   | "status"
   | "completed_at"
+  | "timer_enabled"
   | "estimated_minutes"
   | "completion_delay_days"
   | "archived_at"
@@ -233,6 +245,7 @@ export type TaskInsert = Omit<
       | "priority"
       | "status"
       | "completed_at"
+      | "timer_enabled"
       | "estimated_minutes"
       | "completion_delay_days"
       | "archived_at"
@@ -259,6 +272,18 @@ export type TaskTimeEntryInsert = Omit<
     >
   >;
 export type TaskTimeEntryUpdate = Partial<TaskTimeEntryInsert>;
+
+export type TaskPauseEntryInsert = Omit<
+  TaskPauseEntryRow,
+  "id" | "started_at" | "ended_at" | "duration_seconds" | "created_at"
+> &
+  Partial<
+    Pick<
+      TaskPauseEntryRow,
+      "id" | "started_at" | "ended_at" | "duration_seconds" | "created_at"
+    >
+  >;
+export type TaskPauseEntryUpdate = Partial<TaskPauseEntryInsert>;
 
 export type ProfileDepartmentInsert = Omit<ProfileDepartmentRow, "id" | "created_at"> &
   Partial<Pick<ProfileDepartmentRow, "id" | "created_at">>;
@@ -318,6 +343,11 @@ export interface Database {
         TaskTimeEntryRow,
         TaskTimeEntryInsert,
         TaskTimeEntryUpdate
+      >;
+      task_time_pauses: TableDefinition<
+        TaskPauseEntryRow,
+        TaskPauseEntryInsert,
+        TaskPauseEntryUpdate
       >;
       profile_departments: TableDefinition<
         ProfileDepartmentRow,

@@ -59,6 +59,7 @@ import type {
   LoginResult,
   SystemSettings,
   Task,
+  TaskPauseEntry,
   TaskTimeEntry,
   TaskStatus,
   UpdateDepartmentInput,
@@ -111,7 +112,7 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4) &&
+    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5) &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -143,14 +144,16 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   }));
   return {
     ...store,
-    schemaVersion: 4,
+    schemaVersion: 5,
     users,
     goals: recalculated.goals,
     tasks: recalculated.tasks.map((task) => ({
       ...task,
+      timerEnabled: task.timerEnabled ?? false,
       estimatedMinutes: task.estimatedMinutes ?? null,
     })),
     timeEntries: store.timeEntries ?? [],
+    timePauses: store.timePauses ?? [],
     settings: {
       ...store.settings,
       supervisorAssigneeVisibility:
@@ -191,6 +194,28 @@ function closeRunningEntries(
           ),
         }
       : entry,
+  );
+}
+
+function closeRunningPauses(
+  pauses: readonly TaskPauseEntry[],
+  predicate: (pause: TaskPauseEntry) => boolean,
+  endedAt: string,
+): TaskPauseEntry[] {
+  return pauses.map((pause) =>
+    !pause.endedAt && predicate(pause)
+      ? {
+          ...pause,
+          endedAt,
+          durationSeconds: Math.max(
+            0,
+            Math.floor(
+              (new Date(endedAt).getTime() - new Date(pause.startedAt).getTime()) /
+                1000,
+            ),
+          ),
+        }
+      : pause,
   );
 }
 
@@ -494,6 +519,11 @@ export function DataProvider({
     (entry) =>
       accessibleTaskIds.has(entry.taskId) &&
       (currentUser?.role !== "employee" || entry.profileId === currentUser.id),
+  );
+  const timePauses = store.timePauses.filter(
+    (pause) =>
+      accessibleTaskIds.has(pause.taskId) &&
+      (currentUser?.role !== "employee" || pause.profileId === currentUser.id),
   );
   // تبقى الجهات والمستخدمون المعطلون ظاهرين لعرض السجل التاريخي؛
   // getUsersForDepartment وحده يعيد الفعالين لأغراض الإسناد.
@@ -829,6 +859,7 @@ export function DataProvider({
       priority: input.priority,
       status,
       completedAt: status === "completed" ? (input.completedAt ?? timestamp) : null,
+      timerEnabled: input.timerEnabled ?? false,
       estimatedMinutes: input.estimatedMinutes ?? null,
       delayDays: 0,
       archivedAt: null,
@@ -872,12 +903,16 @@ export function DataProvider({
       input.assigneeIds !== undefined || input.departmentId !== undefined,
     );
     const terminal = ["completed", "cancelled"].includes(updated.status);
+    const closeTimer = terminal || !updated.timerEnabled || Boolean(updated.archivedAt || updated.deletedAt);
     const next = mutate((current) => ({
       ...current,
       tasks: current.tasks.map((task) => (task.id === id ? updated : task)),
-      timeEntries: terminal
+      timeEntries: closeTimer
         ? closeRunningEntries(current.timeEntries, (entry) => entry.taskId === id, updated.updatedAt)
         : current.timeEntries,
+      timePauses: closeTimer
+        ? closeRunningPauses(current.timePauses, (pause) => pause.taskId === id, updated.updatedAt)
+        : current.timePauses,
     }));
     return next.tasks.find((task) => task.id === id) as Task;
   }
@@ -897,6 +932,11 @@ export function DataProvider({
         (entry) => entry.taskId === id,
         timestamp,
       ),
+      timePauses: closeRunningPauses(
+        current.timePauses,
+        (pause) => pause.taskId === id,
+        timestamp,
+      ),
     }));
   }
 
@@ -913,6 +953,11 @@ export function DataProvider({
       timeEntries: closeRunningEntries(
         current.timeEntries,
         (entry) => entry.taskId === id,
+        timestamp,
+      ),
+      timePauses: closeRunningPauses(
+        current.timePauses,
+        (pause) => pause.taskId === id,
         timestamp,
       ),
     }));
@@ -943,6 +988,16 @@ export function DataProvider({
     if (!task) throw new DataProviderError("المهمة غير موجودة");
     if (actor.role !== "employee") return updateTask(id, { status });
     if (!canEmployeeUpdateTaskStatus(actor, task, status)) throw new AuthorizationError();
+    if (
+      canUseTaskTimer(storeRef.current.settings, actor, task) &&
+      (status === "in_progress" || status === "on_hold")
+    ) {
+      throw new ValidationError(
+        status === "in_progress"
+          ? "ابدأ المهمة من زر البدء حتى يُسجل وقت التنفيذ"
+          : "علّق المهمة من زر الإيقاف حتى تُسجل مدة التوقف",
+      );
+    }
 
     const timestamp = nowIso();
     const updated: Task = {
@@ -959,10 +1014,17 @@ export function DataProvider({
       timeEntries: status === "completed"
         ? closeRunningEntries(
             current.timeEntries,
-            (entry) => entry.taskId === id && entry.profileId === actor.id,
+            (entry) => entry.taskId === id,
             timestamp,
           )
         : current.timeEntries,
+      timePauses: status === "completed"
+        ? closeRunningPauses(
+            current.timePauses,
+            (pause) => pause.taskId === id,
+            timestamp,
+          )
+        : current.timePauses,
     }));
     return next.tasks.find((candidate) => candidate.id === id) as Task;
   }
@@ -1003,6 +1065,11 @@ export function DataProvider({
     const next = mutate((current) => ({
       ...current,
       timeEntries: [...current.timeEntries, entry],
+      timePauses: closeRunningPauses(
+        current.timePauses,
+        (pause) => pause.taskId === taskId && pause.profileId === actor.id,
+        timestamp,
+      ),
       tasks: current.tasks.map((candidate) =>
         candidate.id === taskId && ["not_started", "on_hold"].includes(candidate.status)
           ? { ...candidate, status: "in_progress", updatedAt: timestamp }
@@ -1014,6 +1081,10 @@ export function DataProvider({
 
   function pauseTaskTimer(taskId: string): TaskTimeEntry {
     const actor = requireCurrentUser();
+    const task = storeRef.current.tasks.find((candidate) => candidate.id === taskId);
+    if (!task || !canUseTaskTimer(storeRef.current.settings, actor, task)) {
+      throw new AuthorizationError("المؤقت غير متاح لهذا الحساب أو المهمة");
+    }
     const running = storeRef.current.timeEntries.find(
       (entry) =>
         entry.taskId === taskId && entry.profileId === actor.id && !entry.stoppedAt,
@@ -1030,12 +1101,33 @@ export function DataProvider({
         ),
       ),
     };
-    const next = mutate((current) => ({
-      ...current,
-      timeEntries: current.timeEntries.map((entry) =>
+    const pause: TaskPauseEntry = {
+      id: createId("pause"),
+      taskId,
+      profileId: actor.id,
+      startedAt: timestamp,
+      endedAt: null,
+      durationSeconds: 0,
+      createdAt: timestamp,
+    };
+    const next = mutate((current) => {
+      const timeEntries = current.timeEntries.map((entry) =>
         entry.id === running.id ? stopped : entry,
-      ),
-    }));
+      );
+      const anotherAssigneeIsWorking = timeEntries.some(
+        (entry) => entry.taskId === taskId && entry.profileId !== actor.id && !entry.stoppedAt,
+      );
+      return {
+        ...current,
+        timeEntries,
+        timePauses: [...current.timePauses, pause],
+        tasks: current.tasks.map((candidate) =>
+          candidate.id === taskId && !anotherAssigneeIsWorking
+            ? { ...candidate, status: "on_hold", updatedAt: timestamp }
+            : candidate,
+        ),
+      };
+    });
     return next.timeEntries.find((candidate) => candidate.id === running.id) as TaskTimeEntry;
   }
 
@@ -1158,6 +1250,14 @@ export function DataProvider({
               updated.updatedAt,
             )
           : current.timeEntries,
+      timePauses:
+        !updated.isActive || !updated.taskTimerEnabled
+          ? closeRunningPauses(
+              current.timePauses,
+              (pause) => pause.profileId === id,
+              updated.updatedAt,
+            )
+          : current.timePauses,
     }));
     return next.users.find((user) => user.id === id) as User;
   }
@@ -1295,6 +1395,10 @@ export function DataProvider({
         current.taskTimerEnabled && !updated.taskTimerEnabled
           ? closeRunningEntries(data.timeEntries, () => true, updated.updatedAt)
           : data.timeEntries,
+      timePauses:
+        current.taskTimerEnabled && !updated.taskTimerEnabled
+          ? closeRunningPauses(data.timePauses, () => true, updated.updatedAt)
+          : data.timePauses,
     }));
     return next.settings;
   }
@@ -1321,6 +1425,7 @@ export function DataProvider({
     goals,
     tasks,
     timeEntries,
+    timePauses,
     archivedGoals,
     archivedTasks,
     allUsers,
