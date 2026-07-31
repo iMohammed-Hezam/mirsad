@@ -81,6 +81,35 @@ with expected_columns(table_name, column_name) as (
   union all
 
   select
+    'سجل أحداث المهمة والخط الزمني',
+    exists (
+      select 1
+      from pg_catalog.pg_class as c
+      join pg_catalog.pg_namespace as n on n.oid = c.relnamespace
+      where n.nspname = 'public'
+        and c.relname = 'task_activity_events'
+        and c.relrowsecurity
+    )
+    and exists (
+      select 1
+      from pg_catalog.pg_proc as p
+      join pg_catalog.pg_namespace as n on n.oid = p.pronamespace
+      where n.nspname = 'public'
+        and p.proname = 'record_task_first_view'
+    )
+    and exists (
+      select 1
+      from pg_catalog.pg_indexes as i
+      where i.schemaname = 'public'
+        and i.indexname = 'task_activity_events_first_view_once_idx'
+    )
+    and not has_table_privilege('authenticated', 'public.task_activity_events', 'INSERT')
+    and not has_table_privilege('authenticated', 'public.task_activity_events', 'UPDATE')
+    and not has_table_privilege('authenticated', 'public.task_activity_events', 'DELETE')
+
+  union all
+
+  select
     'حالة المهمة on_hold',
     exists (
       select 1
@@ -161,8 +190,8 @@ with expected_columns(table_name, column_name) as (
   union all
 
   select
-    'RLS مفعّل على الجداول السبعة',
-    count(*) = 7 and bool_and(c.relrowsecurity)
+    'RLS مفعّل على جداول التشغيل الأساسية',
+    count(*) = 11 and bool_and(c.relrowsecurity)
   from pg_catalog.pg_class as c
   join pg_catalog.pg_namespace as n on n.oid = c.relnamespace
   where n.nspname = 'public'
@@ -172,6 +201,10 @@ with expected_columns(table_name, column_name) as (
       'goals',
       'tasks',
       'task_assignees',
+      'task_time_entries',
+      'task_time_pauses',
+      'task_non_completion_reports',
+      'task_activity_events',
       'profile_departments',
       'system_settings'
     )
@@ -208,6 +241,7 @@ with expected_columns(table_name, column_name) as (
     and not has_table_privilege('anon', 'public.task_time_entries', 'SELECT')
     and not has_table_privilege('anon', 'public.task_time_pauses', 'SELECT')
     and not has_table_privilege('anon', 'public.task_non_completion_reports', 'SELECT')
+    and not has_table_privilege('anon', 'public.task_activity_events', 'SELECT')
 
   union all
 

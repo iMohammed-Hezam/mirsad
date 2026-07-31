@@ -23,6 +23,7 @@ import type {
   GoalType,
   SystemSettings,
   Task,
+  TaskActivityEvent,
   TaskTimeEntry,
   TaskStatus,
   UpdateDepartmentInput,
@@ -45,6 +46,7 @@ import type {
   ProfileUpdate,
   SystemSettingsUpdate,
   TaskAssigneeInsert,
+  TaskActivityEventRow,
   TaskInsert,
   TaskRow,
   TaskUpdate,
@@ -56,6 +58,7 @@ import {
   mapProfileRow,
   mapSystemSettingsRow,
   mapTaskRow,
+  mapTaskActivityEventRow,
   mapTaskPauseEntryRow,
   mapTaskNonCompletionReportRow,
   mapTaskTimeEntryRow,
@@ -361,6 +364,7 @@ export class SupabaseDataAdapter {
       timeEntriesResult,
       timePausesResult,
       nonCompletionReportsResult,
+      taskActivityEventsResult,
       settingsResult,
       currentDateResult,
     ] =
@@ -374,6 +378,7 @@ export class SupabaseDataAdapter {
         this.client.from("task_time_entries").select("*").order("created_at"),
         this.client.from("task_time_pauses").select("*").order("created_at"),
         this.client.from("task_non_completion_reports").select("*").order("created_at"),
+        this.client.from("task_activity_events").select("*").order("occurred_at"),
         this.client
           .from("system_settings")
           .select("*")
@@ -397,6 +402,10 @@ export class SupabaseDataAdapter {
     const nonCompletionReportRows = requireData(
       "load-task-non-completion-reports",
       nonCompletionReportsResult,
+    );
+    const taskActivityEventRows = requireData(
+      "load-task-activity-events",
+      taskActivityEventsResult,
     );
     const settingsRow = requireData("load-settings", settingsResult);
     const applicationNow = dateAtLocalNoon(
@@ -434,7 +443,7 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 6,
+      schemaVersion: 7,
       currentUser,
       users,
       departments: departmentRows.map(mapDepartmentRow),
@@ -443,6 +452,7 @@ export class SupabaseDataAdapter {
       timeEntries: timeEntryRows.map(mapTaskTimeEntryRow),
       timePauses: timePauseRows.map(mapTaskPauseEntryRow),
       nonCompletionReports: nonCompletionReportRows.map(mapTaskNonCompletionReportRow),
+      taskActivityEvents: taskActivityEventRows.map(mapTaskActivityEventRow),
       settings: mapSystemSettingsRow(settingsRow),
     };
   }
@@ -1225,6 +1235,15 @@ export class SupabaseDataAdapter {
     });
     requireData("employee-mark-task-not-completed", response);
     return this.getTask(taskId);
+  }
+
+  async recordTaskFirstView(taskId: string): Promise<TaskActivityEvent> {
+    const response = await this.client.rpc("record_task_first_view", {
+      p_task_id: taskId,
+    });
+    const row = requireData("record-task-first-view", response)[0];
+    if (!row) throw new SupabaseNotFoundError("record-task-first-view", "سجل فتح المهمة");
+    return mapTaskActivityEventRow(row as TaskActivityEventRow);
   }
 
   async toggleTaskCompletion(id: string): Promise<Task> {

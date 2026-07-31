@@ -17,7 +17,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 export const DEMO_PASSWORDS = {
   admin: "Admin123!",
@@ -850,6 +850,7 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
     timeEntries: [],
     timePauses: [],
     nonCompletionReports: [],
+    taskActivityEvents: [],
     settings: {
       id: "settings-primary",
       systemName: "مِرصد",

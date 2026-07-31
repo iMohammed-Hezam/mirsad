@@ -25,6 +25,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Play,
   Table2,
   Trash2,
   UserRound,
@@ -32,7 +33,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -72,15 +73,111 @@ import {
 } from "@/lib/task-timer";
 import {
   TASK_PRIORITY_LABELS,
+  TASK_ACTIVITY_EVENT_LABELS,
   TASK_STATUS_LABELS,
   WEEK_DAY_LABELS,
   type Task,
+  type TaskActivityEvent,
   type TaskPriority,
   type TaskStatus,
 } from "@/types";
 
 function priorityVariant(priority: TaskPriority) {
   return priority === "high" ? "amber" : priority === "medium" ? "blue" : "neutral";
+}
+
+function activityDescription(
+  event: TaskActivityEvent,
+  users: ReturnType<typeof useData>["users"],
+): string {
+  const actor = users.find((user) => user.id === event.actorId)?.fullName;
+  const subject = users.find((user) => user.id === event.subjectProfileId)?.fullName;
+  const actorName = actor ?? (event.metadata.historical ? "السجل السابق" : "النظام");
+  if (event.eventType === "assigned") {
+    return `${actorName} أسند المهمة إلى ${subject ?? "أحد المسؤولين"}`;
+  }
+  if (event.eventType === "unassigned") {
+    return `${actorName} ألغى إسناد ${subject ?? "أحد المسؤولين"}`;
+  }
+  if (event.eventType === "first_viewed") {
+    return `${actorName} فتح صفحة تفاصيل المهمة لأول مرة`;
+  }
+  if (event.eventType === "reopened") {
+    return `${actorName} أعاد المهمة إلى دورة التنفيذ`;
+  }
+  return `${actorName} — ${TASK_ACTIVITY_EVENT_LABELS[event.eventType]}`;
+}
+
+function TaskActivityTimeline({ task }: { task: Task }) {
+  const { currentUser, taskActivityEvents, users } = useData();
+  const events = taskActivityEvents
+    .filter((event) => event.taskId === task.id)
+    .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+  const iconForEvent = (event: TaskActivityEvent) => {
+    if (event.eventType === "assigned" || event.eventType === "unassigned") return UsersRound;
+    if (event.eventType === "first_viewed") return Eye;
+    if (event.eventType === "started" || event.eventType === "resumed") return Play;
+    if (event.eventType === "completed") return CheckCircle2;
+    if (event.eventType === "reopened") return RotateCcw;
+    return Clock3;
+  };
+  const toneForEvent = (event: TaskActivityEvent) => {
+    if (event.eventType === "completed") return "bg-emerald-100 text-[#2E8B57]";
+    if (event.eventType === "not_completed" || event.eventType === "unassigned") {
+      return "bg-red-100 text-[#D64545]";
+    }
+    if (event.eventType === "paused") return "bg-amber-100 text-[#D99A1E]";
+    return "bg-blue-100 text-[#2F80ED]";
+  };
+
+  return (
+    <Card>
+      <CardHeader className="flex-row items-center justify-between">
+        <div>
+          <CardTitle>الخط الزمني للمهمة</CardTitle>
+          <p className="mt-1 text-xs text-slate-500">
+            {currentUser?.role === "employee"
+              ? "يعرض إسنادك وإجراءاتك الشخصية فقط."
+              : "سجل زمني محفوظ للإسناد والفتح والتنفيذ والإغلاق."}
+          </p>
+        </div>
+        <Badge variant="outline">{events.length} أحداث</Badge>
+      </CardHeader>
+      <CardContent>
+        {events.length ? (
+          <ol className="relative space-y-0 before:absolute before:bottom-5 before:right-4 before:top-5 before:w-px before:bg-slate-200">
+            {events.map((event) => {
+              const Icon = iconForEvent(event);
+              return (
+                <li key={event.id} className="relative flex gap-3 pb-5 last:pb-0">
+                  <span className={`relative z-10 grid size-8 shrink-0 place-items-center rounded-full ring-4 ring-white ${toneForEvent(event)}`}>
+                    <Icon className="size-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1 rounded-xl border border-slate-100 bg-slate-50/70 px-4 py-3">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <p className="text-xs font-black text-[#123F5D]">
+                        {TASK_ACTIVITY_EVENT_LABELS[event.eventType]}
+                      </p>
+                      <time className="text-[10px] text-slate-400" dateTime={event.occurredAt}>
+                        {formatArabicDate(event.occurredAt, "d MMMM yyyy، HH:mm")}
+                      </time>
+                    </div>
+                    <p className="mt-1 text-[11px] leading-5 text-slate-500">
+                      {activityDescription(event, users)}
+                    </p>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        ) : (
+          <p className="rounded-xl bg-slate-50 px-4 py-8 text-center text-xs text-slate-400">
+            لا توجد أحداث مسجلة لهذه المهمة حتى الآن.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 function TaskExecutionSummary({ task }: { task: Task }) {
@@ -644,9 +741,49 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
 
 export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const router = useRouter();
-  const { currentUser, tasks, goals, departments, users, nonCompletionReports, setTaskStatus, toggleTaskCompletion, deleteTask, archiveTask } = useData();
+  const {
+    currentUser,
+    tasks,
+    goals,
+    departments,
+    users,
+    nonCompletionReports,
+    taskActivityEvents,
+    recordTaskFirstView,
+    setTaskStatus,
+    toggleTaskCompletion,
+    deleteTask,
+    archiveTask,
+  } = useData();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const firstViewAttemptRef = useRef<string | null>(null);
   const task = tasks.find((item) => item.id === taskId);
+  const canRecordFirstView = Boolean(
+    task &&
+      currentUser?.role === "employee" &&
+      task.assigneeIds.includes(currentUser.id),
+  );
+  const hasRecordedFirstView = Boolean(
+    currentUser &&
+      taskActivityEvents.some(
+        (event) =>
+          event.taskId === taskId &&
+          event.eventType === "first_viewed" &&
+          event.actorId === currentUser.id,
+      ),
+  );
+
+  useEffect(() => {
+    if (!currentUser || !canRecordFirstView || hasRecordedFirstView) return;
+    const attemptKey = `${taskId}:${currentUser.id}`;
+    if (firstViewAttemptRef.current === attemptKey) return;
+    firstViewAttemptRef.current = attemptKey;
+
+    void Promise.resolve(recordTaskFirstView(taskId)).catch(() => {
+      firstViewAttemptRef.current = null;
+    });
+  }, [canRecordFirstView, currentUser, hasRecordedFirstView, recordTaskFirstView, taskId]);
+
   if (!task) return <MissingTask />;
   const department = departments.find((item) => item.id === task.departmentId);
   const goal = goals.find((item) => item.id === task.goalId);
@@ -696,6 +833,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
 
           {isEmployeeTask ? <TaskTimerPanel task={task} /> : null}
           {!isEmployeeTask ? <TaskExecutionSummary task={task} /> : null}
+          <TaskActivityTimeline task={task} />
 
           {taskReports.length ? (
             <Card className={task.status === "not_completed" ? "border-red-200 bg-red-50/30" : ""}>

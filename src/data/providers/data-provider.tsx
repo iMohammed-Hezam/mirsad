@@ -59,6 +59,7 @@ import type {
   LoginResult,
   SystemSettings,
   Task,
+  TaskActivityEvent,
   TaskPauseEntry,
   TaskNonCompletionReport,
   TaskTimeEntry,
@@ -113,7 +114,7 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6) &&
+    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7) &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -145,7 +146,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   }));
   return {
     ...store,
-    schemaVersion: 6,
+    schemaVersion: 7,
     users,
     goals: recalculated.goals,
     tasks: recalculated.tasks.map((task) => ({
@@ -156,6 +157,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
     timeEntries: store.timeEntries ?? [],
     timePauses: store.timePauses ?? [],
     nonCompletionReports: store.nonCompletionReports ?? [],
+    taskActivityEvents: backfillTaskActivityEvents(store),
     settings: {
       ...store.settings,
       supervisorAssigneeVisibility:
@@ -175,6 +177,135 @@ function createId(prefix: string): string {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function backfillTaskActivityEvents(store: DataStore): TaskActivityEvent[] {
+  const events = [...(store.taskActivityEvents ?? [])];
+  const eventIds = new Set(events.map((event) => event.id));
+  const add = (event: TaskActivityEvent) => {
+    if (!eventIds.has(event.id)) {
+      events.push(event);
+      eventIds.add(event.id);
+    }
+  };
+
+  for (const task of store.tasks) {
+    for (const assigneeId of task.assigneeIds) {
+      if (!events.some((event) =>
+        event.taskId === task.id &&
+        event.eventType === "assigned" &&
+        event.subjectProfileId === assigneeId
+      )) add({
+        id: `activity-backfill-assigned-${task.id}-${assigneeId}`,
+        taskId: task.id,
+        eventType: "assigned",
+        actorId: task.createdBy,
+        subjectProfileId: assigneeId,
+        occurredAt: task.createdAt,
+        metadata: { historical: true },
+      });
+    }
+    if (
+      task.status === "completed" &&
+      task.completedAt &&
+      !events.some((event) => event.taskId === task.id && event.eventType === "completed")
+    ) {
+      add({
+        id: `activity-backfill-completed-${task.id}`,
+        taskId: task.id,
+        eventType: "completed",
+        actorId: null,
+        subjectProfileId: null,
+        occurredAt: task.completedAt,
+        metadata: { historical: true },
+      });
+    }
+  }
+
+  const entriesByAssignee = new Map<string, TaskTimeEntry[]>();
+  for (const entry of store.timeEntries ?? []) {
+    const key = `${entry.taskId}:${entry.profileId}`;
+    const entries = entriesByAssignee.get(key) ?? [];
+    entries.push(entry);
+    entriesByAssignee.set(key, entries);
+  }
+  for (const entries of entriesByAssignee.values()) {
+    entries.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
+    entries.forEach((entry, index) => {
+      if (events.some((event) => event.metadata.timeEntryId === entry.id)) return;
+      add({
+        id: `activity-backfill-timer-${entry.id}`,
+        taskId: entry.taskId,
+        eventType: index === 0 ? "started" : "resumed",
+        actorId: entry.profileId,
+        subjectProfileId: entry.profileId,
+        occurredAt: entry.startedAt,
+        metadata: { historical: true, timeEntryId: entry.id },
+      });
+    });
+  }
+  for (const pause of store.timePauses ?? []) {
+    if (events.some((event) => event.metadata.pauseId === pause.id)) continue;
+    add({
+      id: `activity-backfill-pause-${pause.id}`,
+      taskId: pause.taskId,
+      eventType: "paused",
+      actorId: pause.profileId,
+      subjectProfileId: pause.profileId,
+      occurredAt: pause.startedAt,
+      metadata: { historical: true, pauseId: pause.id },
+    });
+  }
+  for (const report of store.nonCompletionReports ?? []) {
+    if (!events.some((event) =>
+      event.eventType === "not_completed" && event.metadata.reportId === report.id
+    )) add({
+      id: `activity-backfill-not-completed-${report.id}`,
+      taskId: report.taskId,
+      eventType: "not_completed",
+      actorId: report.profileId,
+      subjectProfileId: report.profileId,
+      occurredAt: report.createdAt,
+      metadata: { historical: true, reportId: report.id },
+    });
+    if (
+      report.resolvedAt &&
+      !events.some((event) =>
+        event.eventType === "reopened" && event.metadata.reportId === report.id
+      )
+    ) {
+      add({
+        id: `activity-backfill-reopened-${report.id}`,
+        taskId: report.taskId,
+        eventType: "reopened",
+        actorId: null,
+        subjectProfileId: null,
+        occurredAt: report.resolvedAt,
+        metadata: { historical: true, reportId: report.id },
+      });
+    }
+  }
+
+  return events.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+}
+
+function createTaskActivityEvent(
+  taskId: string,
+  eventType: TaskActivityEvent["eventType"],
+  actorId: string | null,
+  subjectProfileId: string | null,
+  occurredAt: string,
+  metadata: TaskActivityEvent["metadata"] = {},
+): TaskActivityEvent {
+  return {
+    id: createId("activity"),
+    taskId,
+    eventType,
+    actorId,
+    subjectProfileId,
+    occurredAt,
+    metadata,
+  };
 }
 
 function closeRunningEntries(
@@ -345,7 +476,7 @@ export function DataProvider({
   storageKey = DEFAULT_DATA_STORAGE_KEY,
   sessionStorageKey = DEFAULT_SESSION_STORAGE_KEY,
 }: DataProviderProps) {
-  const initialStore = useMemo(() => createSeedData(), []);
+  const initialStore = useMemo(() => normalizeStore(createSeedData()), []);
   const [store, setStore] = useState<DataStore>(initialStore);
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
@@ -361,7 +492,9 @@ export function DataProvider({
       try {
         const saved = window.localStorage.getItem(storageKey);
         const parsed: unknown = saved ? JSON.parse(saved) : null;
-        const nextStore = isDataStore(parsed) ? normalizeStore(parsed) : createSeedData();
+        const nextStore = isDataStore(parsed)
+          ? normalizeStore(parsed)
+          : normalizeStore(createSeedData());
         const savedSessionId = window.localStorage.getItem(sessionStorageKey);
         const sessionIsValid = nextStore.users.some(
           (user) => user.id === savedSessionId && user.isActive,
@@ -373,7 +506,7 @@ export function DataProvider({
         setSessionUserId(sessionIsValid ? savedSessionId : null);
         if (!sessionIsValid) window.localStorage.removeItem(sessionStorageKey);
       } catch (caughtError) {
-        const fallback = createSeedData();
+        const fallback = normalizeStore(createSeedData());
         storeRef.current = fallback;
         setStore(fallback);
         setError(`تعذر تحميل البيانات المحلية: ${errorMessage(caughtError)}`);
@@ -485,7 +618,7 @@ export function DataProvider({
   }
 
   function resetDemoData(): void {
-    const next = createSeedData();
+    const next = normalizeStore(createSeedData());
     storeRef.current = next;
     setStore(next);
     setError(null);
@@ -531,6 +664,16 @@ export function DataProvider({
     (report) =>
       accessibleTaskIds.has(report.taskId) &&
       (currentUser?.role !== "employee" || report.profileId === currentUser.id),
+  );
+  const taskActivityEvents = store.taskActivityEvents.filter(
+    (event) =>
+      accessibleTaskIds.has(event.taskId) &&
+      (currentUser?.role !== "employee" ||
+        event.actorId === currentUser.id ||
+        event.subjectProfileId === currentUser.id ||
+        event.eventType === "reopened" ||
+        (event.actorId === null &&
+          ["completed", "not_completed"].includes(event.eventType))),
   );
   // تبقى الجهات والمستخدمون المعطلون ظاهرين لعرض السجل التاريخي؛
   // getUsersForDepartment وحده يعيد الفعالين لأغراض الإسناد.
@@ -876,7 +1019,19 @@ export function DataProvider({
       updatedAt: timestamp,
     };
     validateTaskReferences(task, actor);
-    const next = mutate((current) => ({ ...current, tasks: [...current.tasks, task] }));
+    const activityEvents = task.assigneeIds.map((assigneeId) =>
+      createTaskActivityEvent(task.id, "assigned", actor.id, assigneeId, timestamp),
+    );
+    if (task.status === "completed") {
+      activityEvents.push(
+        createTaskActivityEvent(task.id, "completed", actor.id, null, timestamp),
+      );
+    }
+    const next = mutate((current) => ({
+      ...current,
+      tasks: [...current.tasks, task],
+      taskActivityEvents: [...current.taskActivityEvents, ...activityEvents],
+    }));
     return next.tasks.find((item) => item.id === task.id) as Task;
   }
 
@@ -911,6 +1066,51 @@ export function DataProvider({
     );
     const terminal = ["completed", "not_completed", "cancelled"].includes(updated.status);
     const closeTimer = terminal || !updated.timerEnabled || Boolean(updated.archivedAt || updated.deletedAt);
+    const activityEvents: TaskActivityEvent[] = [];
+    const previousAssignees = new Set(existing.assigneeIds);
+    const nextAssignees = new Set(updated.assigneeIds);
+    for (const assigneeId of updated.assigneeIds) {
+      if (!previousAssignees.has(assigneeId)) {
+        activityEvents.push(
+          createTaskActivityEvent(id, "assigned", actor.id, assigneeId, updated.updatedAt),
+        );
+      }
+    }
+    for (const assigneeId of existing.assigneeIds) {
+      if (!nextAssignees.has(assigneeId)) {
+        activityEvents.push(
+          createTaskActivityEvent(id, "unassigned", actor.id, assigneeId, updated.updatedAt),
+        );
+      }
+    }
+    if (existing.status !== updated.status) {
+      const wasTerminal = ["completed", "not_completed", "cancelled"].includes(existing.status);
+      const isTerminal = ["completed", "not_completed", "cancelled"].includes(updated.status);
+      let eventType: TaskActivityEvent["eventType"] | null = null;
+      if (wasTerminal && !isTerminal) eventType = "reopened";
+      else if (updated.status === "completed") eventType = "completed";
+      else if (updated.status === "not_completed") eventType = "not_completed";
+      else if (updated.status === "in_progress") {
+        eventType = existing.status === "on_hold" ? "resumed" : "started";
+      } else if (updated.status === "on_hold") eventType = "paused";
+      if (eventType) {
+        const reopenedReport = eventType === "reopened"
+          ? storeRef.current.nonCompletionReports.find(
+              (report) => report.taskId === id && !report.resolvedAt,
+            )
+          : undefined;
+        activityEvents.push(
+          createTaskActivityEvent(
+            id,
+            eventType,
+            actor.id,
+            null,
+            updated.updatedAt,
+            reopenedReport ? { reportId: reopenedReport.id } : {},
+          ),
+        );
+      }
+    }
     const next = mutate((current) => ({
       ...current,
       tasks: current.tasks.map((task) => (task.id === id ? updated : task)),
@@ -928,6 +1128,7 @@ export function DataProvider({
                 : report,
             )
           : current.nonCompletionReports,
+      taskActivityEvents: [...current.taskActivityEvents, ...activityEvents],
     }));
     return next.tasks.find((task) => task.id === id) as Task;
   }
@@ -1040,6 +1241,22 @@ export function DataProvider({
             timestamp,
           )
         : current.timePauses,
+      taskActivityEvents: [
+        ...current.taskActivityEvents,
+        createTaskActivityEvent(
+          id,
+          status === "completed"
+            ? "completed"
+            : status === "on_hold"
+              ? "paused"
+              : task.status === "on_hold"
+                ? "resumed"
+                : "started",
+          actor.id,
+          actor.id,
+          timestamp,
+        ),
+      ],
     }));
     return next.tasks.find((candidate) => candidate.id === id) as Task;
   }
@@ -1089,6 +1306,17 @@ export function DataProvider({
           : candidate,
       ),
       nonCompletionReports: [...current.nonCompletionReports, report],
+      taskActivityEvents: [
+        ...current.taskActivityEvents,
+        createTaskActivityEvent(
+          taskId,
+          "not_completed",
+          actor.id,
+          actor.id,
+          timestamp,
+          { reportId: report.id },
+        ),
+      ],
       timeEntries: closeRunningEntries(
         current.timeEntries,
         (entry) => entry.taskId === taskId,
@@ -1126,6 +1354,11 @@ export function DataProvider({
       durationSeconds: 0,
       createdAt: timestamp,
     };
+    const eventType: TaskActivityEvent["eventType"] = storeRef.current.timeEntries.some(
+      (candidate) => candidate.taskId === taskId && candidate.profileId === actor.id,
+    )
+      ? "resumed"
+      : "started";
     const next = mutate((current) => ({
       ...current,
       timeEntries: [...current.timeEntries, entry],
@@ -1139,6 +1372,17 @@ export function DataProvider({
           ? { ...candidate, status: "in_progress", updatedAt: timestamp }
           : candidate,
       ),
+      taskActivityEvents: [
+        ...current.taskActivityEvents,
+        createTaskActivityEvent(
+          taskId,
+          eventType,
+          actor.id,
+          actor.id,
+          timestamp,
+          { timeEntryId: entry.id },
+        ),
+      ],
     }));
     return next.timeEntries.find((candidate) => candidate.id === entry.id) as TaskTimeEntry;
   }
@@ -1190,9 +1434,53 @@ export function DataProvider({
             ? { ...candidate, status: "on_hold", updatedAt: timestamp }
             : candidate,
         ),
+        taskActivityEvents: [
+          ...current.taskActivityEvents,
+          createTaskActivityEvent(
+            taskId,
+            "paused",
+            actor.id,
+            actor.id,
+            timestamp,
+            { pauseId: pause.id },
+          ),
+        ],
       };
     });
     return next.timeEntries.find((candidate) => candidate.id === running.id) as TaskTimeEntry;
+  }
+
+  function recordTaskFirstView(taskId: string): TaskActivityEvent {
+    const actor = requireCurrentUser();
+    const task = storeRef.current.tasks.find((candidate) => candidate.id === taskId);
+    if (
+      !task ||
+      actor.role !== "employee" ||
+      !actor.isActive ||
+      !task.assigneeIds.includes(actor.id) ||
+      task.deletedAt
+    ) {
+      throw new AuthorizationError();
+    }
+    const existing = storeRef.current.taskActivityEvents.find(
+      (event) =>
+        event.taskId === taskId &&
+        event.eventType === "first_viewed" &&
+        event.actorId === actor.id,
+    );
+    if (existing) return existing;
+    const event = createTaskActivityEvent(
+      taskId,
+      "first_viewed",
+      actor.id,
+      actor.id,
+      nowIso(),
+    );
+    const next = mutate((current) => ({
+      ...current,
+      taskActivityEvents: [...current.taskActivityEvents, event],
+    }));
+    return next.taskActivityEvents.find((candidate) => candidate.id === event.id) as TaskActivityEvent;
   }
 
   function validateUser(input: CreateUserInput | (UpdateUserInput & { id?: string }), excludeId?: string): void {
@@ -1491,6 +1779,7 @@ export function DataProvider({
     timeEntries,
     timePauses,
     nonCompletionReports,
+    taskActivityEvents,
     archivedGoals,
     archivedTasks,
     allUsers,
@@ -1532,6 +1821,7 @@ export function DataProvider({
     startTaskTimer,
     pauseTaskTimer,
     markTaskNotCompleted,
+    recordTaskFirstView,
     createUser,
     addUser: createUser,
     updateUser,

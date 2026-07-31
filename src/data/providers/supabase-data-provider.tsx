@@ -229,7 +229,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, snapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 6,
+    schemaVersion: 7,
     users: [],
     departments: [],
     goals: [],
@@ -237,6 +237,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     timeEntries: [],
     timePauses: [],
     nonCompletionReports: [],
+    taskActivityEvents: [],
     settings: publicBranding
       ? { ...fallbackSettings, ...publicBranding }
       : fallbackSettings,
@@ -266,6 +267,16 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     (report) =>
       accessibleTaskIds.has(report.taskId) &&
       (currentUser?.role !== "employee" || report.profileId === currentUser.id),
+  );
+  const taskActivityEvents = source.taskActivityEvents.filter(
+    (event) =>
+      accessibleTaskIds.has(event.taskId) &&
+      (currentUser?.role !== "employee" ||
+        event.actorId === currentUser.id ||
+        event.subjectProfileId === currentUser.id ||
+        event.eventType === "reopened" ||
+        (event.actorId === null &&
+          ["completed", "not_completed"].includes(event.eventType))),
   );
   const relatedTaskUserIds = getTaskRelatedUserIds(allTasks);
   const allUsers =
@@ -584,6 +595,22 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return mutate(() => requireAdapter().markTaskNotCompleted(taskId, reason));
   }
 
+  async function recordTaskFirstView(taskId: string) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === taskId);
+    if (!existing || actor.role !== "employee" || !existing.assigneeIds.includes(actor.id)) {
+      throw new AuthorizationError();
+    }
+    const recorded = taskActivityEvents.find(
+      (event) =>
+        event.taskId === taskId &&
+        event.eventType === "first_viewed" &&
+        event.actorId === actor.id,
+    );
+    if (recorded) return recorded;
+    return mutate(() => requireAdapter().recordTaskFirstView(taskId));
+  }
+
   async function createUser(input: CreateUserInput) {
     assertPermission(requireActor(), "users:manage");
     return mutate(() => requireAdapter().createUser(input));
@@ -657,6 +684,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     timeEntries,
     timePauses,
     nonCompletionReports,
+    taskActivityEvents,
     archivedGoals,
     archivedTasks,
     allUsers,
@@ -703,6 +731,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     startTaskTimer,
     pauseTaskTimer,
     markTaskNotCompleted,
+    recordTaskFirstView,
     createUser,
     addUser: createUser,
     updateUser,

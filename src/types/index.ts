@@ -45,6 +45,19 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const TASK_PRIORITIES = ["low", "medium", "high"] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
+export const TASK_ACTIVITY_EVENT_TYPES = [
+  "assigned",
+  "unassigned",
+  "first_viewed",
+  "started",
+  "paused",
+  "resumed",
+  "completed",
+  "not_completed",
+  "reopened",
+] as const;
+export type TaskActivityEventType = (typeof TASK_ACTIVITY_EVENT_TYPES)[number];
+
 export const WEEK_DAYS = [
   "saturday",
   "sunday",
@@ -173,6 +186,18 @@ export interface TaskNonCompletionReport {
   resolvedAt: string | null;
 }
 
+export interface TaskActivityEvent {
+  id: string;
+  taskId: string;
+  eventType: TaskActivityEventType;
+  /** منفذ الإجراء؛ قد يكون فارغًا فقط للسجلات التاريخية قبل إضافة الخط الزمني. */
+  actorId: string | null;
+  /** الموظف المعني بالإسناد أو إلغاء الإسناد، إن وجد. */
+  subjectProfileId: string | null;
+  occurredAt: string;
+  metadata: Record<string, string | number | boolean | null>;
+}
+
 export interface SlackNotificationSettings {
   assignment: boolean;
   dueMorning: boolean;
@@ -223,6 +248,7 @@ export interface DataStore {
   timeEntries: TaskTimeEntry[];
   timePauses: TaskPauseEntry[];
   nonCompletionReports: TaskNonCompletionReport[];
+  taskActivityEvents: TaskActivityEvent[];
   settings: SystemSettings;
 }
 
@@ -429,6 +455,18 @@ export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
   low: "منخفضة",
   medium: "متوسطة",
   high: "عالية",
+};
+
+export const TASK_ACTIVITY_EVENT_LABELS: Record<TaskActivityEventType, string> = {
+  assigned: "تم إسناد المهمة",
+  unassigned: "تم إلغاء الإسناد",
+  first_viewed: "فُتحت المهمة لأول مرة",
+  started: "بدأ تنفيذ المهمة",
+  paused: "عُلّق تنفيذ المهمة",
+  resumed: "استؤنف تنفيذ المهمة",
+  completed: "اكتملت المهمة",
+  not_completed: "أُغلقت دون إنجاز",
+  reopened: "أُعيد فتح المهمة",
 };
 
 export const WEEK_DAY_LABELS: Record<WeekDay, string> = {

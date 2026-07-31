@@ -24,6 +24,16 @@ export type GoalStatusRow =
   | "archived"
   | "cancelled";
 export type TaskPriorityRow = "low" | "medium" | "high";
+export type TaskActivityEventTypeRow =
+  | "assigned"
+  | "unassigned"
+  | "first_viewed"
+  | "started"
+  | "paused"
+  | "resumed"
+  | "completed"
+  | "not_completed"
+  | "reopened";
 
 /** `paused` is retained for databases created before the on_hold migration. */
 export type TaskStatusRow =
@@ -134,6 +144,17 @@ export type TaskNonCompletionReportRow = {
   reason: string;
   created_at: string;
   resolved_at: string | null;
+}
+
+export type TaskActivityEventRow = {
+  id: string;
+  task_id: string;
+  event_type: TaskActivityEventTypeRow;
+  actor_id: string | null;
+  subject_profile_id: string | null;
+  occurred_at: string;
+  metadata: Json;
+  created_at: string;
 }
 
 export type TaskAssigneeRow = {
@@ -302,6 +323,18 @@ export type TaskNonCompletionReportInsert = Omit<
   Partial<Pick<TaskNonCompletionReportRow, "id" | "created_at" | "resolved_at">>;
 export type TaskNonCompletionReportUpdate = Partial<TaskNonCompletionReportInsert>;
 
+export type TaskActivityEventInsert = Omit<
+  TaskActivityEventRow,
+  "id" | "actor_id" | "subject_profile_id" | "occurred_at" | "metadata" | "created_at"
+> &
+  Partial<
+    Pick<
+      TaskActivityEventRow,
+      "id" | "actor_id" | "subject_profile_id" | "occurred_at" | "metadata" | "created_at"
+    >
+  >;
+export type TaskActivityEventUpdate = Partial<TaskActivityEventInsert>;
+
 export type ProfileDepartmentInsert = Omit<ProfileDepartmentRow, "id" | "created_at"> &
   Partial<Pick<ProfileDepartmentRow, "id" | "created_at">>;
 export type ProfileDepartmentUpdate = Partial<ProfileDepartmentInsert>;
@@ -371,6 +404,11 @@ export interface Database {
         TaskNonCompletionReportInsert,
         TaskNonCompletionReportUpdate
       >;
+      task_activity_events: TableDefinition<
+        TaskActivityEventRow,
+        TaskActivityEventInsert,
+        TaskActivityEventUpdate
+      >;
       profile_departments: TableDefinition<
         ProfileDepartmentRow,
         ProfileDepartmentInsert,
@@ -433,6 +471,10 @@ export interface Database {
         Args: { p_task_id: string; p_reason: string };
         Returns: TaskRow[];
       };
+      record_task_first_view: {
+        Args: { p_task_id: string };
+        Returns: TaskActivityEventRow[];
+      };
     };
     Enums: {
       app_role: AppRole;
@@ -441,6 +483,7 @@ export interface Database {
       goal_status: GoalStatusRow;
       task_priority: TaskPriorityRow;
       task_status: TaskStatusRow;
+      task_activity_event_type: TaskActivityEventTypeRow;
     };
     CompositeTypes: Record<never, never>;
   };

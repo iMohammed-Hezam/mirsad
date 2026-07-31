@@ -13,6 +13,7 @@ import type {
   ProfileRow,
   SystemSettingsRow,
   TaskAssigneeRow,
+  TaskActivityEventRow,
   TaskRow,
 } from "../src/data/supabase/database";
 import { mapDatabaseTaskStatus, mapTaskStatusToDatabase } from "../src/data/supabase/mappers";
@@ -91,6 +92,16 @@ const assignee: TaskAssigneeRow = {
   profile_id: profile.id,
   created_at: now,
 };
+const activityEvent: TaskActivityEventRow = {
+  id: "activity-1",
+  task_id: task.id,
+  event_type: "assigned",
+  actor_id: profile.id,
+  subject_profile_id: profile.id,
+  occurred_at: now,
+  metadata: { historical: true },
+  created_at: now,
+};
 const profileDepartment: ProfileDepartmentRow = {
   id: "profile-department-1",
   profile_id: profile.id,
@@ -129,6 +140,7 @@ function readClient() {
     task_time_entries: [],
     task_time_pauses: [],
     task_non_completion_reports: [],
+    task_activity_events: [activityEvent],
     system_settings: [settings],
   };
   const rpcCalls: string[] = [];
@@ -172,6 +184,8 @@ function readClient() {
           ? "2026-07-14"
           : name === "get_public_branding"
             ? [{ system_name: "مِرصد", company_name: "الشركة" }]
+            : name === "record_task_first_view"
+              ? [{ ...activityEvent, event_type: "first_viewed" }]
             : name === "soft_delete_goal" || name === "soft_delete_task"
               ? true
             : 0;
@@ -191,6 +205,7 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
   assert.deepEqual(snapshot.goals.map((item) => item.id), [goal.id]);
   assert.deepEqual(snapshot.tasks[0].assigneeIds, [profile.id]);
   assert.equal(snapshot.tasks[0].status, "on_hold");
+  assert.deepEqual(snapshot.taskActivityEvents.map((item) => item.id), [activityEvent.id]);
   assert.equal(snapshot.currentUser.id, profile.id);
 });
 
@@ -213,6 +228,13 @@ test("soft delete uses permission-checked RPCs for goals and tasks", async () =>
   await adapter.deleteGoal(goal.id);
   await adapter.deleteTask(task.id);
   assert.deepEqual(rpcCalls, ["soft_delete_goal", "soft_delete_task"]);
+});
+
+test("first task view is recorded through the permission-checked RPC", async () => {
+  const { client, rpcCalls } = readClient();
+  const event = await createSupabaseDataAdapter(client).recordTaskFirstView(task.id);
+  assert.equal(event.eventType, "first_viewed");
+  assert.deepEqual(rpcCalls, ["record_task_first_view"]);
 });
 
 test("invalid calendar dates fail before any database request", async () => {

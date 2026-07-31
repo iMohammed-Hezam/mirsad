@@ -176,3 +176,38 @@ test("سياسة قراءة المهام لا تعيد قراءة السجل أ�
   assert.match(migration, /public\.is_task_assignee\(id, auth\.uid\(\)\)/);
   assert.doesNotMatch(migration, /using \(public\.can_read_task\(id\)\)/);
 });
+
+test("سجل أحداث المهمة غير قابل للتعديل ويسجل أول فتح مرة واحدة", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202607310001_task_activity_timeline.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+
+  assert.match(migration, /create table if not exists public\.task_activity_events/);
+  assert.match(migration, /task_activity_events_first_view_once_idx/);
+  assert.match(migration, /create policy task_activity_events_read/);
+  assert.match(migration, /create or replace function public\.record_task_first_view/);
+  assert.match(migration, /task_assignees_log_activity/);
+  assert.match(migration, /task_time_entries_log_activity/);
+  assert.match(migration, /tasks_log_status_activity/);
+  assert.match(migration, /revoke all on table public\.task_activity_events from anon, authenticated/);
+  assert.doesNotMatch(
+    migration,
+    /grant (insert|update|delete) on table public\.task_activity_events to authenticated/i,
+  );
+});
+
+test("تفاصيل المهمة تعرض الخط الزمني وتسجل أول فتح للموظف", () => {
+  const tasksModule = readFileSync(
+    new URL("../src/features/tasks/tasks-module.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(tasksModule, /الخط الزمني للمهمة/);
+  assert.match(tasksModule, /recordTaskFirstView\(taskId\)/);
+  assert.match(tasksModule, /event\.eventType === "first_viewed"/);
+  assert.match(tasksModule, /يعرض إسنادك وإجراءاتك الشخصية فقط/);
+});

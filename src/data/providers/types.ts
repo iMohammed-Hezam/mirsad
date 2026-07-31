@@ -21,6 +21,7 @@ import type {
   TaskTimeEntry,
   TaskPauseEntry,
   TaskNonCompletionReport,
+  TaskActivityEvent,
   TaskPriority,
   TaskStatus,
   UpdateDepartmentInput,
@@ -67,6 +68,7 @@ export interface DataContextValue {
   timeEntries: TaskTimeEntry[];
   timePauses: TaskPauseEntry[];
   nonCompletionReports: TaskNonCompletionReport[];
+  taskActivityEvents: TaskActivityEvent[];
   archivedGoals: Goal[];
   archivedTasks: Task[];
   /** ضمن صلاحية المستخدم وتشمل المؤرشف، وتفيد التقارير والأرشيف. */
@@ -120,6 +122,7 @@ export interface DataContextValue {
   startTaskTimer: (taskId: string) => DataActionResult<TaskTimeEntry>;
   pauseTaskTimer: (taskId: string) => DataActionResult<TaskTimeEntry>;
   markTaskNotCompleted: (taskId: string, reason: string) => DataActionResult<Task>;
+  recordTaskFirstView: (taskId: string) => DataActionResult<TaskActivityEvent>;
 
   createUser: (input: CreateUserInput) => DataActionResult<User>;
   addUser: (input: CreateUserInput) => DataActionResult<User>;

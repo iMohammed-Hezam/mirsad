@@ -4,6 +4,7 @@ import type {
   Goal,
   SystemSettings,
   Task,
+  TaskActivityEvent,
   TaskPauseEntry,
   TaskNonCompletionReport,
   TaskTimeEntry,
@@ -19,6 +20,7 @@ import type {
   TaskRow,
   TaskPauseEntryRow,
   TaskNonCompletionReportRow,
+  TaskActivityEventRow,
   TaskTimeEntryRow,
   TaskStatusRow,
 } from "./database";
@@ -39,6 +41,21 @@ function quarter(value: number | null): 1 | 2 | 3 | 4 | null {
 function jsonObject(value: Json): Record<string, Json | undefined> {
   if (value && typeof value === "object" && !Array.isArray(value)) return value;
   return {};
+}
+
+function activityMetadata(value: Json): TaskActivityEvent["metadata"] {
+  const result: TaskActivityEvent["metadata"] = {};
+  for (const [key, item] of Object.entries(jsonObject(value))) {
+    if (
+      item === null ||
+      typeof item === "string" ||
+      typeof item === "number" ||
+      typeof item === "boolean"
+    ) {
+      result[key] = item;
+    }
+  }
+  return result;
 }
 
 function booleanSetting(
@@ -185,6 +202,18 @@ export function mapTaskNonCompletionReportRow(
     reason: row.reason,
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
+  };
+}
+
+export function mapTaskActivityEventRow(row: TaskActivityEventRow): TaskActivityEvent {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    eventType: row.event_type,
+    actorId: row.actor_id,
+    subjectProfileId: row.subject_profile_id,
+    occurredAt: row.occurred_at,
+    metadata: activityMetadata(row.metadata),
   };
 }
 
