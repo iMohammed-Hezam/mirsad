@@ -37,7 +37,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
-import { eachDayOfInterval, getMonth, parseISO } from "date-fns";
+import { eachDayOfInterval, getMonth, getYear, parseISO } from "date-fns";
 import { useData } from "@/data/providers/data-provider";
 import { DataTable } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
@@ -501,30 +501,122 @@ export function WeeklyTasksPage() {
   );
 }
 
+type TaskListFilters = {
+  department: string;
+  status: string;
+  priority: string;
+  assignee: string;
+  year: string;
+  quarter: string;
+  month: string;
+  week: string;
+  dateFrom: string;
+  dateTo: string;
+  timing: string;
+  scope: string;
+};
+
+function taskFiltersFromSearchParams(searchParams: Pick<URLSearchParams, "get">): TaskListFilters {
+  return {
+    department: searchParams.get("department") || "all",
+    status: searchParams.get("status") || "all",
+    priority: searchParams.get("priority") || "all",
+    assignee: searchParams.get("assignee") || "all",
+    year: searchParams.get("year") || "all",
+    quarter: searchParams.get("quarter") || "all",
+    month: searchParams.get("month") || "all",
+    week: searchParams.get("week") || "all",
+    dateFrom: searchParams.get("dateFrom") || "",
+    dateTo: searchParams.get("dateTo") || "",
+    timing: searchParams.get("timing") || "all",
+    scope: searchParams.get("scope") || "all",
+  };
+}
+
 export function AllTasksPage() {
   const { currentUser, tasks, departments, users, goals } = useData();
-  const [filters, setFilters] = useState({ department: "all", status: "all", priority: "all", assignee: "all", month: "all" });
+  const searchParams = useSearchParams();
+  const [filters, setFilters] = useState<TaskListFilters>(() => taskFiltersFromSearchParams(searchParams));
   const canCreate = hasPermission(currentUser, "tasks:create");
   const visible = useMemo(() => tasks.filter((task) => {
     if (task.deletedAt || task.archivedAt) return false;
+    const plannedDate = parseISO(task.plannedDate);
+    const weekPeriod = getMonthWeekPeriod(task.plannedDate);
+    if (filters.scope === "active" && task.status === "cancelled") return false;
     if (filters.department !== "all" && task.departmentId !== filters.department) return false;
     if (filters.status !== "all" && task.status !== filters.status) return false;
     if (filters.priority !== "all" && task.priority !== filters.priority) return false;
     if (filters.assignee !== "all" && !task.assigneeIds.includes(filters.assignee)) return false;
-    if (filters.month !== "all" && getMonth(parseISO(task.plannedDate)) + 1 !== Number(filters.month)) return false;
+    if (filters.year !== "all" && getYear(plannedDate) !== Number(filters.year)) return false;
+    if (filters.quarter !== "all" && Math.ceil((getMonth(plannedDate) + 1) / 3) !== Number(filters.quarter)) return false;
+    if (filters.month !== "all" && getMonth(plannedDate) + 1 !== Number(filters.month)) return false;
+    if (filters.week !== "all" && weekPeriod.weekNumber !== Number(filters.week)) return false;
+    if (filters.dateFrom && task.plannedDate < filters.dateFrom) return false;
+    if (filters.dateTo && task.plannedDate > filters.dateTo) return false;
+    if (filters.timing === "on_time" && (task.status !== "completed" || task.delayDays !== 0)) return false;
+    if (filters.timing === "late" && (task.status !== "completed" || task.delayDays <= 0)) return false;
     return true;
   }), [filters, tasks]);
   const columns = useMemo(() => buildTaskColumns(departments, users, goals), [departments, goals, users]);
+  const years = Array.from(new Set(tasks.map((task) => getYear(parseISO(task.plannedDate))))).sort((a, b) => b - a);
+  const allowedMonths = filters.quarter === "all"
+    ? ARABIC_MONTHS.map((label, index) => ({ label, value: String(index + 1) }))
+    : ARABIC_MONTHS
+      .slice((Number(filters.quarter) - 1) * 3, Number(filters.quarter) * 3)
+      .map((label, index) => ({ label, value: String((Number(filters.quarter) - 1) * 3 + index + 1) }));
+  const monthWeeks = filters.year !== "all" && filters.month !== "all"
+    ? getMonthWeeks(Number(filters.year), Number(filters.month))
+    : [];
   return (
     <div>
       <PageHeader eyebrow="سجل المهام" title="جميع المهام" description="استعرض مهام الفترات المختلفة وصفّها حسب القسم والحالة والأولوية والمسؤول." icon={ListChecks} actions={canCreate ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-black text-white" href="/tasks/new"><Plus className="h-4 w-4" /> إضافة مهمة</Link> : <Badge variant="outline">عرض فقط</Badge>} />
-      <Card className="no-print mb-5"><CardContent className="py-4"><div className="mb-3 flex items-center gap-2 text-xs font-black text-[#123F5D]"><Filter className="h-4 w-4 text-[#2F80ED]" /> تصفية المهام</div><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <Select value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value, assignee: "all" }))}><option value="all">كل الأقسام</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</Select>
-        <Select value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}><option value="all">كل الحالات</option>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
-        <Select value={filters.priority} onChange={(event) => setFilters((current) => ({ ...current, priority: event.target.value }))}><option value="all">كل الأولويات</option>{(Object.keys(TASK_PRIORITY_LABELS) as TaskPriority[]).map((priority) => <option key={priority} value={priority}>{TASK_PRIORITY_LABELS[priority]}</option>)}</Select>
-        <Select value={filters.assignee} onChange={(event) => setFilters((current) => ({ ...current, assignee: event.target.value }))}><option value="all">كل المسؤولين</option>{users.filter((user) => filters.department === "all" || user.departmentId === filters.department).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}</Select>
-        <Select value={filters.month} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value }))}><option value="all">كل الأشهر</option>{ARABIC_MONTHS.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}</Select>
-      </div></CardContent></Card>
+      <Card className="no-print mb-5">
+        <CardContent className="py-4">
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-xs font-black text-[#123F5D]">
+            <Filter className="h-4 w-4 text-[#2F80ED]" /> تصفية المهام
+            {filters.scope === "active" ? (
+              <button className="focus-ring mr-auto rounded-full bg-blue-50 px-3 py-1 text-[10px] text-[#2F80ED]" onClick={() => setFilters((current) => ({ ...current, scope: "all" }))} type="button">
+                البيانات الفعالة فقط ×
+              </button>
+            ) : null}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+            <Select aria-label="القسم" value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value, assignee: "all" }))}>
+              <option value="all">كل الأقسام</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+            </Select>
+            <Select aria-label="الحالة" value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value, scope: "all" }))}>
+              <option value="all">كل الحالات</option>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}
+            </Select>
+            <Select aria-label="الأولوية" value={filters.priority} onChange={(event) => setFilters((current) => ({ ...current, priority: event.target.value }))}>
+              <option value="all">كل الأولويات</option>{(Object.keys(TASK_PRIORITY_LABELS) as TaskPriority[]).map((priority) => <option key={priority} value={priority}>{TASK_PRIORITY_LABELS[priority]}</option>)}
+            </Select>
+            <Select aria-label="المسؤول" value={filters.assignee} onChange={(event) => setFilters((current) => ({ ...current, assignee: event.target.value }))}>
+              <option value="all">كل المسؤولين</option>{users.filter((user) => filters.department === "all" || user.departmentIds.includes(filters.department)).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
+            </Select>
+            <Select aria-label="السنة" value={filters.year} onChange={(event) => setFilters((current) => ({ ...current, year: event.target.value, week: "all" }))}>
+              <option value="all">كل السنوات</option>{years.map((year) => <option key={year} value={year}>{year}</option>)}
+            </Select>
+            <Select aria-label="الربع" value={filters.quarter} onChange={(event) => setFilters((current) => {
+              const quarter = event.target.value;
+              const monthMatches = current.month === "all" || quarter === "all" || Math.ceil(Number(current.month) / 3) === Number(quarter);
+              return { ...current, quarter, month: monthMatches ? current.month : "all", week: monthMatches ? current.week : "all" };
+            })}>
+              <option value="all">كل الأرباع</option>{[1, 2, 3, 4].map((quarter) => <option key={quarter} value={quarter}>الربع {quarter}</option>)}
+            </Select>
+            <Select aria-label="الشهر" value={filters.month} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value, week: "all" }))}>
+              <option value="all">كل الأشهر</option>{allowedMonths.map((month) => <option key={month.value} value={month.value}>{month.label}</option>)}
+            </Select>
+            <Select aria-label="الأسبوع" value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} disabled={filters.year === "all" || filters.month === "all"}>
+              <option value="all">كل الأسابيع</option>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}
+            </Select>
+            <Input aria-label="من تاريخ" type="date" value={filters.dateFrom} onChange={(event) => setFilters((current) => ({ ...current, dateFrom: event.target.value }))} />
+            <Input aria-label="إلى تاريخ" type="date" value={filters.dateTo} onChange={(event) => setFilters((current) => ({ ...current, dateTo: event.target.value }))} />
+            <Select aria-label="توقيت الإنجاز" value={filters.timing} onChange={(event) => setFilters((current) => ({ ...current, timing: event.target.value }))}>
+              <option value="all">كل توقيتات الإنجاز</option><option value="on_time">مكتملة في الموعد</option><option value="late">مكتملة بعد الموعد</option>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
       <div className="mb-4 flex flex-wrap gap-2">{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <Badge key={status} variant={status === "completed" ? "green" : status === "overdue" || status === "not_completed" ? "red" : status === "on_hold" ? "amber" : "blue"}>{TASK_STATUS_LABELS[status]}: {visible.filter((task) => task.status === status).length}</Badge>)}</div>
       <DataTable columns={columns} data={visible} emptyMessage="لا توجد مهام مطابقة للفلاتر الحالية." pageSize={10} />
     </div>

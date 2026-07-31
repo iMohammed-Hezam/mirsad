@@ -1,5 +1,6 @@
 import type { LucideIcon } from "lucide-react";
-import { ArrowDownLeft, ArrowUpLeft, Minus } from "lucide-react";
+import { ArrowDownLeft, ArrowLeft, ArrowUpLeft, Minus } from "lucide-react";
+import Link from "next/link";
 import { cn } from "@/lib/utils";
 
 interface StatCardProps {
@@ -9,6 +10,7 @@ interface StatCardProps {
   trend?: number;
   icon: LucideIcon;
   tone?: "navy" | "blue" | "green" | "red" | "amber" | "slate";
+  href?: string;
 }
 
 const tones = {
@@ -20,10 +22,10 @@ const tones = {
   slate: "bg-slate-100 text-slate-600",
 };
 
-export function StatCard({ label, value, hint, trend, icon: Icon, tone = "blue" }: StatCardProps) {
+export function StatCard({ label, value, hint, trend, icon: Icon, tone = "blue", href }: StatCardProps) {
   const TrendIcon = trend === undefined || trend === 0 ? Minus : trend > 0 ? ArrowUpLeft : ArrowDownLeft;
-  return (
-    <article className="surface group relative min-h-36 overflow-hidden p-4 transition-transform duration-200 hover:-translate-y-0.5 sm:p-5">
+  const content = (
+    <>
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="text-xs font-bold text-slate-500">{label}</p>
@@ -33,15 +35,33 @@ export function StatCard({ label, value, hint, trend, icon: Icon, tone = "blue" 
           <Icon className="h-5 w-5" />
         </span>
       </div>
-      <div className="mt-4 flex items-center gap-1.5 text-[11px] text-slate-400">
-        {trend !== undefined ? (
-          <span className={cn("inline-flex items-center gap-0.5 font-bold", trend > 0 ? "text-[#2E8B57]" : trend < 0 ? "text-[#D64545]" : "text-slate-400")}>
-            <TrendIcon className="h-3.5 w-3.5" />
-            {Math.abs(trend)}٪
+      <div className="mt-4 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+        <div className="flex items-center gap-1.5">
+          {trend !== undefined ? (
+            <span className={cn("inline-flex items-center gap-0.5 font-bold", trend > 0 ? "text-[#2E8B57]" : trend < 0 ? "text-[#D64545]" : "text-slate-400")}>
+              <TrendIcon className="h-3.5 w-3.5" />
+              {Math.abs(trend)}٪
+            </span>
+          ) : null}
+          <span>{hint ?? "حسب الفترة المحددة"}</span>
+        </div>
+        {href ? (
+          <span className="inline-flex shrink-0 items-center gap-1 font-bold text-[#2F80ED]">
+            التفاصيل <ArrowLeft className="h-3.5 w-3.5 transition-transform group-hover:-translate-x-0.5" />
           </span>
         ) : null}
-        <span>{hint ?? "حسب الفترة المحددة"}</span>
       </div>
-    </article>
+    </>
   );
+
+  const className = cn(
+    "surface group relative min-h-36 overflow-hidden p-4 transition-all duration-200 hover:-translate-y-0.5 sm:p-5",
+    href && "focus-ring block cursor-pointer hover:border-blue-200 hover:shadow-md",
+  );
+
+  if (href) {
+    return <Link href={href} aria-label={`عرض تفاصيل ${label}`} className={className}>{content}</Link>;
+  }
+
+  return <article className={className}>{content}</article>;
 }

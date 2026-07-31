@@ -42,6 +42,7 @@ import {
   getMonthWeekPeriod,
   getMonthWeeks,
 } from "@/lib/calculations";
+import { buildFilteredListHref, type DashboardQuery } from "@/lib/dashboard-navigation";
 import { percent } from "@/lib/utils";
 import {
   TASK_PRIORITY_LABELS,
@@ -240,6 +241,36 @@ export function ManagementDashboard() {
     ),
   );
   const averageDuration = completionDurations.length ? Math.round((completionDurations.reduce((sum, value) => sum + value, 0) / completionDurations.length) * 10) / 10 : 0;
+  const goalListHref = (overrides: DashboardQuery = {}) => buildFilteredListHref(
+    "/goals",
+    {
+      year: filters.year,
+      quarter: filters.quarter,
+      month: filters.month,
+      week: filters.week,
+      department: filters.department,
+      owner: filters.owner,
+      scope: "active",
+      source: "dashboard",
+    },
+    overrides,
+  );
+  const taskListHref = (overrides: DashboardQuery = {}) => buildFilteredListHref(
+    "/tasks",
+    {
+      year: filters.year,
+      quarter: filters.quarter,
+      month: filters.month,
+      week: filters.week,
+      department: filters.department,
+      assignee: filters.owner,
+      status: filters.status,
+      priority: filters.priority,
+      scope: "active",
+      source: "dashboard",
+    },
+    overrides,
+  );
 
   const departmentRows = useMemo(() => computeDepartmentRows(departments, visibleGoals, visibleTasks), [departments, visibleGoals, visibleTasks]);
   const assigneeRows = useMemo(() => computeAssigneeRows(users, visibleTasks), [users, visibleTasks]);
@@ -351,7 +382,7 @@ export function ManagementDashboard() {
             </Select>
             <Select aria-label="المسؤول" value={filters.owner} onChange={(event) => setFilters((current) => ({ ...current, owner: event.target.value }))}>
               <option value="all">كل المسؤولين</option>
-              {users.filter((user) => user.isActive && (filters.department === "all" || user.departmentId === filters.department)).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
+              {users.filter((user) => user.isActive && (filters.department === "all" || user.departmentIds.includes(filters.department))).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
             </Select>
             <Select aria-label="حالة المهمة" value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))}>
               <option value="all">كل الحالات</option>
@@ -371,11 +402,11 @@ export function ManagementDashboard() {
           <h2 id="goal-kpis" className="text-sm font-black text-[#123F5D]">مؤشرات الأهداف</h2>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
-          <StatCard label="إجمالي الأهداف" value={goalTotal} icon={GoalIcon} tone="navy" />
-          <StatCard label="أهداف محققة" value={achievedGoals} icon={BadgeCheck} tone="green" />
-          <StatCard label="غير محققة" value={visibleGoals.filter((goal) => goal.status === "not_achieved").length} icon={CircleAlert} tone="red" />
-          <StatCard label="قيد التنفيذ" value={visibleGoals.filter((goal) => goal.status === "in_progress").length} icon={CircleDashed} tone="blue" />
-          <StatCard label="نسبة تحقيق الأهداف" value={`${percent(achievedGoals, goalTotal)}٪`} icon={Target} tone="green" trend={6} />
+          <StatCard href={goalListHref()} label="إجمالي الأهداف" value={goalTotal} icon={GoalIcon} tone="navy" />
+          <StatCard href={goalListHref({ status: "achieved" })} label="أهداف محققة" value={achievedGoals} icon={BadgeCheck} tone="green" />
+          <StatCard href={goalListHref({ status: "not_achieved" })} label="غير محققة" value={visibleGoals.filter((goal) => goal.status === "not_achieved").length} icon={CircleAlert} tone="red" />
+          <StatCard href={goalListHref({ status: "in_progress" })} label="قيد التنفيذ" value={visibleGoals.filter((goal) => goal.status === "in_progress").length} icon={CircleDashed} tone="blue" />
+          <StatCard href={goalListHref({ status: "achieved" })} label="نسبة تحقيق الأهداف" value={`${percent(achievedGoals, goalTotal)}٪`} icon={Target} tone="green" trend={6} />
         </div>
       </section>
 
@@ -385,16 +416,16 @@ export function ManagementDashboard() {
           <h2 id="task-kpis" className="text-sm font-black text-[#123F5D]">مؤشرات المهام</h2>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-          <StatCard label="إجمالي المهام" value={taskActive.length} icon={ClipboardCheck} tone="navy" />
-          <StatCard label="مكتملة" value={taskCompleted.length} icon={CalendarCheck2} tone="green" />
-          <StatCard label="لم تُنجز" value={taskNotCompleted.length} icon={CircleX} tone="red" />
-          <StatCard label="متأخرة" value={taskActive.filter((task) => task.status === "overdue").length} icon={TriangleAlert} tone="red" />
-          <StatCard label="قيد التنفيذ" value={taskActive.filter((task) => task.status === "in_progress").length} icon={Clock3} tone="blue" />
-          <StatCard label="معلقة" value={taskActive.filter((task) => task.status === "on_hold").length} icon={PauseCircle} tone="amber" />
-          <StatCard label="أولوية عالية" value={taskActive.filter((task) => task.priority === "high").length} icon={CircleAlert} tone="amber" />
-          <StatCard label="نسبة إنجاز المهام" value={`${percent(taskCompleted.length, taskActive.length)}٪`} icon={UserRoundCheck} tone="green" trend={4} />
-          <StatCard label="متوسط مدة الإنجاز" value={`${averageDuration} يوم`} icon={Timer} tone="blue" />
-          <StatCard label="الإنجاز في الموعد" value={`${percent(onTimeCompleted.length, taskCompleted.length)}٪`} icon={CalendarCheck2} tone="green" trend={2} />
+          <StatCard href={taskListHref()} label="إجمالي المهام" value={taskActive.length} icon={ClipboardCheck} tone="navy" />
+          <StatCard href={taskListHref({ status: "completed" })} label="مكتملة" value={taskCompleted.length} icon={CalendarCheck2} tone="green" />
+          <StatCard href={taskListHref({ status: "not_completed" })} label="لم تُنجز" value={taskNotCompleted.length} icon={CircleX} tone="red" />
+          <StatCard href={taskListHref({ status: "overdue" })} label="متأخرة" value={taskActive.filter((task) => task.status === "overdue").length} icon={TriangleAlert} tone="red" />
+          <StatCard href={taskListHref({ status: "in_progress" })} label="قيد التنفيذ" value={taskActive.filter((task) => task.status === "in_progress").length} icon={Clock3} tone="blue" />
+          <StatCard href={taskListHref({ status: "on_hold" })} label="معلقة" value={taskActive.filter((task) => task.status === "on_hold").length} icon={PauseCircle} tone="amber" />
+          <StatCard href={taskListHref({ priority: "high" })} label="أولوية عالية" value={taskActive.filter((task) => task.priority === "high").length} icon={CircleAlert} tone="amber" />
+          <StatCard href={taskListHref({ status: "completed" })} label="نسبة إنجاز المهام" value={`${percent(taskCompleted.length, taskActive.length)}٪`} icon={UserRoundCheck} tone="green" trend={4} />
+          <StatCard href={taskListHref({ status: "completed" })} label="متوسط مدة الإنجاز" value={`${averageDuration} يوم`} icon={Timer} tone="blue" />
+          <StatCard href={taskListHref({ status: "completed", timing: "on_time" })} label="الإنجاز في الموعد" value={`${percent(onTimeCompleted.length, taskCompleted.length)}٪`} icon={CalendarCheck2} tone="green" trend={2} />
         </div>
       </section>
 

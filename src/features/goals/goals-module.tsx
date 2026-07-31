@@ -21,7 +21,7 @@ import {
   UserRound,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
@@ -105,24 +105,64 @@ const goalSchema = z
 
 type GoalFormValues = z.infer<typeof goalSchema>;
 
+type GoalListFilters = {
+  type: string;
+  status: string;
+  department: string;
+  owner: string;
+  year: string;
+  quarter: string;
+  month: string;
+  week: string;
+  scope: string;
+};
+
+function goalFiltersFromSearchParams(searchParams: Pick<URLSearchParams, "get">): GoalListFilters {
+  return {
+    type: searchParams.get("type") || "all",
+    status: searchParams.get("status") || "all",
+    department: searchParams.get("department") || "all",
+    owner: searchParams.get("owner") || "all",
+    year: searchParams.get("year") || "all",
+    quarter: searchParams.get("quarter") || "all",
+    month: searchParams.get("month") || "all",
+    week: searchParams.get("week") || "all",
+    scope: searchParams.get("scope") || "all",
+  };
+}
+
 export function GoalsPage() {
   const { currentUser, goals, departments, users, deleteGoal, archiveGoal } = useData();
-  const [filters, setFilters] = useState({ type: "all", status: "all", department: "all", year: "all" });
+  const searchParams = useSearchParams();
+  const [filters, setFilters] = useState<GoalListFilters>(() => goalFiltersFromSearchParams(searchParams));
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const canCreate = hasPermission(currentUser, "goals:create");
   const visible = useMemo(
     () =>
       goals.filter((goal) => {
         if (goal.deletedAt || goal.archivedAt) return false;
+        if (filters.scope === "active" && goal.status === "cancelled") return false;
         if (filters.type !== "all" && goal.type !== filters.type) return false;
         if (filters.status !== "all" && goal.status !== filters.status) return false;
         if (filters.department !== "all" && goal.departmentId !== filters.department) return false;
+        if (filters.owner !== "all" && goal.ownerId !== filters.owner) return false;
         if (filters.year !== "all" && goal.year !== Number(filters.year)) return false;
+        if (filters.quarter !== "all" && goal.quarter !== Number(filters.quarter)) return false;
+        if (filters.month !== "all" && goal.month !== Number(filters.month)) return false;
+        if (filters.week !== "all" && goal.weekNumber !== Number(filters.week)) return false;
         return true;
       }),
     [filters, goals],
   );
   const years = Array.from(new Set(goals.map((goal) => goal.year))).sort((a, b) => b - a);
+  const allowedMonths = filters.quarter === "all"
+    ? ARABIC_MONTHS.map((label, index) => ({ label, value: String(index + 1) }))
+    : ARABIC_MONTHS
+      .slice((Number(filters.quarter) - 1) * 3, Number(filters.quarter) * 3)
+      .map((label, index) => ({ label, value: String((Number(filters.quarter) - 1) * 3 + index + 1) }));
+  const monthWeeks = filters.year !== "all" && filters.month !== "all"
+    ? getMonthWeeks(Number(filters.year), Number(filters.month))
+    : [];
   const targetToDelete = goals.find((goal) => goal.id === deleteId);
 
   const columns: ColumnDef<Goal, unknown>[] = [
@@ -182,23 +222,50 @@ export function GoalsPage() {
 
       <Card className="no-print mb-5">
         <CardContent className="py-4">
-          <div className="mb-3 flex items-center gap-2 text-xs font-black text-[#123F5D]"><Filter className="h-4 w-4 text-[#2F80ED]" /> تصفية الأهداف</div>
+          <div className="mb-3 flex flex-wrap items-center gap-2 text-xs font-black text-[#123F5D]">
+            <Filter className="h-4 w-4 text-[#2F80ED]" /> تصفية الأهداف
+            {filters.scope === "active" ? (
+              <button className="focus-ring mr-auto rounded-full bg-blue-50 px-3 py-1 text-[10px] text-[#2F80ED]" onClick={() => setFilters((current) => ({ ...current, scope: "all" }))} type="button">
+                البيانات الفعالة فقط ×
+              </button>
+            ) : null}
+          </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Select value={filters.type} onChange={(event) => setFilters((current) => ({ ...current, type: event.target.value }))} aria-label="نوع الهدف">
               <option value="all">كل المستويات</option>
               {(Object.keys(GOAL_TYPE_LABELS) as GoalType[]).map((type) => <option key={type} value={type}>{GOAL_TYPE_LABELS[type]}</option>)}
             </Select>
-            <Select value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value }))} aria-label="حالة الهدف">
+            <Select value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value, scope: "all" }))} aria-label="حالة الهدف">
               <option value="all">كل الحالات</option>
               {(Object.keys(GOAL_STATUS_LABELS) as GoalStatus[]).map((status) => <option key={status} value={status}>{GOAL_STATUS_LABELS[status]}</option>)}
             </Select>
-            <Select value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value }))} aria-label="القسم">
+            <Select value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value, owner: "all" }))} aria-label="القسم">
               <option value="all">كل الأقسام</option>
               {departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
             </Select>
-            <Select value={filters.year} onChange={(event) => setFilters((current) => ({ ...current, year: event.target.value }))} aria-label="السنة">
+            <Select value={filters.owner} onChange={(event) => setFilters((current) => ({ ...current, owner: event.target.value }))} aria-label="المسؤول">
+              <option value="all">كل المسؤولين</option>
+              {users.filter((user) => user.isActive && (filters.department === "all" || user.departmentIds.includes(filters.department))).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
+            </Select>
+            <Select value={filters.year} onChange={(event) => setFilters((current) => ({ ...current, year: event.target.value, week: "all" }))} aria-label="السنة">
               <option value="all">كل السنوات</option>
               {years.map((year) => <option key={year} value={year}>{year}</option>)}
+            </Select>
+            <Select value={filters.quarter} onChange={(event) => setFilters((current) => {
+              const quarter = event.target.value;
+              const monthMatches = current.month === "all" || quarter === "all" || Math.ceil(Number(current.month) / 3) === Number(quarter);
+              return { ...current, quarter, month: monthMatches ? current.month : "all", week: monthMatches ? current.week : "all" };
+            })} aria-label="الربع">
+              <option value="all">كل الأرباع</option>
+              {[1, 2, 3, 4].map((quarter) => <option key={quarter} value={quarter}>الربع {quarter}</option>)}
+            </Select>
+            <Select value={filters.month} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value, week: "all" }))} aria-label="الشهر">
+              <option value="all">كل الأشهر</option>
+              {allowedMonths.map((month) => <option key={month.value} value={month.value}>{month.label}</option>)}
+            </Select>
+            <Select value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} aria-label="الأسبوع" disabled={filters.year === "all" || filters.month === "all"}>
+              <option value="all">كل الأسابيع</option>
+              {monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}
             </Select>
           </div>
         </CardContent>

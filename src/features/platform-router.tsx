@@ -31,7 +31,7 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
   if (section === "my-tasks") return <MyTasksPage />;
 
   if (section === "goals") {
-    if (!second) return <GoalsPage />;
+    if (!second) return <Suspense fallback={<RouteSkeleton />}><GoalsPage /></Suspense>;
     if (second === "new") return <GoalFormPage />;
     if (third === "edit") return <GoalFormPage goalId={second} />;
     return <GoalDetailsPage goalId={second} />;
@@ -39,7 +39,7 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
 
   if (section === "weekly") return <WeeklyTasksPage />;
   if (section === "tasks") {
-    if (!second) return <AllTasksPage />;
+    if (!second) return <Suspense fallback={<RouteSkeleton />}><AllTasksPage /></Suspense>;
     if (second === "new") return <Suspense fallback={<RouteSkeleton />}><TaskFormPage /></Suspense>;
     if (third === "edit") return <Suspense fallback={<RouteSkeleton />}><TaskFormPage taskId={second} /></Suspense>;
     return <TaskDetailsPage taskId={second} />;

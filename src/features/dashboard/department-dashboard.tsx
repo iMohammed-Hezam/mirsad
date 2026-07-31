@@ -23,6 +23,7 @@ import { StatCard } from "@/components/stat-card";
 import { Badge, Card, CardContent, CardHeader, CardTitle, Progress, Select, StatusBadge } from "@/components/ui";
 import { LiveExecutionPanel } from "@/features/dashboard/live-execution-panel";
 import { formatArabicDate, getWeekDays, isWithinDateRange, toISODate } from "@/lib/date-utils";
+import { buildFilteredListHref } from "@/lib/dashboard-navigation";
 import { initials, percent } from "@/lib/utils";
 import { GOAL_TYPE_LABELS, TASK_PRIORITY_LABELS, TASK_STATUS_LABELS, type GoalType, type Task } from "@/types";
 
@@ -43,17 +44,18 @@ export function DepartmentDashboard() {
   const defaultDepartment = currentUser?.departmentId ?? departments.find((department) => department.isActive)?.id ?? "";
   const [selectedDepartment, setSelectedDepartment] = useState(defaultDepartment);
   const department = departments.find((item) => item.id === selectedDepartment) ?? departments[0];
+  const departmentId = department?.id ?? "";
 
   const weekDays = getWeekDays(new Date());
   const weekStart = toISODate(weekDays[0]);
   const weekEnd = toISODate(weekDays[6]);
   const departmentGoals = useMemo(
-    () => goals.filter((goal) => goal.departmentId === department?.id && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled"),
-    [department?.id, goals],
+    () => goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled"),
+    [departmentId, goals],
   );
   const departmentTasks = useMemo(
-    () => tasks.filter((task) => task.departmentId === department?.id && !task.deletedAt && !task.archivedAt && task.status !== "cancelled"),
-    [department?.id, tasks],
+    () => tasks.filter((task) => task.departmentId === departmentId && !task.deletedAt && !task.archivedAt && task.status !== "cancelled"),
+    [departmentId, tasks],
   );
   const weekTasks = departmentTasks.filter((task) => isWithinDateRange(task.plannedDate, weekStart, weekEnd));
   const achieved = departmentGoals.filter((goal) => goal.status === "achieved").length;
@@ -69,9 +71,17 @@ export function DepartmentDashboard() {
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate))
     .slice(0, 5);
   const latest = [...departmentTasks].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 6);
+  const departmentGoalHref = (status?: string) => buildFilteredListHref(
+    "/goals",
+    { department: departmentId, status, scope: "active", source: "department" },
+  );
+  const departmentTaskHref = (filters: Record<string, string> = {}) => buildFilteredListHref(
+    "/tasks",
+    { department: departmentId, scope: "active", source: "department", ...filters },
+  );
 
   const assigneeDistribution = users
-    .filter((user) => user.departmentId === department?.id && user.isActive)
+    .filter((user) => user.departmentIds.includes(departmentId) && user.isActive)
     .map((user) => ({
       user,
       count: departmentTasks.filter((task) => task.assigneeIds.includes(user.id)).length,
@@ -104,11 +114,11 @@ export function DepartmentDashboard() {
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <StatCard label="أهداف القسم" value={departmentGoals.length} icon={GoalIcon} tone="navy" />
-        <StatCard label="نسبة تحقيق الأهداف" value={`${percent(achieved, departmentGoals.length)}٪`} icon={Target} tone="green" />
-        <StatCard label="مهام الأسبوع" value={weekTasks.length} icon={ClipboardList} tone="blue" />
-        <StatCard label="مهام متأخرة" value={overdue.length} icon={AlertTriangle} tone="red" />
-        <StatCard label="لم تُنجز" value={notCompleted.length} icon={CircleX} tone="red" />
+        <StatCard href={departmentGoalHref()} label="أهداف القسم" value={departmentGoals.length} icon={GoalIcon} tone="navy" />
+        <StatCard href={departmentGoalHref("achieved")} label="نسبة تحقيق الأهداف" value={`${percent(achieved, departmentGoals.length)}٪`} icon={Target} tone="green" />
+        <StatCard href={departmentTaskHref({ dateFrom: weekStart, dateTo: weekEnd })} label="مهام الأسبوع" value={weekTasks.length} icon={ClipboardList} tone="blue" />
+        <StatCard href={departmentTaskHref({ status: "overdue" })} label="مهام متأخرة" value={overdue.length} icon={AlertTriangle} tone="red" />
+        <StatCard href={departmentTaskHref({ status: "not_completed" })} label="لم تُنجز" value={notCompleted.length} icon={CircleX} tone="red" />
       </div>
 
       <LiveExecutionPanel tasks={departmentTasks} />
