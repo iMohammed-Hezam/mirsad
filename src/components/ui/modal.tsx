@@ -46,7 +46,12 @@ export function Modal({
   const titleId = React.useId();
   const descriptionId = React.useId();
   const dialogRef = React.useRef<HTMLDivElement>(null);
+  const onOpenChangeRef = React.useRef(onOpenChange);
   const mounted = React.useSyncExternalStore(subscribeToNothing, () => true, () => false);
+
+  React.useEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  }, [onOpenChange]);
 
   React.useEffect(() => {
     if (!open || !mounted) return;
@@ -54,10 +59,13 @@ export function Modal({
     const previousOverflow = document.body.style.overflow;
     const previouslyFocused = document.activeElement as HTMLElement | null;
     document.body.style.overflow = "hidden";
-    const focusTimer = window.setTimeout(() => dialogRef.current?.focus(), 0);
+    const focusTimer = window.setTimeout(() => {
+      const preferredFocus = dialogRef.current?.querySelector<HTMLElement>("[data-modal-autofocus]");
+      (preferredFocus ?? dialogRef.current)?.focus();
+    }, 0);
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onOpenChange(false);
+      if (event.key === "Escape") onOpenChangeRef.current(false);
       if (event.key !== "Tab" || !dialogRef.current) return;
 
       const focusable = Array.from(
@@ -89,7 +97,7 @@ export function Modal({
       document.removeEventListener("keydown", handleKeyDown);
       previouslyFocused?.focus();
     };
-  }, [mounted, onOpenChange, open]);
+  }, [mounted, open]);
 
   if (!open || !mounted) return null;
 

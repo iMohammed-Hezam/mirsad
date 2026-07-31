@@ -149,6 +149,21 @@ test("الموظف لا يستطيع إعادة فتح المهمة غير ال�
   assert.match(migration, /current_profile_role\(\) = 'employee'/);
 });
 
+test("نافذة سبب عدم الإنجاز تحافظ على تركيز حقل الكتابة", () => {
+  const employeeWorkspace = readFileSync(
+    new URL("../src/features/employee/employee-workspace.tsx", import.meta.url),
+    "utf8",
+  );
+  const modal = readFileSync(
+    new URL("../src/components/ui/modal.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(employeeWorkspace, /data-modal-autofocus/);
+  assert.match(modal, /onOpenChangeRef/);
+  assert.match(modal, /\[data-modal-autofocus\]/);
+  assert.doesNotMatch(modal, /\[mounted, onOpenChange, open\]/);
+});
+
 test("سياسة قراءة المهام لا تعيد قراءة السجل أثناء إنشاء مهمة جديدة", () => {
   const migration = readFileSync(
     new URL(

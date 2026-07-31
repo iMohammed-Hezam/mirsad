@@ -365,6 +365,7 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
         </label>
         <Textarea
           id={`not-completed-${task.id}`}
+          data-modal-autofocus
           className="mt-2 min-h-32"
           maxLength={1000}
           value={notCompletedReason}
