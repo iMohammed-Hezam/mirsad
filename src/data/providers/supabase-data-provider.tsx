@@ -173,7 +173,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     };
   }, [adapter]);
 
-  const refreshSnapshot = useCallback(async (): Promise<SupabaseDataSnapshot> => {
+  const refreshSnapshot = useCallback(async (
+    options: { background?: boolean } = {},
+  ): Promise<SupabaseDataSnapshot> => {
     if (!adapter) {
       throw new DataProviderError(
         adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل",
@@ -181,7 +183,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
 
     const sequence = ++loadSequence.current;
-    setSnapshotLoading(true);
+    if (!options.background) setSnapshotLoading(true);
     try {
       const next = await adapter.loadSnapshot();
       if (sequence === loadSequence.current) {
@@ -193,11 +195,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     } catch (error) {
       if (sequence === loadSequence.current) {
         setLoadedUserId(auth.user?.id ?? null);
-        setOperationError(errorMessage(error));
+        if (!options.background) setOperationError(errorMessage(error));
       }
       throw error;
     } finally {
-      if (sequence === loadSequence.current) setSnapshotLoading(false);
+      if (sequence === loadSequence.current && !options.background) setSnapshotLoading(false);
     }
   }, [adapter, adapterResult.error, auth.user?.id]);
 
@@ -227,6 +229,26 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       auth.user
     );
   }, [auth.user, snapshot]);
+
+  useEffect(() => {
+    if (
+      !auth.user ||
+      !currentUser ||
+      currentUser.role === "employee" ||
+      loadedUserId !== auth.user.id
+    ) return;
+
+    const refreshInBackground = () => {
+      if (document.visibilityState !== "visible") return;
+      void refreshSnapshot({ background: true }).catch(() => undefined);
+    };
+    const interval = window.setInterval(refreshInBackground, 30_000);
+    window.addEventListener("focus", refreshInBackground);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshInBackground);
+    };
+  }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
   const source: DataStore = snapshot ?? {
     schemaVersion: 7,

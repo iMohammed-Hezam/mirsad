@@ -131,7 +131,7 @@ test("المشرف والإدارة يريان وقت التنفيذ وأسبا�
     new URL("../src/features/dashboard/management-dashboard.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(tasksModule, /سجل وقت التنفيذ/);
+  assert.match(tasksModule, /التنفيذ الآن ومدة العمل/);
   assert.match(tasksModule, /أسباب عدم الإنجاز/);
   assert.match(departmentDashboard, /تحتاج متابعة المشرف/);
   assert.match(managementDashboard, /مهام أُغلقت دون إنجاز/);

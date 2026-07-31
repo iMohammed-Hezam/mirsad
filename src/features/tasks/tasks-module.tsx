@@ -67,10 +67,8 @@ import { canEditTask, hasPermission } from "@/lib/permissions";
 import { EmployeeTaskStatusActions, TaskTimerPanel } from "@/features/employee/employee-workspace";
 import {
   formatTrackedDuration,
-  getTaskElapsedSeconds,
-  getTaskPausedSeconds,
-  getTaskTrackedSeconds,
 } from "@/lib/task-timer";
+import { getTaskExecutionSnapshot, type TaskExecutionState } from "@/lib/task-execution";
 import {
   TASK_PRIORITY_LABELS,
   TASK_ACTIVITY_EVENT_LABELS,
@@ -181,41 +179,91 @@ function TaskActivityTimeline({ task }: { task: Task }) {
 }
 
 function TaskExecutionSummary({ task }: { task: Task }) {
-  const { users, timeEntries, timePauses } = useData();
+  const { users, timeEntries, timePauses, taskActivityEvents } = useData();
   const [now, setNow] = useState(() => new Date());
   const taskEntries = timeEntries.filter((entry) => entry.taskId === task.id);
   const taskPauses = timePauses.filter((pause) => pause.taskId === task.id);
-  const hasLiveTimer = taskEntries.some((entry) => !entry.stoppedAt) || taskPauses.some((pause) => !pause.endedAt);
+  const taskEvents = taskActivityEvents.filter((event) => event.taskId === task.id);
+  const executions = task.assigneeIds.map((assigneeId) => ({
+    assigneeId,
+    snapshot: getTaskExecutionSnapshot(
+      task,
+      assigneeId,
+      taskEntries,
+      taskPauses,
+      taskEvents,
+      now,
+    ),
+  }));
+  const hasLiveTimer = executions.some(({ snapshot }) => snapshot.state === "working_now");
+  const hasOngoingWithoutTimer = executions.some(
+    ({ snapshot }) => snapshot.state === "ongoing_without_timer",
+  );
+  const hasPausedExecution = executions.some(({ snapshot }) =>
+    ["paused", "paused_without_timer", "timer_stopped"].includes(snapshot.state),
+  );
+  const shouldTick = executions.some(({ snapshot }) =>
+    ["working_now", "paused", "ongoing_without_timer", "paused_without_timer"].includes(
+      snapshot.state,
+    ),
+  );
 
   useEffect(() => {
-    if (!hasLiveTimer) return;
+    if (!shouldTick) return;
     const interval = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(interval);
-  }, [hasLiveTimer]);
+  }, [shouldTick]);
 
-  if (!task.timerEnabled && taskEntries.length === 0 && taskPauses.length === 0) return null;
+  if (
+    !task.timerEnabled &&
+    !executions.some(({ snapshot }) => snapshot.startedAt) &&
+    !["in_progress", "overdue", "on_hold"].includes(task.status)
+  ) return null;
+
+  const headerStatus = hasLiveTimer
+    ? { label: "يوجد موظف يعمل الآن", variant: "green" as const }
+    : hasOngoingWithoutTimer
+      ? { label: "مهمة جارية بدون مؤقت", variant: "blue" as const }
+      : hasPausedExecution
+        ? { label: "التنفيذ متوقف", variant: "amber" as const }
+        : { label: "سجل محفوظ", variant: "outline" as const };
+
+  const statePresentation = (state: TaskExecutionState) => {
+    if (state === "working_now") return { label: "يعمل الآن", variant: "green" as const };
+    if (state === "paused") return { label: "المؤقت متوقف مؤقتًا", variant: "amber" as const };
+    if (state === "ongoing_without_timer") return { label: "المهمة قيد التنفيذ", variant: "blue" as const };
+    if (state === "paused_without_timer") return { label: "المهمة معلقة", variant: "amber" as const };
+    if (state === "timer_stopped") return { label: "المؤقت غير مشغّل", variant: "neutral" as const };
+    if (state === "finished") return { label: "انتهى التنفيذ", variant: "outline" as const };
+    return { label: "لم يبدأ التنفيذ", variant: "neutral" as const };
+  };
 
   return (
     <Card>
       <CardHeader className="flex-row items-center justify-between">
         <div>
-          <CardTitle>سجل وقت التنفيذ</CardTitle>
-          <p className="mt-1 text-xs text-slate-500">الوقت الفعلي والوقفات لكل موظف مسند إليه.</p>
+          <CardTitle>التنفيذ الآن ومدة العمل</CardTitle>
+          <p className="mt-1 text-xs text-slate-500">الوقت الفعلي للمؤقت، والمدة التقديرية للمهام التي تعمل بدونه.</p>
         </div>
-        <Badge variant={hasLiveTimer ? "green" : "outline"} dot>{hasLiveTimer ? "يوجد مؤقت يعمل" : "سجل محفوظ"}</Badge>
+        <Badge variant={headerStatus.variant} dot>{headerStatus.label}</Badge>
       </CardHeader>
       <CardContent className="space-y-3">
-        {task.assigneeIds.map((assigneeId) => {
+        {executions.map(({ assigneeId, snapshot }) => {
           const user = users.find((candidate) => candidate.id === assigneeId);
-          const entries = taskEntries.filter((entry) => entry.profileId === assigneeId);
-          const pauses = taskPauses.filter((pause) => pause.profileId === assigneeId);
-          const running = entries.some((entry) => !entry.stoppedAt);
-          const paused = pauses.some((pause) => !pause.endedAt);
-          const tracked = getTaskTrackedSeconds(entries, task.id, assigneeId, now);
-          const pausedSeconds = getTaskPausedSeconds(pauses, task.id, assigneeId, now);
-          const elapsed = getTaskElapsedSeconds(entries, task, assigneeId, now);
-          const expectedSeconds = task.estimatedMinutes ? task.estimatedMinutes * 60 : null;
-          const progress = expectedSeconds ? Math.round((tracked / expectedSeconds) * 100) : null;
+          const state = statePresentation(snapshot.state);
+          const metrics = snapshot.mode === "timer"
+            ? [
+                ["وقت العمل الصافي", formatTrackedDuration(snapshot.trackedSeconds)],
+                ["مدة التوقف", formatTrackedDuration(snapshot.pausedSeconds)],
+                ["عدد الوقفات", String(snapshot.pauseCount)],
+                ["المدة الكلية", formatTrackedDuration(snapshot.elapsedSeconds)],
+              ]
+            : [
+                ["جارية منذ", formatTrackedDuration(snapshot.elapsedSeconds)],
+                ["وقت البدء", snapshot.startedAt ? formatArabicDate(snapshot.startedAt, "HH:mm") : "—"],
+                ["آخر نشاط", snapshot.lastActivityAt ? formatArabicDate(snapshot.lastActivityAt, "d MMM، HH:mm") : "—"],
+                ["نوع القياس", "تقديري"],
+              ];
           return (
             <div key={assigneeId} className="rounded-2xl border border-slate-100 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -223,26 +271,31 @@ function TaskExecutionSummary({ task }: { task: Task }) {
                   <p className="text-sm font-black text-[#123F5D]">{user?.fullName ?? "مستخدم"}</p>
                   <p className="mt-1 text-[10px] text-slate-400">{user?.jobTitle ?? "مسؤول عن المهمة"}</p>
                 </div>
-                <Badge variant={running ? "green" : paused ? "amber" : entries.length ? "blue" : "neutral"} dot>
-                  {running ? "يعمل الآن" : paused ? "متوقف مؤقتًا" : entries.length ? "تم حفظ الوقت" : "لم يبدأ المؤقت"}
-                </Badge>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={snapshot.mode === "timer" ? "purple" : "outline"}>
+                    {snapshot.mode === "timer" ? "مؤقت فعلي" : "بدون مؤقت"}
+                  </Badge>
+                  <Badge variant={state.variant} dot>{state.label}</Badge>
+                </div>
               </div>
               <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                {[
-                  ["وقت العمل", formatTrackedDuration(tracked)],
-                  ["مدة التوقف", formatTrackedDuration(pausedSeconds)],
-                  ["عدد الوقفات", String(pauses.length)],
-                  ["المدة الكلية", formatTrackedDuration(elapsed)],
-                ].map(([label, value]) => (
+                {metrics.map(([label, value]) => (
                   <div key={label} className="rounded-xl bg-slate-50 p-3 text-center">
-                    <p className="font-mono text-xs font-black text-[#123F5D]" dir={label === "عدد الوقفات" ? "rtl" : "ltr"}>{value}</p>
+                    <p className={label === "نوع القياس" ? "text-xs font-black text-[#123F5D]" : "font-mono text-xs font-black text-[#123F5D]"} dir={label === "عدد الوقفات" || label === "نوع القياس" ? "rtl" : "ltr"}>{value}</p>
                     <p className="mt-1 text-[9px] text-slate-400">{label}</p>
                   </div>
                 ))}
               </div>
-              {progress !== null ? (
-                <p className={`mt-3 text-[10px] font-bold ${progress > 100 ? "text-[#D64545]" : "text-[#2E8B57]"}`}>
-                  استُخدم {progress}٪ من المدة المتوقعة ({task.estimatedMinutes} دقيقة)
+              {snapshot.progressPercent !== null ? (
+                <p className={`mt-3 text-[10px] font-bold ${snapshot.isOverExpected ? "text-[#D64545]" : "text-[#2E8B57]"}`}>
+                  {snapshot.mode === "timer" ? "استُخدم" : "انقضى"} {snapshot.progressPercent}٪ من المدة المتوقعة ({task.estimatedMinutes} دقيقة)
+                </p>
+              ) : null}
+              {snapshot.mode === "without_timer" && snapshot.startedAt ? (
+                <p className="mt-2 text-[10px] leading-5 text-slate-400">
+                  {snapshot.startSource === "fallback"
+                    ? "احتساب تقديري من آخر تحديث لعدم وجود حدث بدء سابق."
+                    : "هذه مدة منذ تسجيل البدء، وليست وقت عمل صافيًا للموظف."}
                 </p>
               ) : null}
             </div>
