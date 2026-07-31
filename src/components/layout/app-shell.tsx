@@ -67,6 +67,12 @@ const employeeNav: NavItem[] = [
   { label: "الملف الشخصي", href: "/profile", icon: UserRound },
 ];
 
+const supervisorExecutionNav: NavItem = {
+  label: "مهامي",
+  href: "/my-tasks",
+  icon: ClipboardList,
+};
+
 const titleMap: Record<string, string> = {
   dashboard: "لوحة الإدارة العامة",
   department: "لوحة القسم",
@@ -182,6 +188,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       : currentUser.role === "department_supervisor"
       ? mainNav
           .filter((item) => item.href !== "/dashboard")
+          .flatMap((item) => item.href === "/department" ? [item, supervisorExecutionNav] : [item])
           .map((item) =>
             item.href === "/reports"
               ? { ...item, href: "/reports/department", label: "تقرير القسم" }

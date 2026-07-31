@@ -42,8 +42,9 @@ import {
   getAssignableTaskUsers,
 } from "../../lib/task-assignees";
 import {
-  canEmployeeUpdateTaskStatus,
+  canTaskExecutorUpdateStatus,
   getTaskRelatedUserIds,
+  isTaskExecutor,
 } from "../../lib/employee-tasks";
 import type {
   CreateDepartmentInput,
@@ -627,50 +628,81 @@ export function DataProvider({
     }
   }
 
-  const accessibleDepartments = filterAccessibleDepartments(currentUser, store.departments);
   const accessibleGoals = filterAccessibleGoals(currentUser, store.goals).filter(
     (goal) => goal.deletedAt === null,
   );
   const accessibleTasks = filterAccessibleTasks(currentUser, store.tasks).filter(
     (task) => task.deletedAt === null,
   );
+  const assignedTaskDepartmentIds = new Set(
+    currentUser?.role === "department_supervisor"
+      ? accessibleTasks
+          .filter((task) => task.assigneeIds.includes(currentUser.id))
+          .map((task) => task.departmentId)
+      : [],
+  );
+  const accessibleDepartments = currentUser?.role === "department_supervisor"
+    ? store.departments.filter(
+        (department) =>
+          department.id === currentUser.departmentId ||
+          assignedTaskDepartmentIds.has(department.id),
+      )
+    : filterAccessibleDepartments(currentUser, store.departments);
   const relatedTaskUserIds = getTaskRelatedUserIds(accessibleTasks);
   const accessibleUsers =
     currentUser?.role === "employee"
       ? store.users.filter(
           (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id),
         )
-      : filterAccessibleUsers(
-          currentUser,
-          store.users,
-          store.settings.supervisorAssigneeVisibility,
-        );
+      : currentUser?.role === "department_supervisor"
+        ? store.users.filter((user) =>
+            relatedTaskUserIds.has(user.id) ||
+            filterAccessibleUsers(
+              currentUser,
+              [user],
+              store.settings.supervisorAssigneeVisibility,
+            ).length > 0,
+          )
+        : filterAccessibleUsers(
+            currentUser,
+            store.users,
+            store.settings.supervisorAssigneeVisibility,
+          );
   const allUsers = accessibleUsers;
   const allDepartments = accessibleDepartments.slice().sort((a, b) => a.displayOrder - b.displayOrder);
   const allGoals = accessibleGoals;
   const allTasks = accessibleTasks;
   const accessibleTaskIds = new Set(accessibleTasks.map((task) => task.id));
+  const canReadAllTaskExecution = (taskId: string) => {
+    if (!currentUser) return false;
+    if (currentUser.role === "admin" || currentUser.role === "management") return true;
+    const task = accessibleTasks.find((candidate) => candidate.id === taskId);
+    return Boolean(
+      currentUser.role === "department_supervisor" &&
+        task?.departmentId === currentUser.departmentId,
+    );
+  };
   const timeEntries = store.timeEntries.filter(
     (entry) =>
       accessibleTaskIds.has(entry.taskId) &&
-      (currentUser?.role !== "employee" || entry.profileId === currentUser.id),
+      (canReadAllTaskExecution(entry.taskId) || entry.profileId === currentUser?.id),
   );
   const timePauses = store.timePauses.filter(
     (pause) =>
       accessibleTaskIds.has(pause.taskId) &&
-      (currentUser?.role !== "employee" || pause.profileId === currentUser.id),
+      (canReadAllTaskExecution(pause.taskId) || pause.profileId === currentUser?.id),
   );
   const nonCompletionReports = store.nonCompletionReports.filter(
     (report) =>
       accessibleTaskIds.has(report.taskId) &&
-      (currentUser?.role !== "employee" || report.profileId === currentUser.id),
+      (canReadAllTaskExecution(report.taskId) || report.profileId === currentUser?.id),
   );
   const taskActivityEvents = store.taskActivityEvents.filter(
     (event) =>
       accessibleTaskIds.has(event.taskId) &&
-      (currentUser?.role !== "employee" ||
-        event.actorId === currentUser.id ||
-        event.subjectProfileId === currentUser.id ||
+      (canReadAllTaskExecution(event.taskId) ||
+        event.actorId === currentUser?.id ||
+        event.subjectProfileId === currentUser?.id ||
         event.eventType === "reopened" ||
         (event.actorId === null &&
           ["completed", "not_completed"].includes(event.eventType))),
@@ -1202,8 +1234,9 @@ export function DataProvider({
     const actor = requireCurrentUser();
     const task = storeRef.current.tasks.find((candidate) => candidate.id === id);
     if (!task) throw new DataProviderError("المهمة غير موجودة");
-    if (actor.role !== "employee") return updateTask(id, { status });
-    if (!canEmployeeUpdateTaskStatus(actor, task, status)) throw new AuthorizationError();
+    const assignedExecutor = isTaskExecutor(actor) && task.assigneeIds.includes(actor.id);
+    if (!assignedExecutor) return updateTask(id, { status });
+    if (!canTaskExecutorUpdateStatus(actor, task, status)) throw new AuthorizationError();
     if (
       canUseTaskTimer(storeRef.current.settings, actor, task) &&
       (status === "in_progress" || status === "on_hold")
@@ -1277,8 +1310,7 @@ export function DataProvider({
     const reason = rawReason.trim();
     if (
       !task ||
-      actor.role !== "employee" ||
-      !actor.isActive ||
+      !isTaskExecutor(actor) ||
       !task.assigneeIds.includes(actor.id) ||
       task.deletedAt ||
       task.archivedAt ||
@@ -1455,8 +1487,7 @@ export function DataProvider({
     const task = storeRef.current.tasks.find((candidate) => candidate.id === taskId);
     if (
       !task ||
-      actor.role !== "employee" ||
-      !actor.isActive ||
+      !isTaskExecutor(actor) ||
       !task.assigneeIds.includes(actor.id) ||
       task.deletedAt
     ) {
@@ -1548,7 +1579,10 @@ export function DataProvider({
       ),
       jobTitle: input.jobTitle?.trim(),
       avatarUrl: input.avatarUrl ?? null,
-      taskTimerEnabled: input.role === "employee" ? input.taskTimerEnabled ?? false : false,
+      taskTimerEnabled:
+        input.role === "employee" || input.role === "department_supervisor"
+          ? input.taskTimerEnabled ?? false
+          : false,
       isActive: input.isActive ?? true,
       lastLoginAt: null,
       createdAt: timestamp,
@@ -1581,7 +1615,7 @@ export function DataProvider({
       ),
       jobTitle: input.jobTitle?.trim() ?? existing.jobTitle,
       taskTimerEnabled:
-        role === "employee"
+        role === "employee" || role === "department_supervisor"
           ? input.taskTimerEnabled ?? existing.taskTimerEnabled
           : false,
       updatedAt: nowIso(),

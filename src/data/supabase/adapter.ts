@@ -616,7 +616,10 @@ export class SupabaseDataAdapter {
           role: input.role,
           departmentId: isDepartmentScopedRole(input.role) ? input.departmentId : null,
           departmentIds,
-          taskTimerEnabled: input.role === "employee" ? input.taskTimerEnabled ?? false : false,
+          taskTimerEnabled:
+            input.role === "employee" || input.role === "department_supervisor"
+              ? input.taskTimerEnabled ?? false
+              : false,
         }),
       });
     } catch (error) {
@@ -639,7 +642,9 @@ export class SupabaseDataAdapter {
     if (input.jobTitle !== undefined) extras.job_title = input.jobTitle.trim() || null;
     if (input.avatarUrl !== undefined) extras.avatar_url = input.avatarUrl;
     if (input.taskTimerEnabled !== undefined) {
-      extras.task_timer_enabled = input.role === "employee" && input.taskTimerEnabled;
+      extras.task_timer_enabled =
+        (input.role === "employee" || input.role === "department_supervisor") &&
+        input.taskTimerEnabled;
     }
     if (input.isActive !== undefined) extras.is_active = input.isActive;
 
@@ -752,8 +757,13 @@ export class SupabaseDataAdapter {
     if (input.username !== undefined) payload.username = nonEmpty(input.username, "اسم المستخدم").toLowerCase();
     if (input.jobTitle !== undefined) payload.job_title = input.jobTitle.trim() || null;
     if (input.avatarUrl !== undefined) payload.avatar_url = input.avatarUrl;
-    if (input.taskTimerEnabled !== undefined || role !== "employee") {
-      payload.task_timer_enabled = role === "employee" && (input.taskTimerEnabled ?? existing.taskTimerEnabled);
+    if (
+      input.taskTimerEnabled !== undefined ||
+      (role !== "employee" && role !== "department_supervisor")
+    ) {
+      payload.task_timer_enabled =
+        (role === "employee" || role === "department_supervisor") &&
+        (input.taskTimerEnabled ?? existing.taskTimerEnabled);
     }
     if (input.isActive !== undefined) payload.is_active = input.isActive;
 

@@ -26,8 +26,9 @@ import {
 } from "@/lib/permissions";
 import { getAssignableTaskUsers } from "@/lib/task-assignees";
 import {
-  canEmployeeUpdateTaskStatus,
+  canTaskExecutorUpdateStatus,
   getTaskRelatedUserIds,
+  isTaskExecutor,
 } from "@/lib/employee-tasks";
 import type {
   CreateDepartmentInput,
@@ -265,37 +266,59 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       : fallbackSettings,
   };
 
-  const allDepartments = filterAccessibleDepartments(currentUser, source.departments).sort(
-    (a, b) => a.displayOrder - b.displayOrder,
-  );
   const allGoals = filterAccessibleGoals(currentUser, source.goals).filter(
     (goal) => goal.deletedAt === null,
   );
   const allTasks = filterAccessibleTasks(currentUser, source.tasks).filter(
     (task) => task.deletedAt === null,
   );
+  const assignedTaskDepartmentIds = new Set(
+    currentUser?.role === "department_supervisor"
+      ? allTasks
+          .filter((task) => task.assigneeIds.includes(currentUser.id))
+          .map((task) => task.departmentId)
+      : [],
+  );
+  const allDepartments = (
+    currentUser?.role === "department_supervisor"
+      ? source.departments.filter(
+          (department) =>
+            department.id === currentUser.departmentId ||
+            assignedTaskDepartmentIds.has(department.id),
+        )
+      : filterAccessibleDepartments(currentUser, source.departments)
+  ).sort((a, b) => a.displayOrder - b.displayOrder);
   const accessibleTaskIds = new Set(allTasks.map((task) => task.id));
+  const canReadAllTaskExecution = (taskId: string) => {
+    if (!currentUser) return false;
+    if (currentUser.role === "admin" || currentUser.role === "management") return true;
+    const task = allTasks.find((candidate) => candidate.id === taskId);
+    return Boolean(
+      currentUser.role === "department_supervisor" &&
+        task?.departmentId === currentUser.departmentId,
+    );
+  };
   const timeEntries = source.timeEntries.filter(
     (entry) =>
       accessibleTaskIds.has(entry.taskId) &&
-      (currentUser?.role !== "employee" || entry.profileId === currentUser.id),
+      (canReadAllTaskExecution(entry.taskId) || entry.profileId === currentUser?.id),
   );
   const timePauses = source.timePauses.filter(
     (pause) =>
       accessibleTaskIds.has(pause.taskId) &&
-      (currentUser?.role !== "employee" || pause.profileId === currentUser.id),
+      (canReadAllTaskExecution(pause.taskId) || pause.profileId === currentUser?.id),
   );
   const nonCompletionReports = source.nonCompletionReports.filter(
     (report) =>
       accessibleTaskIds.has(report.taskId) &&
-      (currentUser?.role !== "employee" || report.profileId === currentUser.id),
+      (canReadAllTaskExecution(report.taskId) || report.profileId === currentUser?.id),
   );
   const taskActivityEvents = source.taskActivityEvents.filter(
     (event) =>
       accessibleTaskIds.has(event.taskId) &&
-      (currentUser?.role !== "employee" ||
-        event.actorId === currentUser.id ||
-        event.subjectProfileId === currentUser.id ||
+      (canReadAllTaskExecution(event.taskId) ||
+        event.actorId === currentUser?.id ||
+        event.subjectProfileId === currentUser?.id ||
         event.eventType === "reopened" ||
         (event.actorId === null &&
           ["completed", "not_completed"].includes(event.eventType))),
@@ -306,11 +329,20 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       ? source.users.filter(
           (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id),
         )
-      : filterAccessibleUsers(
-          currentUser,
-          source.users,
-          source.settings.supervisorAssigneeVisibility,
-        );
+      : currentUser?.role === "department_supervisor"
+        ? source.users.filter((user) =>
+            relatedTaskUserIds.has(user.id) ||
+            filterAccessibleUsers(
+              currentUser,
+              [user],
+              source.settings.supervisorAssigneeVisibility,
+            ).length > 0,
+          )
+        : filterAccessibleUsers(
+            currentUser,
+            source.users,
+            source.settings.supervisorAssigneeVisibility,
+          );
   const users = allUsers;
   const departments = allDepartments;
   const goals = allGoals.filter((goal) => !goal.archivedAt && goal.status !== "archived");
@@ -569,8 +601,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === id);
     if (!existing) throw new AuthorizationError();
-    if (actor.role === "employee") {
-      if (!canEmployeeUpdateTaskStatus(actor, existing, status)) {
+    const assignedExecutor = isTaskExecutor(actor) && existing.assigneeIds.includes(actor.id);
+    if (assignedExecutor) {
+      if (!canTaskExecutorUpdateStatus(actor, existing, status)) {
         throw new AuthorizationError();
       }
       return mutate(() => requireAdapter().setEmployeeTaskStatus(id, status));
@@ -589,7 +622,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function startTaskTimer(taskId: string) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === taskId);
-    if (!existing || actor.role !== "employee" || !existing.assigneeIds.includes(actor.id)) {
+    if (!existing || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
     return mutate(() => requireAdapter().startTaskTimer(taskId));
@@ -598,7 +631,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function pauseTaskTimer(taskId: string) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === taskId);
-    if (!existing || actor.role !== "employee" || !existing.assigneeIds.includes(actor.id)) {
+    if (!existing || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
     return mutate(() => requireAdapter().pauseTaskTimer(taskId));
@@ -609,7 +642,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const existing = allTasks.find((task) => task.id === taskId);
     if (
       !existing ||
-      actor.role !== "employee" ||
+      !isTaskExecutor(actor) ||
       !existing.assigneeIds.includes(actor.id)
     ) {
       throw new AuthorizationError();
@@ -620,7 +653,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function recordTaskFirstView(taskId: string) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === taskId);
-    if (!existing || actor.role !== "employee" || !existing.assigneeIds.includes(actor.id)) {
+    if (!existing || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
     const recorded = taskActivityEvents.find(

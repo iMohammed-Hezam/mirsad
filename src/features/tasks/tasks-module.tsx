@@ -64,6 +64,7 @@ import {
   getWeekDayFromDate,
 } from "@/lib/calculations";
 import { canEditTask, hasPermission } from "@/lib/permissions";
+import { isTaskExecutor } from "@/lib/employee-tasks";
 import { EmployeeTaskStatusActions, TaskTimerPanel } from "@/features/employee/employee-workspace";
 import {
   formatTrackedDuration,
@@ -134,7 +135,8 @@ function TaskActivityTimeline({ task }: { task: Task }) {
         <div>
           <CardTitle>الخط الزمني للمهمة</CardTitle>
           <p className="mt-1 text-xs text-slate-500">
-            {currentUser?.role === "employee"
+            {currentUser?.role === "employee" ||
+            (currentUser?.role === "department_supervisor" && currentUser.departmentId !== task.departmentId)
               ? "يعرض إسنادك وإجراءاتك الشخصية فقط."
               : "سجل زمني محفوظ للإسناد والفتح والتنفيذ والإغلاق."}
           </p>
@@ -699,7 +701,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   const hasTimerEligibleAssignee = assignableUsers.some(
     (user) =>
       assigneeIds.includes(user.id) &&
-      user.role === "employee" &&
+      (user.role === "employee" || user.role === "department_supervisor") &&
       user.taskTimerEnabled,
   );
 
@@ -807,14 +809,14 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                   <Checkbox
                     {...register("timerEnabled")}
                     label="تفعيل مؤقت العمل لهذه المهمة"
-                    description="عند التفعيل يبدأ تسجيل الوقت تلقائيًا مع بدء الموظف للمهمة، ويتوقف عند التعليق أو الإكمال."
+                    description="عند التفعيل يبدأ تسجيل الوقت تلقائيًا مع بدء المنفذ للمهمة، ويتوقف عند التعليق أو الإكمال."
                   />
                   {timerEnabled ? (
                     <FormField
                       className="mt-4"
                       label="المدة المتوقعة للتنفيذ بالدقائق"
                       error={errors.estimatedMinutes?.message}
-                      hint="اختيارية. تساعد الموظف على مقارنة الوقت الفعلي بالمدة المخططة."
+                      hint="اختيارية. تساعد المنفذ على مقارنة الوقت الفعلي بالمدة المخططة."
                     >
                       <Input
                         {...register("estimatedMinutes")}
@@ -829,7 +831,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                 </div>
               ) : settings.taskTimerEnabled ? (
                 <div className="md:col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs leading-6 text-slate-500">
-                  يظهر خيار المؤقت بعد إسناد المهمة إلى موظف مفعّل له المؤقت من إدارة المستخدمين.
+                  يظهر خيار المؤقت بعد إسناد المهمة إلى موظف أو مشرف مفعّل له المؤقت من إدارة المستخدمين.
                 </div>
               ) : null}
               <FormField
@@ -905,7 +907,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const task = tasks.find((item) => item.id === taskId);
   const canRecordFirstView = Boolean(
     task &&
-      currentUser?.role === "employee" &&
+      isTaskExecutor(currentUser) &&
       task.assigneeIds.includes(currentUser.id),
   );
   const hasRecordedFirstView = Boolean(
@@ -935,7 +937,11 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const assignees = task.assigneeIds.map((id) => users.find((user) => user.id === id)).filter(Boolean);
   const creator = users.find((user) => user.id === task.createdBy);
   const editable = canEditTask(currentUser, task);
-  const isEmployeeTask = currentUser?.role === "employee" && task.assigneeIds.includes(currentUser.id);
+  const isAssignedExecutor = isTaskExecutor(currentUser) && task.assigneeIds.includes(currentUser.id);
+  const canViewExecutionSummary = Boolean(
+    editable || currentUser?.role === "admin" || currentUser?.role === "management",
+  );
+  const executorHomeHref = currentUser?.role === "department_supervisor" ? "/department" : "/employee";
   const taskReports = nonCompletionReports
     .filter((report) => report.taskId === task.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -951,13 +957,13 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
 
   return (
     <div>
-      <Breadcrumb className="mb-4" homeHref={isEmployeeTask ? "/employee" : "/dashboard"} items={[{ label: isEmployeeTask ? "مهامي" : "المهام", href: isEmployeeTask ? "/my-tasks" : "/tasks" }, { label: task.title }]} />
+      <Breadcrumb className="mb-4" homeHref={isAssignedExecutor ? executorHomeHref : "/dashboard"} items={[{ label: isAssignedExecutor ? "مهامي" : "المهام", href: isAssignedExecutor ? "/my-tasks" : "/tasks" }, { label: task.title }]} />
       <PageHeader
         eyebrow={`${department?.name ?? ""} • ${WEEK_DAY_LABELS[task.day]}`}
         title={task.title}
         description={task.notes || "لا توجد ملاحظات إضافية لهذه المهمة."}
         icon={ListChecks}
-        actions={editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : <Badge variant={isEmployeeTask ? "blue" : "outline"}>{isEmployeeTask ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}
+        actions={editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : <Badge variant={isAssignedExecutor ? "blue" : "outline"}>{isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}
       />
 
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
@@ -965,19 +971,21 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
           <Card>
             <CardHeader className="flex-row items-center justify-between"><div><CardTitle>حالة المهمة</CardTitle><p className="mt-1 text-xs text-slate-500">لا تحتاج المهمة إلى اعتماد بعد الإنجاز.</p></div><StatusBadge status={TASK_STATUS_LABELS[task.status]} /></CardHeader>
             <CardContent>
-              {editable ? (
+              {isAssignedExecutor ? (
+                <EmployeeTaskStatusActions task={task} />
+              ) : editable ? (
                 <div className="grid gap-2 sm:grid-cols-3">
                   {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue" && status !== "not_completed").map((status) => (
                     <button key={status} className={`focus-ring rounded-xl border px-3 py-3 text-xs font-bold transition ${task.status === status ? "border-[#2F80ED] bg-[#EAF3FF] text-[#1B64B8]" : "border-slate-200 text-slate-500 hover:bg-slate-50"}`} onClick={() => void changeStatus(status)} type="button">{TASK_STATUS_LABELS[status]}</button>
                   ))}
                 </div>
-              ) : isEmployeeTask ? <EmployeeTaskStatusActions task={task} /> : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
+              ) : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
               {["completed", "not_completed"].includes(task.status) && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success("أعيدت المهمة إلى قيد التنفيذ وبقي سجل الإغلاق محفوظًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
             </CardContent>
           </Card>
 
-          {isEmployeeTask ? <TaskTimerPanel task={task} /> : null}
-          {!isEmployeeTask ? <TaskExecutionSummary task={task} /> : null}
+          {isAssignedExecutor ? <TaskTimerPanel task={task} /> : null}
+          {canViewExecutionSummary ? <TaskExecutionSummary task={task} /> : null}
           <TaskActivityTimeline task={task} />
 
           {taskReports.length ? (

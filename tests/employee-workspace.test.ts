@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   canEmployeeUpdateTaskStatus,
+  canTaskExecutorUpdateStatus,
   getEmployeeTaskStatusOptions,
 } from "../src/lib/employee-tasks";
 import { canEditTask, canViewTask } from "../src/lib/permissions";
@@ -24,6 +25,17 @@ const employee: User = {
   lastLoginAt: null,
   createdAt: now,
   updatedAt: now,
+};
+
+const supervisor: User = {
+  ...employee,
+  id: "supervisor-operations",
+  fullName: "مشرف التشغيل",
+  email: "operations.supervisor@example.com",
+  username: "operations-supervisor",
+  role: "department_supervisor",
+  departmentId: "operations",
+  departmentIds: ["operations"],
 };
 
 function task(overrides: Partial<Task> = {}): Task {
@@ -56,6 +68,24 @@ test("الموظف يرى المهمة المسندة فقط ولا يمتلك �
   assert.equal(canViewTask(employee, task()), true);
   assert.equal(canViewTask(employee, task({ assigneeIds: ["another-user"] })), false);
   assert.equal(canEditTask(employee, task()), false);
+});
+
+test("المشرف ينفذ مهمة مسندة من قسم آخر دون أن يديرها", () => {
+  const crossDepartmentTask = task({
+    departmentId: "marketing",
+    assigneeIds: [supervisor.id],
+  });
+
+  assert.equal(canViewTask(supervisor, crossDepartmentTask), true);
+  assert.equal(canEditTask(supervisor, crossDepartmentTask), false);
+  assert.equal(
+    canTaskExecutorUpdateStatus(supervisor, crossDepartmentTask, "in_progress"),
+    true,
+  );
+  assert.equal(
+    canTaskExecutorUpdateStatus(supervisor, crossDepartmentTask, "cancelled"),
+    false,
+  );
 });
 
 test("انتقالات حالة الموظف محصورة في البدء والتعليق والإكمال", () => {
@@ -210,4 +240,43 @@ test("تفاصيل المهمة تعرض الخط الزمني وتسجل أول
   assert.match(tasksModule, /recordTaskFirstView\(taskId\)/);
   assert.match(tasksModule, /event\.eventType === "first_viewed"/);
   assert.match(tasksModule, /يعرض إسنادك وإجراءاتك الشخصية فقط/);
+});
+
+test("ترحيل منفذ المهمة يفصل بين إدارة القسم والتنفيذ الشخصي", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202608010001_supervisor_task_execution.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+
+  assert.match(migration, /current_profile_role\(\) in \('employee', 'department_supervisor'\)/);
+  assert.match(migration, /can_read_assigned_task_department/);
+  assert.match(migration, /can_executor_read_task_profile/);
+  assert.match(migration, /profile_id = auth\.uid\(\)/);
+  assert.match(migration, /employee_set_assigned_task_status/);
+  assert.match(migration, /employee_start_task_timer/);
+  assert.match(migration, /record_task_first_view/);
+  assert.doesNotMatch(
+    migration,
+    /grant (insert|update|delete) on (table )?public\.tasks to authenticated/i,
+  );
+});
+
+test("واجهة المشرف تفصل مهامه الشخصية عن مهام قسمه", () => {
+  const workspace = readFileSync(
+    new URL("../src/features/employee/employee-workspace.tsx", import.meta.url),
+    "utf8",
+  );
+  const shell = readFileSync(
+    new URL("../src/components/layout/app-shell.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(workspace, /task\.assigneeIds\.includes\(currentUser\.id\)/);
+  assert.match(workspace, /مساحتك التنفيذية كمشرف/);
+  assert.match(workspace, /صلاحية الإدارة تبقى محصورة في قسمك/);
+  assert.match(shell, /supervisorExecutionNav/);
+  assert.match(shell, /href: "\/my-tasks"/);
 });

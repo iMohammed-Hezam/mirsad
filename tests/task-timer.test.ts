@@ -47,6 +47,36 @@ test("السماح بالمؤقت يحتاج المفتاحين ومهمة مس�
   );
 });
 
+test("المشرف يستخدم المؤقت عندما تكون المهمة مسندة إليه شخصيًا", () => {
+  const seed = createSeedData(new Date("2026-07-21T12:00:00+03:00"));
+  const supervisor = seed.users.find(
+    (user) => user.role === "department_supervisor",
+  )!;
+  const assignedTask = {
+    ...seed.tasks[0],
+    assigneeIds: [supervisor.id],
+    status: "in_progress" as const,
+    timerEnabled: true,
+  };
+
+  assert.equal(
+    canUseTaskTimer(
+      { ...seed.settings, taskTimerEnabled: true },
+      { ...supervisor, taskTimerEnabled: true },
+      assignedTask,
+    ),
+    true,
+  );
+  assert.equal(
+    canUseTaskTimer(
+      { ...seed.settings, taskTimerEnabled: true },
+      { ...supervisor, taskTimerEnabled: true },
+      { ...assignedTask, assigneeIds: [] },
+    ),
+    false,
+  );
+});
+
 test("المؤقت لا يعمل لمهمة لم يفعّل المشرف توقيتها", () => {
   const seed = createSeedData(new Date("2026-07-21T12:00:00+03:00"));
   const employee = seed.users.find((user) => user.role === "employee")!;

@@ -170,7 +170,9 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
           departmentId,
           values.departmentIds,
         ),
-        taskTimerEnabled: values.role === "employee" && Boolean(values.taskTimerEnabled),
+        taskTimerEnabled:
+          (values.role === "employee" || values.role === "department_supervisor") &&
+          Boolean(values.taskTimerEnabled),
       };
       if (existing) {
         await updateUser(existing.id, payload);
@@ -251,12 +253,12 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
             ) : null}
           </div>
         ) : null}
-        {role === "employee" ? (
+        {role === "employee" || role === "department_supervisor" ? (
           <Checkbox
             {...register("taskTimerEnabled")}
             className="sm:col-span-2 border border-blue-100 bg-blue-50/50 p-4"
-            label="السماح للموظف باستخدام مؤقت المهام"
-            description="يعمل فقط عندما يكون المفتاح الرئيسي للمؤقت مفعّلًا من إعدادات النظام."
+            label="السماح للمستخدم باستخدام مؤقت المهام"
+            description="يعمل للمهام المسندة شخصيًا للموظف أو المشرف، بعد تفعيل المفتاح الرئيسي."
           />
         ) : null}
         <div className="sm:col-span-2 mt-2 flex justify-end gap-2"><Button variant="outline" onClick={() => onOpenChange(false)}>إلغاء</Button><Button type="submit" loading={isSubmitting} leadingIcon={<Save className="h-4 w-4" />}>{existing ? "حفظ التعديلات" : "إضافة المستخدم"}</Button></div>
@@ -523,7 +525,7 @@ export function UsersAdminPage() {
       accessorKey: "taskTimerEnabled",
       header: "مؤقت المهام",
       cell: ({ row }) =>
-        row.original.role === "employee" ? (
+        row.original.role === "employee" || row.original.role === "department_supervisor" ? (
           <Badge variant={row.original.taskTimerEnabled && settings.taskTimerEnabled ? "green" : row.original.taskTimerEnabled ? "amber" : "neutral"} dot>
             {row.original.taskTimerEnabled
               ? settings.taskTimerEnabled
@@ -563,7 +565,7 @@ export function UsersAdminPage() {
             </span>
             <div>
               <p className="text-sm font-black text-[#123F5D]">المفتاح الرئيسي لمؤقت المهام</p>
-              <p className="mt-1 text-xs leading-5 text-slate-500">{settings.taskTimerEnabled ? "المؤقت متاح الآن للموظفين المفعّلين أدناه فقط." : "المؤقت مخفي عن جميع الموظفين حاليًا. يمكنك تجهيزه لكل موظف قبل تشغيله."}</p>
+              <p className="mt-1 text-xs leading-5 text-slate-500">{settings.taskTimerEnabled ? "المؤقت متاح الآن للموظفين والمشرفين المفعّلين أدناه فقط." : "المؤقت مخفي عن جميع المنفذين حاليًا. يمكنك تجهيزه لكل مستخدم قبل تشغيله."}</p>
             </div>
           </div>
           <Button
@@ -615,14 +617,14 @@ export function UsersAdminPage() {
                 onClick={() => { const selected = actionsUser; setActionsUser(null); setRecoveryUser(selected); }}
               />
             ) : null}
-            {actionsUser.role === "employee" ? (
+            {actionsUser.role === "employee" || actionsUser.role === "department_supervisor" ? (
               <UserActionOption
                 icon={actionsUser.taskTimerEnabled ? <TimerOff className="h-4.5 w-4.5" /> : <Timer className="h-4.5 w-4.5" />}
                 title={actionsUser.taskTimerEnabled ? "إيقاف مؤقت المهام" : "تفعيل مؤقت المهام"}
                 description={actionsUser.taskTimerEnabled
-                  ? "إيقاف المؤقت لهذا الموظف وإغلاق أي جلسة وقت مفتوحة."
+                  ? "إيقاف المؤقت لهذا المستخدم وإغلاق أي جلسة وقت مفتوحة."
                   : settings.taskTimerEnabled
-                    ? "السماح للموظف بتوقيت مهامه المسندة."
+                    ? "السماح للمستخدم بتوقيت مهامه المسندة شخصيًا."
                     : "سيصبح متاحًا بعد تشغيل المفتاح الرئيسي من إعدادات النظام."}
                 tone={actionsUser.taskTimerEnabled ? "red" : "green"}
                 disabled={!actionsUser.isActive}
@@ -631,7 +633,7 @@ export function UsersAdminPage() {
                   setActionsUser(null);
                   try {
                     await updateUser(selected.id, { taskTimerEnabled: !selected.taskTimerEnabled });
-                    toast.success(selected.taskTimerEnabled ? "تم إيقاف المؤقت للموظف" : "تم تفعيل المؤقت للموظف");
+                    toast.success(selected.taskTimerEnabled ? "تم إيقاف المؤقت للمستخدم" : "تم تفعيل المؤقت للمستخدم");
                   } catch (error) {
                     toast.error(error instanceof Error ? error.message : "تعذر تحديث المؤقت");
                   }

@@ -133,6 +133,12 @@ export function canCreateGoalInDepartment(
 export function canViewTask(user: User | null | undefined, task: Task): boolean {
   if (!hasPermission(user, "tasks:view") || task.deletedAt !== null) return false;
   if (user?.role === "employee") return task.assigneeIds.includes(user.id);
+  if (
+    user?.role === "department_supervisor" &&
+    task.assigneeIds.includes(user.id)
+  ) {
+    return true;
+  }
   return canAccessDepartment(user, task.departmentId);
 }
 

@@ -5,6 +5,7 @@ import type {
   TaskTimeEntry,
   User,
 } from "@/types";
+import { isTaskExecutor } from "@/lib/employee-tasks";
 
 export function canUseTaskTimer(
   settings: Pick<SystemSettings, "taskTimerEnabled">,
@@ -13,8 +14,7 @@ export function canUseTaskTimer(
 ): boolean {
   return Boolean(
     settings.taskTimerEnabled &&
-      user?.isActive &&
-      user.role === "employee" &&
+      isTaskExecutor(user) &&
       user.taskTimerEnabled &&
       task.timerEnabled &&
       task.assigneeIds.includes(user.id) &&

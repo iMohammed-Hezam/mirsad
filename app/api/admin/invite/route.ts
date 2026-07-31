@@ -248,7 +248,9 @@ export async function POST(request: Request): Promise<NextResponse> {
         role: input.role,
         department_id: departmentId,
         is_active: true,
-        task_timer_enabled: input.role === "employee" && input.taskTimerEnabled,
+        task_timer_enabled:
+          (input.role === "employee" || input.role === "department_supervisor") &&
+          input.taskTimerEnabled,
       },
       { onConflict: "id" },
     );
@@ -298,7 +300,9 @@ export async function POST(request: Request): Promise<NextResponse> {
           role: input.role,
           departmentId,
           departmentIds,
-          taskTimerEnabled: input.role === "employee" && input.taskTimerEnabled,
+          taskTimerEnabled:
+            (input.role === "employee" || input.role === "department_supervisor") &&
+            input.taskTimerEnabled,
         },
       },
       { status: 201 },

@@ -35,8 +35,9 @@ import {
 } from "@/components/ui";
 import { formatArabicDate, toISODate } from "@/lib/date-utils";
 import {
-  canEmployeeUpdateTaskStatus,
-  getEmployeeTaskStatusOptions,
+  canTaskExecutorUpdateStatus,
+  getTaskExecutorStatusOptions,
+  isTaskExecutor,
 } from "@/lib/employee-tasks";
 import {
   canUseTaskTimer,
@@ -111,7 +112,7 @@ export function TaskTimerPanel({ task }: { task: Task }) {
       <CardHeader className="flex-row items-center justify-between">
         <div>
           <CardTitle>مؤقت تنفيذ المهمة</CardTitle>
-          <p className="mt-1 text-xs text-slate-400">يسجل وقت العمل الفعلي لهذا الموظف فقط.</p>
+          <p className="mt-1 text-xs text-slate-400">يسجل وقت العمل الفعلي للمنفذ الحالي فقط.</p>
         </div>
         <Badge variant={running ? "green" : activePause ? "amber" : "neutral"} dot>
           {timerLabel}
@@ -149,7 +150,7 @@ export function TaskTimerPanel({ task }: { task: Task }) {
             </div>
           </div>
         ) : (
-          <p className="mt-3 text-center text-[11px] text-slate-400">لم يحدد المشرف مدة متوقعة لهذه المهمة.</p>
+          <p className="mt-3 text-center text-[11px] text-slate-400">لم تُحدد مدة متوقعة لهذه المهمة.</p>
         )}
         <p className="mt-4 text-center text-[11px] leading-5 text-slate-400">
           يتحكم زر حالة المهمة بالمؤقت تلقائيًا: البدء والاستئناف يشغلانه، والتعليق أو الإكمال يوقفانه.
@@ -188,18 +189,16 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
   const running = entries.some((entry) => !entry.stoppedAt);
   const activePause = pauses.some((pause) => !pause.endedAt);
   const timerWorkflow = canUseTaskTimer(settings, currentUser, task);
-  const isAssignedEmployee = Boolean(
-    currentUser?.isActive &&
-      currentUser.role === "employee" &&
-      task.assigneeIds.includes(currentUser.id),
+  const isAssignedExecutor = Boolean(
+    isTaskExecutor(currentUser) && task.assigneeIds.includes(currentUser.id),
   );
   const terminal = ["completed", "not_completed", "cancelled"].includes(task.status);
-  const options: TaskStatus[] = timerWorkflow && isAssignedEmployee
+  const options: TaskStatus[] = timerWorkflow && isAssignedExecutor
     ? running
       ? ["on_hold", "completed"]
       : ["in_progress", "completed"]
-    : getEmployeeTaskStatusOptions(task).filter((status) =>
-        canEmployeeUpdateTaskStatus(currentUser, task, status),
+    : getTaskExecutorStatusOptions(task).filter((status) =>
+        canTaskExecutorUpdateStatus(currentUser, task, status),
       );
 
   if (!options.length && terminal) {
@@ -307,7 +306,7 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
             </Button>
           );
         })}
-        {isAssignedEmployee && !terminal ? (
+        {isAssignedExecutor && !terminal ? (
           <Button
             size={compact ? "sm" : "md"}
             variant="danger"
@@ -520,32 +519,46 @@ export function EmployeeDashboard() {
 }
 
 export function MyTasksPage() {
-  const { tasks } = useData();
+  const { currentUser, tasks } = useData();
   const [filter, setFilter] = useState<TaskFilter>("all");
   const today = toISODate(new Date());
   const weekEnd = toISODate(addDays(new Date(), 7));
+  const assignedTasks = useMemo(
+    () => currentUser
+      ? tasks.filter((task) => task.assigneeIds.includes(currentUser.id))
+      : [],
+    [currentUser, tasks],
+  );
 
-  const visible = useMemo(() => tasks.filter((task) => {
+  const visible = useMemo(() => assignedTasks.filter((task) => {
     if (filter === "today") return task.plannedDate === today || task.dueDate === today;
     if (filter === "upcoming") return task.dueDate > today && task.dueDate <= weekEnd && !["completed", "not_completed", "cancelled"].includes(task.status);
     if (filter === "overdue") return task.status === "overdue";
     if (filter === "completed") return task.status === "completed";
     if (filter === "not_completed") return task.status === "not_completed";
     return true;
-  }).sort((a, b) => a.dueDate.localeCompare(b.dueDate)), [filter, tasks, today, weekEnd]);
+  }).sort((a, b) => a.dueDate.localeCompare(b.dueDate)), [assignedTasks, filter, today, weekEnd]);
 
   const counts: Record<TaskFilter, number> = {
-    all: tasks.length,
-    today: tasks.filter((task) => task.plannedDate === today || task.dueDate === today).length,
-    upcoming: tasks.filter((task) => task.dueDate > today && task.dueDate <= weekEnd && !["completed", "not_completed", "cancelled"].includes(task.status)).length,
-    overdue: tasks.filter((task) => task.status === "overdue").length,
-    completed: tasks.filter((task) => task.status === "completed").length,
-    not_completed: tasks.filter((task) => task.status === "not_completed").length,
+    all: assignedTasks.length,
+    today: assignedTasks.filter((task) => task.plannedDate === today || task.dueDate === today).length,
+    upcoming: assignedTasks.filter((task) => task.dueDate > today && task.dueDate <= weekEnd && !["completed", "not_completed", "cancelled"].includes(task.status)).length,
+    overdue: assignedTasks.filter((task) => task.status === "overdue").length,
+    completed: assignedTasks.filter((task) => task.status === "completed").length,
+    not_completed: assignedTasks.filter((task) => task.status === "not_completed").length,
   };
+  const isSupervisor = currentUser?.role === "department_supervisor";
 
   return (
     <div>
-      <PageHeader eyebrow="مساحة الموظف" title="مهامي" description="كل ما أُسند إليك، مع إمكانية بدء التنفيذ أو التعليق أو الإكمال فقط." icon={ListChecks} />
+      <PageHeader
+        eyebrow={isSupervisor ? "مساحتك التنفيذية كمشرف" : "مساحة الموظف"}
+        title="مهامي"
+        description={isSupervisor
+          ? "المهام المسندة إليك شخصيًا فقط، بما فيها المهام الواردة من أقسام أخرى. صلاحية الإدارة تبقى محصورة في قسمك."
+          : "كل ما أُسند إليك، مع إمكانية بدء التنفيذ أو التعليق أو الإكمال فقط."}
+        icon={ListChecks}
+      />
       <div className="mb-5 flex flex-wrap gap-2">
         {FILTERS.map((item) => (
           <button key={item.id} type="button" onClick={() => setFilter(item.id)} className={`focus-ring rounded-xl px-4 py-2.5 text-xs font-bold transition ${filter === item.id ? "bg-[#123F5D] text-white shadow-sm" : "border border-slate-200 bg-white text-slate-500 hover:border-blue-200"}`}>
