@@ -36,6 +36,7 @@ import {
   type GoalTrendData,
   type TaskStatusData,
 } from "@/features/dashboard/charts";
+import { LiveExecutionPanel } from "@/features/dashboard/live-execution-panel";
 import { ARABIC_MONTHS, formatArabicDate } from "@/lib/date-utils";
 import {
   getMonthWeekPeriod,
@@ -396,6 +397,12 @@ export function ManagementDashboard() {
           <StatCard label="الإنجاز في الموعد" value={`${percent(onTimeCompleted.length, taskCompleted.length)}٪`} icon={CalendarCheck2} tone="green" trend={2} />
         </div>
       </section>
+
+      <LiveExecutionPanel
+        tasks={visibleTasks}
+        showDepartment
+        description="متابعة التنفيذ الحي عبر جميع الأقسام ضمن الفلاتر الحالية، مع إظهار الموظف والمهمة والقسم."
+      />
 
       {visibleNonCompletionReports.length ? (
         <section className="mt-7">

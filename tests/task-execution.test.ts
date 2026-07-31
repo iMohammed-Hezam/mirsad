@@ -142,8 +142,16 @@ test("واجهتا المشرف تميزان المؤقت الفعلي عن ال
     new URL("../src/features/tasks/tasks-module.tsx", import.meta.url),
     "utf8",
   );
+  const liveExecutionPanel = readFileSync(
+    new URL("../src/features/dashboard/live-execution-panel.tsx", import.meta.url),
+    "utf8",
+  );
   const departmentDashboard = readFileSync(
     new URL("../src/features/dashboard/department-dashboard.tsx", import.meta.url),
+    "utf8",
+  );
+  const managementDashboard = readFileSync(
+    new URL("../src/features/dashboard/management-dashboard.tsx", import.meta.url),
     "utf8",
   );
   const provider = readFileSync(
@@ -153,9 +161,14 @@ test("واجهتا المشرف تميزان المؤقت الفعلي عن ال
 
   assert.match(taskDetails, /التنفيذ الآن ومدة العمل/);
   assert.match(taskDetails, /ليست وقت عمل صافيًا/);
-  assert.match(departmentDashboard, /التنفيذ الآن/);
-  assert.match(departmentDashboard, /مؤقت يعمل الآن/);
-  assert.match(departmentDashboard, /مهام بدون مؤقت/);
+  assert.match(liveExecutionPanel, /التنفيذ الآن/);
+  assert.match(liveExecutionPanel, /مؤقت يعمل الآن/);
+  assert.match(liveExecutionPanel, /مهام بدون مؤقت/);
+  assert.match(liveExecutionPanel, /showDepartment/);
+  assert.match(departmentDashboard, /<LiveExecutionPanel tasks=\{departmentTasks\}/);
+  assert.match(managementDashboard, /<LiveExecutionPanel/);
+  assert.match(managementDashboard, /showDepartment/);
+  assert.match(managementDashboard, /tasks=\{visibleTasks\}/);
   assert.match(provider, /background: true/);
   assert.match(provider, /30_000/);
 });
