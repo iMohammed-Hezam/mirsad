@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Cairo } from "next/font/google";
 import { headers } from "next/headers";
+import { EnvironmentBadge } from "@/components/environment-badge";
 import { AppProviders } from "@/components/providers";
 import "./globals.css";
 
@@ -41,7 +42,10 @@ export default function RootLayout({
   return (
     <html lang="ar" dir="rtl" suppressHydrationWarning>
       <body className={`${cairo.variable} antialiased`}>
-        <AppProviders>{children}</AppProviders>
+        <AppProviders>
+          <EnvironmentBadge />
+          {children}
+        </AppProviders>
       </body>
     </html>
   );

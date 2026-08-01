@@ -5,6 +5,8 @@
 - `mock`: نموذج تجريبي يعمل محليًا ويحفظ التعديلات في `localStorage`.
 - `supabase`: تسجيل دخول وجلسات وقراءة وكتابة فعلية عبر Supabase، مع تطبيق الصلاحيات بواسطة RLS ومسار خادمي آمن لدعوة المستخدمين.
 
+> مسار البيئات والنشر الآمن موثق في [docs/ENVIRONMENTS.md](docs/ENVIRONMENTS.md). أوامر قاعدة البيانات العامة معطلة؛ استخدم أوامر Staging المحمية فقط بعد إنشاء مشروع `mirsad-staging` مستقل.
+
 ## المتطلبات
 
 - Node.js `22.13` أو أحدث.
@@ -95,22 +97,23 @@ supabase/verify_runtime_alignment.sql  فحص قراءة فقط بعد التر�
 
 ### 1. ربط Supabase وتطبيق الترحيلات
 
-الطريقة الموصى بها هي Supabase CLI. تُنفذ خطوتا تسجيل الدخول والربط مرة واحدة فقط:
+أوامر قاعدة البيانات العامة محظورة عمدًا في هذا الفرع. لا يستخدم المشروع الربط الضمني `supabase link` عند تشغيل أوامر Staging، بل يطلب رابط قاعدة بيانات صريحًا ويتحقق أولًا أن اسم المشروع الفعلي هو `mirsad-staging`.
+
+بعد إنشاء مشروع Supabase مستقل للـStaging وملء ملف `.env.staging.local`، استخدم فقط:
 
 ```bash
-npx supabase login
-npx supabase link --project-ref YOUR_PROJECT_REF
+npm run db:staging:status  # يتحقق من الهدف ثم يعرض حالة الترحيلات
+npm run db:staging:check   # يتحقق من الهدف ثم يعاين الترحيلات
+
+# يتطلب تأكيدًا صريحًا قبل تطبيق أي ترحيل:
+export ALLOW_STAGING_MIGRATIONS=YES_I_CONFIRM_STAGING
+npm run db:staging:push
+
+# بيانات تجريبية وهمية فقط بعد اكتمال الترحيلات:
+npm run db:staging:seed
 ```
 
-بعد الربط، تُدار كل التحديثات من مجلد `supabase/migrations` بهذه الأوامر:
-
-```bash
-npm run db:status  # مقارنة سجل الترحيلات المحلية والبعيدة
-npm run db:check   # معاينة ما سيطبق دون تغيير قاعدة البيانات
-npm run db:push    # تطبيق الترحيلات الجديدة فقط
-```
-
-> ملاحظة: مشروع `mirsad-production` في نسخة العمل الحالية مربوط بالفعل، وتُطبق الترحيلات الجديدة بواسطة `npm run db:push` من المشروع. لا تُعد خطوة `login` أو `link` ما دام الربط يعمل، ولا تحتاج إلى نسخ SQL يدويًا لكل تحديث.
+أما `npm run db:status` و`npm run db:check` و`npm run db:push` فهي محظورة، ولا تُشغّل أي أمر بعيد. راجع [دليل البيئات](docs/ENVIRONMENTS.md) قبل أي عملية قاعدة بيانات.
 
 #### SQL Editor كخيار احتياطي لمشروع جديد
 
@@ -221,10 +224,16 @@ SUPABASE_SECRET_KEY=sb_secret_REPLACE_ME
 
 يدعم الكود أيضًا اسمي `NEXT_PUBLIC_SUPABASE_ANON_KEY` و`SUPABASE_SERVICE_ROLE_KEY` للمشاريع القديمة، لكن المفاتيح الحديثة هي الاختيار الافتراضي.
 
-أعد تشغيل الخادم بعد أي تغيير لمتغيرات `NEXT_PUBLIC_*`:
+أعد تشغيل الخادم بعد أي تغيير لمتغيرات `NEXT_PUBLIC_*`. وضع التطوير المحلي الآمن يستخدم Mock ولا يقرأ اتصال Supabase:
 
 ```bash
 npm run dev
+```
+
+ولاختبار Staging محليًا بعد إنشاء مشروعه المستقل وملء `.env.staging.local`:
+
+```bash
+npm run dev:staging
 ```
 
 ثم افتح `/login` وسجّل الدخول بالحساب الحقيقي الذي أنشأته في Supabase.
@@ -315,26 +324,28 @@ select cron.schedule(
 
 ## النشر على Vercel
 
-المشروع قابل للبناء كـNext.js قياسي على Vercel، بينما يستخدم أمر `npm run build` محليًا أداة Vinext الخاصة ببيئة المعاينة. لذلك اتبع الإعدادات التالية عند إنشاء مشروع Vercel:
+المشروع قابل للبناء كـNext.js قياسي على Vercel، بينما يستخدم أمر `npm run build` محليًا أداة Vinext الخاصة ببيئة المعاينة الآمنة. لا تربط Vercel بقاعدة Production من فروع التجربة. راجع [دليل البيئات](docs/ENVIRONMENTS.md) قبل إنشاء المشروع:
 
 1. ارفع المشروع إلى مستودع Git خاص واربطه بمشروع جديد في Vercel.
 2. اختر Framework Preset: `Next.js`، وإصدار Node.js: `22.x`.
 3. اجعل Install Command هو `npm install`.
-4. تجاوز Build Command إلى `npx next build`، واترك Output Directory فارغًا ليستخدم Vercel مجلد `.next` تلقائيًا.
-5. أضف في `Settings > Environment Variables` القيم الخمس التالية لبيئة Production:
+4. استخدم Build Command: `npm run build:vercel`، واترك Output Directory فارغًا ليستخدم Vercel مجلد `.next` تلقائيًا.
+5. لنسخة Staging أضف في `Settings > Environment Variables` قيم مشروع `mirsad-staging` المستقل فقط:
 
    ```dotenv
+   NEXT_PUBLIC_APP_ENV=staging
    NEXT_PUBLIC_DATA_MODE=supabase
-   NEXT_PUBLIC_APP_URL=https://YOUR_DOMAIN
-   NEXT_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
+   NEXT_PUBLIC_APP_URL=https://YOUR_STAGING_DOMAIN
+   NEXT_PUBLIC_SUPABASE_URL=https://YOUR_STAGING_PROJECT_REF.supabase.co
    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_ME
    SUPABASE_SECRET_KEY=sb_secret_REPLACE_ME
+   STAGING_SUPABASE_PROJECT_REF=YOUR_STAGING_PROJECT_REF
    ```
 
-6. ضع قيمًا منفصلة لبيئة Preview إذا كنت ستختبرها هناك. لا تستخدم قاعدة الإنتاج في Preview إلا بقرار واضح؛ يفضّل مشروع Supabase مستقل للاختبار.
-7. انشر التطبيق، ثم حدّث `NEXT_PUBLIC_APP_URL` إلى رابط الإنتاج النهائي وأعد النشر لأن متغيرات `NEXT_PUBLIC_*` تُضمّن وقت البناء.
-8. في Supabase `Authentication > URL Configuration` اجعل Site URL هو نطاق الإنتاج، وأضف `https://YOUR_DOMAIN/auth/callback` إلى Redirect URLs. استخدم رابطًا دقيقًا للإنتاج، ويمكن إضافة نمط Vercel Preview فقط عند الحاجة.
-9. اختبر: تسجيل الدخول، إرسال دعوة، تعيين كلمة المرور من الرابط، إنشاء هدف ومهمة، وصلاحيات المشرف والموظف.
+6. لا تضع `STAGING_DATABASE_URL` أو `STAGING_SUPABASE_SECRET_KEY` أو `STAGING_DEMO_DEFAULT_PASSWORD` في Vercel؛ هذه متغيرات محلية لأوامر الترحيل والـSeed فقط.
+7. بعد النشر المصرح به، حدّث `NEXT_PUBLIC_APP_URL` إلى رابط Staging النهائي وأعد النشر لأن متغيرات `NEXT_PUBLIC_*` تُضمّن وقت البناء.
+8. في مشروع Supabase Staging فقط، أضف رابط التطبيق و`/auth/callback` إلى `Authentication > URL Configuration`.
+9. اختبر تسجيل الدخول والدعوات والصلاحيات على بيانات Staging التجريبية قبل اعتماد أي دمج إلى `main`.
 
 تغييرات متغيرات Vercel لا تؤثر على نشر سابق؛ يجب تنفيذ Redeploy بعد التعديل.
 
