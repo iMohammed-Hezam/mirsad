@@ -252,7 +252,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 8,
+    schemaVersion: 9,
     users: [],
     departments: [],
     goals: [],

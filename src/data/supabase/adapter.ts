@@ -443,7 +443,7 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 8,
+      schemaVersion: 9,
       currentUser,
       users,
       departments: departmentRows.map(mapDepartmentRow),
@@ -492,6 +492,7 @@ export class SupabaseDataAdapter {
       slug: requestedSlug || generatedSlug(),
       description: input.description?.trim() || null,
       color: input.color ?? null,
+      supervision_mode: input.supervisionMode ?? "single",
       is_active: input.isActive ?? true,
       display_order: displayOrder,
     };
@@ -517,6 +518,7 @@ export class SupabaseDataAdapter {
     }
     if (input.description !== undefined) payload.description = input.description.trim() || null;
     if (input.color !== undefined) payload.color = input.color || null;
+    if (input.supervisionMode !== undefined) payload.supervision_mode = input.supervisionMode;
     if (input.isActive !== undefined) payload.is_active = input.isActive;
     if (input.displayOrder !== undefined) payload.display_order = input.displayOrder;
 

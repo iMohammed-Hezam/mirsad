@@ -17,7 +17,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 export const DEMO_PASSWORDS = {
   admin: "Admin123!",
@@ -297,6 +297,7 @@ function createDepartments(createdAt: string): Department[] {
     slug: blueprint.slug,
     description: blueprint.description,
     color: blueprint.color,
+    supervisionMode: "single",
     isActive: true,
     displayOrder: index + 1,
     createdAt,

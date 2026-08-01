@@ -74,6 +74,7 @@ export function mapDepartmentRow(row: DepartmentRow): Department {
     slug: row.slug,
     description: row.description ?? undefined,
     color: row.color ?? undefined,
+    supervisionMode: row.supervision_mode ?? "single",
     isActive: row.is_active,
     displayOrder: row.display_order,
     createdAt: row.created_at,

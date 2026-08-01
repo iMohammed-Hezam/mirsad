@@ -25,6 +25,7 @@ const department: DepartmentRow = {
   slug: "technology",
   description: "الأنظمة",
   color: "#2F80ED",
+  supervision_mode: "single",
   is_active: true,
   display_order: 1,
   created_at: now,

@@ -16,6 +16,7 @@ export type Json =
 
 export type AppRole = "admin" | "management" | "department_supervisor" | "employee";
 export type AssigneeVisibility = "department_only" | "all_active_users";
+export type DepartmentSupervisionModeRow = "single" | "multiple";
 export type GoalTypeRow = "annual" | "quarterly" | "monthly" | "weekly";
 export type GoalStatusRow =
   | "in_progress"
@@ -53,6 +54,7 @@ export type DepartmentRow = {
   slug: string;
   description: string | null;
   color: string | null;
+  supervision_mode: DepartmentSupervisionModeRow;
   is_active: boolean;
   display_order: number;
   created_at: string;

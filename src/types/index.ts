@@ -76,12 +76,17 @@ export const DATA_MODES = ["mock", "supabase"] as const;
 export type DataMode = (typeof DATA_MODES)[number];
 export type ConnectionStatus = "local" | "connected" | "not_configured" | "error";
 
+export const DEPARTMENT_SUPERVISION_MODES = ["single", "multiple"] as const;
+export type DepartmentSupervisionMode = (typeof DEPARTMENT_SUPERVISION_MODES)[number];
+
 export interface Department {
   id: string;
   name: string;
   slug: string;
   description?: string;
   color?: string;
+  /** يحدد هل القسم مصمم لمشرف واحد أم يسمح بعدة مشرفين. */
+  supervisionMode: DepartmentSupervisionMode;
   isActive: boolean;
   displayOrder: number;
   createdAt: string;
@@ -368,7 +373,7 @@ export type UpdateUserInput = Partial<
 
 export type CreateDepartmentInput = Pick<Department, "name"> &
   Partial<
-    Pick<Department, "slug" | "description" | "color" | "displayOrder" | "isActive">
+    Pick<Department, "slug" | "description" | "color" | "supervisionMode" | "displayOrder" | "isActive">
   >;
 
 export type UpdateDepartmentInput = Partial<

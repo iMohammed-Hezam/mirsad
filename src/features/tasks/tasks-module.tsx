@@ -68,6 +68,7 @@ import {
 } from "@/lib/calculations";
 import { canEditTask, hasPermission } from "@/lib/permissions";
 import { isTaskExecutor } from "@/lib/employee-tasks";
+import { resolveDepartmentSupervisor } from "@/lib/department-supervision";
 import { EmployeeTaskStatusActions, TaskTimerPanel } from "@/features/employee/employee-workspace";
 import {
   formatTrackedDuration,
@@ -918,12 +919,25 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       user.role === "employee" &&
       user.departmentIds.includes(departmentId),
   );
-  const externalSupervisors = users.filter(
-    (user) =>
-      user.isActive &&
-      user.role === "department_supervisor" &&
-      user.departmentIds.includes(executingDepartmentId ?? ""),
+  const selectedExecutingDepartment = departments.find(
+    (department) => department.id === executingDepartmentId,
   );
+  const externalSupervisors = useMemo(
+    () =>
+      users.filter(
+        (user) =>
+          user.isActive &&
+          user.role === "department_supervisor" &&
+          user.departmentIds.includes(executingDepartmentId ?? ""),
+      ),
+    [executingDepartmentId, users],
+  );
+  const externalSupervisorIds = externalSupervisors.map((user) => user.id).join(",");
+  const supervisorResolution = resolveDepartmentSupervisor(
+    selectedExecutingDepartment,
+    externalSupervisors,
+  );
+  const showExternalSupervisorPicker = supervisorResolution.state === "selection_required";
 
   useEffect(() => {
     if (!guidedAssignment || !currentUser) return;
@@ -938,10 +952,25 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   }, [currentUser, employeeAssigneeId, executionMode, guidedAssignment, responsibleSupervisorId, setValue]);
 
   useEffect(() => {
-    if (guidedAssignment && executionMode === "supervisor") {
-      setValue("responsibleSupervisorId", "", { shouldDirty: true });
+    if (!guidedAssignment || executionMode !== "supervisor") return;
+    if (supervisorResolution.state === "automatic") {
+      setValue("responsibleSupervisorId", supervisorResolution.supervisorId, {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+      return;
     }
-  }, [executingDepartmentId, executionMode, guidedAssignment, setValue]);
+    if (
+      responsibleSupervisorId &&
+      (supervisorResolution.state !== "selection_required" ||
+        !externalSupervisors.some((user) => user.id === responsibleSupervisorId))
+    ) {
+      setValue("responsibleSupervisorId", "", {
+        shouldDirty: true,
+        shouldValidate: true,
+      });
+    }
+  }, [executionMode, externalSupervisorIds, externalSupervisors, guidedAssignment, responsibleSupervisorId, setValue, supervisorResolution.state, supervisorResolution.supervisorId]);
 
   useEffect(() => {
     if (guidedAssignment) return;
@@ -1083,12 +1112,22 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                           {departments.filter((department) => department.isActive && department.id !== departmentId).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
                         </Select>
                       </FormField>
-                      <FormField label="المشرف المستلم" required error={errors.responsibleSupervisorId?.message}>
-                        <Select {...register("responsibleSupervisorId")} invalid={Boolean(errors.responsibleSupervisorId)} disabled={!executingDepartmentId}>
-                          <option value="">اختر المشرف</option>
-                          {externalSupervisors.map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
-                        </Select>
-                      </FormField>
+                      {!executingDepartmentId ? (
+                        <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-400">اختر القسم أولًا ليحدد النظام المشرف المستلم.</div>
+                      ) : externalSupervisors.length === 0 ? (
+                        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold leading-6 text-red-600">لا يوجد مشرف فعال لهذا القسم. راجع إدارة المستخدمين قبل الإسناد.</div>
+                      ) : externalSupervisors.length === 1 ? (
+                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs leading-6 text-emerald-700"><span className="font-black">المشرف المستلم تلقائيًا:</span> {externalSupervisors[0].fullName}</div>
+                      ) : showExternalSupervisorPicker ? (
+                        <FormField label="المشرف المستلم" required error={errors.responsibleSupervisorId?.message}>
+                          <Select {...register("responsibleSupervisorId")} invalid={Boolean(errors.responsibleSupervisorId)}>
+                            <option value="">اختر المشرف</option>
+                            {externalSupervisors.map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
+                          </Select>
+                        </FormField>
+                      ) : (
+                        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold leading-6 text-amber-700">يوجد أكثر من مشرف فعال، لكن القسم مضبوط على «مشرف واحد». عدّل نظام الإشراف من إدارة الأقسام.</div>
+                      )}
                     </div>
                   ) : null}
                 </div>

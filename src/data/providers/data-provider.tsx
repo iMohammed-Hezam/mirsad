@@ -116,7 +116,7 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7 || candidate.schemaVersion === 8) &&
+    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7 || candidate.schemaVersion === 8 || candidate.schemaVersion === 9) &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -159,7 +159,11 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   }));
   return {
     ...store,
-    schemaVersion: 8,
+    schemaVersion: 9,
+    departments: store.departments.map((department) => ({
+      ...department,
+      supervisionMode: department.supervisionMode ?? "single",
+    })),
     users,
     goals: recalculated.goals,
     tasks: recalculated.tasks.map((task) => ({
@@ -1732,6 +1736,7 @@ export function DataProvider({
       slug,
       description: input.description?.trim(),
       color: input.color ?? "#2F80ED",
+      supervisionMode: input.supervisionMode ?? "single",
       isActive: input.isActive ?? true,
       displayOrder:
         input.displayOrder ??

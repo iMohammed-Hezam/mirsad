@@ -679,14 +679,18 @@ export function UsersAdminPage() {
   );
 }
 
-const departmentSchema = z.object({ name: z.string().trim().min(2, "اسم القسم قصير"), description: z.string().trim().optional() });
+const departmentSchema = z.object({
+  name: z.string().trim().min(2, "اسم القسم قصير"),
+  description: z.string().trim().optional(),
+  supervisionMode: z.enum(["single", "multiple"]),
+});
 type DepartmentFormValues = z.infer<typeof departmentSchema>;
 
 function DepartmentDialog({ open, onOpenChange, existing }: { open: boolean; onOpenChange: (open: boolean) => void; existing?: Department }) {
   const { createDepartment, updateDepartment } = useData();
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<DepartmentFormValues>({ resolver: zodResolver(departmentSchema), defaultValues: { name: existing?.name ?? "", description: existing?.description ?? "" } });
+  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<DepartmentFormValues>({ resolver: zodResolver(departmentSchema), defaultValues: { name: existing?.name ?? "", description: existing?.description ?? "", supervisionMode: existing?.supervisionMode ?? "single" } });
   async function submit(values: DepartmentFormValues) { try { if (existing) await updateDepartment(existing.id, values); else await createDepartment(values); toast.success(existing ? "تم تحديث القسم" : "تمت إضافة القسم"); onOpenChange(false); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر الحفظ"); } }
-  return <Modal open={open} onOpenChange={onOpenChange} title={existing ? "تعديل القسم" : "إضافة قسم"}><form onSubmit={handleSubmit(submit)} className="space-y-4"><FormField label="اسم القسم" required error={errors.name?.message}><Input {...register("name")} invalid={Boolean(errors.name)} /></FormField><FormField label="وصف مختصر" error={errors.description?.message}><Input {...register("description")} invalid={Boolean(errors.description)} /></FormField><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => onOpenChange(false)}>إلغاء</Button><Button type="submit" loading={isSubmitting}>حفظ</Button></div></form></Modal>;
+  return <Modal open={open} onOpenChange={onOpenChange} title={existing ? "تعديل القسم" : "إضافة قسم"}><form onSubmit={handleSubmit(submit)} className="space-y-4"><FormField label="اسم القسم" required error={errors.name?.message}><Input {...register("name")} invalid={Boolean(errors.name)} /></FormField><FormField label="وصف مختصر" error={errors.description?.message}><Input {...register("description")} invalid={Boolean(errors.description)} /></FormField><FormField label="نظام الإشراف" required error={errors.supervisionMode?.message} hint="عند وجود مشرف واحد يختاره النظام تلقائيًا. وعند السماح بعدة مشرفين يظهر الاختيار فقط إذا وُجد أكثر من مشرف فعال."><Select {...register("supervisionMode")} invalid={Boolean(errors.supervisionMode)}><option value="single">مشرف واحد للقسم</option><option value="multiple">السماح بأكثر من مشرف</option></Select></FormField><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => onOpenChange(false)}>إلغاء</Button><Button type="submit" loading={isSubmitting}>حفظ</Button></div></form></Modal>;
 }
 
 export function DepartmentsAdminPage() {
@@ -699,7 +703,53 @@ export function DepartmentsAdminPage() {
     <div>
       <PageHeader eyebrow="مدير النظام" title="الأقسام والهيكل التنظيمي" description="تغيير الترتيب والحالة دون حذف الأهداف أو المهام السابقة للقسم." icon={Building2} actions={<Button leadingIcon={<Plus className="h-4 w-4" />} onClick={() => setFormDepartment("new")}>إضافة قسم</Button>} />
       <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
-        {ordered.map((department, index) => <Card key={department.id} className={!department.isActive ? "opacity-65" : ""}><CardContent className="p-5"><div className="flex items-start justify-between gap-3"><div className="flex items-center gap-3"><span className="grid h-11 w-11 place-items-center rounded-xl text-white" style={{ backgroundColor: department.color ?? "#123F5D" }}><Building2 className="h-5 w-5" /></span><div><h2 className="text-sm font-black text-[#123F5D]">{department.name}</h2><Badge className="mt-1.5" variant={department.isActive ? "green" : "red"} dot>{department.isActive ? "فعال" : "معطل"}</Badge></div></div><div className="flex gap-1"><button aria-label="رفع الترتيب" className="focus-ring rounded-lg p-2 text-slate-400 hover:bg-slate-100 disabled:opacity-30" disabled={index === 0} onClick={() => move(department.id, -1)} type="button"><ArrowUp className="h-4 w-4" /></button><button aria-label="خفض الترتيب" className="focus-ring rounded-lg p-2 text-slate-400 hover:bg-slate-100 disabled:opacity-30" disabled={index === ordered.length - 1} onClick={() => move(department.id, 1)} type="button"><ArrowDown className="h-4 w-4" /></button></div></div><p className="mt-4 min-h-10 text-xs leading-5 text-slate-400">{department.description || "قسم تشغيلي ضمن الهيكل التنظيمي."}</p><div className="mt-4 grid grid-cols-3 gap-2 border-y border-slate-100 py-4 text-center"><div><p className="text-lg font-black text-[#123F5D]">{allUsers.filter((user) => user.departmentId === department.id).length}</p><p className="text-[9px] text-slate-400">مستخدمون</p></div><div><p className="text-lg font-black text-[#123F5D]">{allGoals.filter((goal) => goal.departmentId === department.id).length}</p><p className="text-[9px] text-slate-400">أهداف</p></div><div><p className="text-lg font-black text-[#123F5D]">{allTasks.filter((task) => task.departmentId === department.id).length}</p><p className="text-[9px] text-slate-400">مهام</p></div></div><div className="mt-4 flex gap-2"><Button className="flex-1" size="sm" variant="outline" leadingIcon={<Edit3 className="h-3.5 w-3.5" />} onClick={() => setFormDepartment(department)}>تعديل</Button><Button className="flex-1" size="sm" variant={department.isActive ? "danger" : "success"} onClick={() => setToggleDepartment(department)}>{department.isActive ? "تعطيل" : "تفعيل"}</Button></div></CardContent></Card>)}
+        {ordered.map((department, index) => {
+          const activeSupervisors = allUsers.filter(
+            (user) =>
+              user.isActive &&
+              user.role === "department_supervisor" &&
+              user.departmentIds.includes(department.id),
+          );
+          const configurationNeedsAttention =
+            activeSupervisors.length === 0 ||
+            (department.supervisionMode === "single" && activeSupervisors.length > 1);
+          return (
+            <Card key={department.id} className={!department.isActive ? "opacity-65" : ""}>
+              <CardContent className="p-5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <span className="grid h-11 w-11 place-items-center rounded-xl text-white" style={{ backgroundColor: department.color ?? "#123F5D" }}><Building2 className="h-5 w-5" /></span>
+                    <div>
+                      <h2 className="text-sm font-black text-[#123F5D]">{department.name}</h2>
+                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                        <Badge variant={department.isActive ? "green" : "red"} dot>{department.isActive ? "فعال" : "معطل"}</Badge>
+                        <Badge variant={department.supervisionMode === "multiple" ? "blue" : "outline"}>{department.supervisionMode === "multiple" ? "عدة مشرفين" : "مشرف واحد"}</Badge>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex gap-1">
+                    <button aria-label="رفع الترتيب" className="focus-ring rounded-lg p-2 text-slate-400 hover:bg-slate-100 disabled:opacity-30" disabled={index === 0} onClick={() => move(department.id, -1)} type="button"><ArrowUp className="h-4 w-4" /></button>
+                    <button aria-label="خفض الترتيب" className="focus-ring rounded-lg p-2 text-slate-400 hover:bg-slate-100 disabled:opacity-30" disabled={index === ordered.length - 1} onClick={() => move(department.id, 1)} type="button"><ArrowDown className="h-4 w-4" /></button>
+                  </div>
+                </div>
+                <p className="mt-4 min-h-10 text-xs leading-5 text-slate-400">{department.description || "قسم تشغيلي ضمن الهيكل التنظيمي."}</p>
+                <div className={`mt-3 rounded-xl border px-3 py-2.5 text-xs ${configurationNeedsAttention ? "border-amber-200 bg-amber-50 text-amber-700" : "border-emerald-100 bg-emerald-50 text-emerald-700"}`}>
+                  <span className="font-black">المشرفون الفعّالون: {activeSupervisors.length}</span>
+                  {activeSupervisors.length === 0 ? <span className="mr-2">— لا يمكن استقبال مهام جديدة حتى إضافة مشرف.</span> : department.supervisionMode === "single" && activeSupervisors.length > 1 ? <span className="mr-2">— غيّر النمط إلى عدة مشرفين أو راجع حساباتهم.</span> : null}
+                </div>
+                <div className="mt-4 grid grid-cols-3 gap-2 border-y border-slate-100 py-4 text-center">
+                  <div><p className="text-lg font-black text-[#123F5D]">{allUsers.filter((user) => user.departmentId === department.id).length}</p><p className="text-[9px] text-slate-400">مستخدمون</p></div>
+                  <div><p className="text-lg font-black text-[#123F5D]">{allGoals.filter((goal) => goal.departmentId === department.id).length}</p><p className="text-[9px] text-slate-400">أهداف</p></div>
+                  <div><p className="text-lg font-black text-[#123F5D]">{allTasks.filter((task) => task.departmentId === department.id).length}</p><p className="text-[9px] text-slate-400">مهام</p></div>
+                </div>
+                <div className="mt-4 flex gap-2">
+                  <Button className="flex-1" size="sm" variant="outline" leadingIcon={<Edit3 className="h-3.5 w-3.5" />} onClick={() => setFormDepartment(department)}>تعديل</Button>
+                  <Button className="flex-1" size="sm" variant={department.isActive ? "danger" : "success"} onClick={() => setToggleDepartment(department)}>{department.isActive ? "تعطيل" : "تفعيل"}</Button>
+                </div>
+              </CardContent>
+            </Card>
+          );
+        })}
       </div>
       {formDepartment ? <DepartmentDialog key={formDepartment === "new" ? "new" : formDepartment.id} open onOpenChange={(open) => { if (!open) setFormDepartment(null); }} existing={formDepartment === "new" ? undefined : formDepartment} /> : null}
       <ConfirmDialog open={Boolean(toggleDepartment)} onOpenChange={(open) => { if (!open) setToggleDepartment(null); }} title={toggleDepartment?.isActive ? "تعطيل القسم" : "إعادة تفعيل القسم"} description={toggleDepartment?.isActive ? `سيختفي قسم ${toggleDepartment.name} من الاختيارات الجديدة، وتبقى كل بياناته السابقة محفوظة.` : `سيعود قسم ${toggleDepartment?.name ?? ""} إلى الاختيارات النشطة.`} confirmLabel={toggleDepartment?.isActive ? "تعطيل" : "تفعيل"} confirmVariant={toggleDepartment?.isActive ? "danger" : "success"} onConfirm={async () => { if (!toggleDepartment) return; await setDepartmentActive(toggleDepartment.id, !toggleDepartment.isActive); toast.success("تم تحديث حالة القسم"); setToggleDepartment(null); }} />
