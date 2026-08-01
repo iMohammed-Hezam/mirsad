@@ -24,6 +24,7 @@ export type GoalStatusRow =
   | "archived"
   | "cancelled";
 export type TaskPriorityRow = "low" | "medium" | "high";
+export type TaskExecutionModeRow = "self" | "employee" | "supervisor";
 export type TaskActivityEventTypeRow =
   | "assigned"
   | "unassigned"
@@ -101,6 +102,14 @@ export type TaskRow = {
   title: string;
   notes: string;
   department_id: string;
+  parent_task_id: string | null;
+  requesting_department_id: string;
+  executing_department_id: string;
+  responsible_supervisor_id: string | null;
+  execution_mode: TaskExecutionModeRow;
+  progress: number;
+  detail_task_count: number;
+  completed_detail_task_count: number;
   goal_id: string | null;
   planned_date: string;
   due_date: string;
@@ -255,6 +264,14 @@ export type TaskInsert = Omit<
   | "id"
   | "notes"
   | "goal_id"
+  | "parent_task_id"
+  | "requesting_department_id"
+  | "executing_department_id"
+  | "responsible_supervisor_id"
+  | "execution_mode"
+  | "progress"
+  | "detail_task_count"
+  | "completed_detail_task_count"
   | "priority"
   | "status"
   | "completed_at"
@@ -273,6 +290,14 @@ export type TaskInsert = Omit<
       | "id"
       | "notes"
       | "goal_id"
+      | "parent_task_id"
+      | "requesting_department_id"
+      | "executing_department_id"
+      | "responsible_supervisor_id"
+      | "execution_mode"
+      | "progress"
+      | "detail_task_count"
+      | "completed_detail_task_count"
       | "priority"
       | "status"
       | "completed_at"

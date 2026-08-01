@@ -11,6 +11,9 @@ import {
   Goal as GoalIcon,
   LayoutDashboard,
   Sparkles,
+  Share2,
+  Send,
+  Inbox,
   Target,
   UsersRound,
 } from "lucide-react";
@@ -25,6 +28,7 @@ import { LiveExecutionPanel } from "@/features/dashboard/live-execution-panel";
 import { formatArabicDate, getWeekDays, isWithinDateRange, toISODate } from "@/lib/date-utils";
 import { buildFilteredListHref } from "@/lib/dashboard-navigation";
 import { initials, percent } from "@/lib/utils";
+import { calculateSharedTaskMetrics, isPrimaryTask } from "@/lib/task-hierarchy";
 import { GOAL_TYPE_LABELS, TASK_PRIORITY_LABELS, TASK_STATUS_LABELS, type GoalType, type Task } from "@/types";
 
 const goalTypeColors: Record<GoalType, "navy" | "blue" | "green" | "amber"> = {
@@ -54,9 +58,25 @@ export function DepartmentDashboard() {
     [departmentId, goals],
   );
   const departmentTasks = useMemo(
-    () => tasks.filter((task) => task.departmentId === departmentId && !task.deletedAt && !task.archivedAt && task.status !== "cancelled"),
+    () => tasks.filter(
+      (task) =>
+        !task.deletedAt &&
+        !task.archivedAt &&
+        task.status !== "cancelled" &&
+        (task.departmentId === departmentId ||
+          (isPrimaryTask(task) &&
+            (task.requestingDepartmentId === departmentId ||
+              task.executingDepartmentId === departmentId))),
+    ),
     [departmentId, tasks],
   );
+  const departmentPrimaryTasks = departmentTasks.filter(
+    (task) =>
+      isPrimaryTask(task) &&
+      (task.requestingDepartmentId === departmentId ||
+        task.executingDepartmentId === departmentId),
+  );
+  const sharedMetrics = calculateSharedTaskMetrics(departmentPrimaryTasks, departmentId);
   const weekTasks = departmentTasks.filter((task) => isWithinDateRange(task.plannedDate, weekStart, weekEnd));
   const achieved = departmentGoals.filter((goal) => goal.status === "achieved").length;
   const overdue = departmentTasks.filter((task) => task.status === "overdue");
@@ -120,6 +140,20 @@ export function DepartmentDashboard() {
         <StatCard href={departmentTaskHref({ status: "overdue" })} label="مهام متأخرة" value={overdue.length} icon={AlertTriangle} tone="red" />
         <StatCard href={departmentTaskHref({ status: "not_completed" })} label="لم تُنجز" value={notCompleted.length} icon={CircleX} tone="red" />
       </div>
+
+      <section className="mt-6">
+        <div className="mb-3 flex items-center gap-2">
+          <Share2 className="h-4 w-4 text-[#2F80ED]" />
+          <h2 className="text-sm font-black text-[#123F5D]">مساهمة القسم والمهام المشتركة</h2>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <StatCard label="طلبها القسم" value={sharedMetrics.requestedTotal} icon={Send} tone="navy" />
+          <StatCard label="نفذها القسم" value={sharedMetrics.executedTotal} icon={CheckCircle2} tone="green" />
+          <StatCard label="واردة من أقسام أخرى" value={sharedMetrics.inboundTotal} icon={Inbox} tone="blue" />
+          <StatCard label="صادرة لأقسام أخرى" value={sharedMetrics.outboundTotal} icon={Send} tone="amber" />
+          <StatCard label="مشتركة مكتملة" value={sharedMetrics.sharedCompleted} icon={Share2} tone="green" />
+        </div>
+      </section>
 
       <LiveExecutionPanel tasks={departmentTasks} />
 

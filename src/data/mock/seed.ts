@@ -17,7 +17,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 export const DEMO_PASSWORDS = {
   admin: "Admin123!",
@@ -628,6 +628,14 @@ function taskRecord(options: TaskOptions): Task {
     plannedDate: toDateString(options.date),
     dueDate: toDateString(dueDate),
     departmentId: options.department.id,
+    parentTaskId: null,
+    requestingDepartmentId: options.department.id,
+    executingDepartmentId: options.department.id,
+    responsibleSupervisorId: supervisorId,
+    executionMode: "employee",
+    progress: options.status === "completed" ? 100 : 0,
+    detailTaskCount: 0,
+    completedDetailTaskCount: 0,
     goalId: options.goalId,
     assigneeIds: options.multipleAssignees
       ? [supervisorId, coordinatorId]

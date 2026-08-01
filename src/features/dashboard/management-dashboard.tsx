@@ -8,6 +8,7 @@ import {
   CircleAlert,
   CircleDashed,
   CircleX,
+  CheckCircle2,
   ClipboardCheck,
   Clock3,
   Filter,
@@ -19,6 +20,7 @@ import {
   Timer,
   TriangleAlert,
   UserRoundCheck,
+  Share2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import Link from "next/link";
@@ -44,6 +46,7 @@ import {
 } from "@/lib/calculations";
 import { buildFilteredListHref, type DashboardQuery } from "@/lib/dashboard-navigation";
 import { percent } from "@/lib/utils";
+import { calculateSharedTaskMetrics, isPrimaryTask } from "@/lib/task-hierarchy";
 import {
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
@@ -94,7 +97,12 @@ function computeDepartmentRows(
     .filter((department) => department.isActive)
     .map((department) => {
       const departmentGoals = goals.filter((goal) => goal.departmentId === department.id && !["cancelled", "archived"].includes(goal.status));
-      const departmentTasks = tasks.filter((task) => task.departmentId === department.id && task.status !== "cancelled");
+      const departmentTasks = tasks.filter(
+        (task) =>
+          (task.requestingDepartmentId === department.id ||
+            task.executingDepartmentId === department.id) &&
+          task.status !== "cancelled",
+      );
       const completed = departmentTasks.filter((task) => task.status === "completed");
       const goalRate = percent(departmentGoals.filter((goal) => goal.status === "achieved").length, departmentGoals.length);
       const taskRate = percent(completed.length, departmentTasks.length);
@@ -212,7 +220,13 @@ export function ManagementDashboard() {
       tasks.filter((task) => {
         if (task.deletedAt || task.archivedAt) return false;
         if (!filteredByPeriod(task.plannedDate, filters)) return false;
-        if (filters.department !== "all" && task.departmentId !== filters.department) return false;
+        if (filters.department !== "all") {
+          const related = isPrimaryTask(task)
+            ? task.requestingDepartmentId === filters.department ||
+              task.executingDepartmentId === filters.department
+            : task.departmentId === filters.department;
+          if (!related) return false;
+        }
         if (filters.owner !== "all" && !task.assigneeIds.includes(filters.owner)) return false;
         if (filters.status !== "all" && task.status !== filters.status) return false;
         if (filters.priority !== "all" && task.priority !== filters.priority) return false;
@@ -224,8 +238,10 @@ export function ManagementDashboard() {
   const goalTotal = visibleGoals.filter((goal) => goal.status !== "cancelled").length;
   const achievedGoals = visibleGoals.filter((goal) => goal.status === "achieved").length;
   const taskActive = visibleTasks.filter((task) => task.status !== "cancelled");
-  const taskCompleted = taskActive.filter((task) => task.status === "completed");
-  const taskNotCompleted = taskActive.filter((task) => task.status === "not_completed");
+  const primaryTaskActive = taskActive.filter(isPrimaryTask);
+  const taskCompleted = primaryTaskActive.filter((task) => task.status === "completed");
+  const taskNotCompleted = primaryTaskActive.filter((task) => task.status === "not_completed");
+  const sharedMetrics = calculateSharedTaskMetrics(primaryTaskActive);
   const visibleTaskIds = new Set(visibleTasks.map((task) => task.id));
   const visibleNonCompletionReports = nonCompletionReports
     .filter((report) => visibleTaskIds.has(report.taskId) && !report.resolvedAt)
@@ -272,7 +288,7 @@ export function ManagementDashboard() {
     overrides,
   );
 
-  const departmentRows = useMemo(() => computeDepartmentRows(departments, visibleGoals, visibleTasks), [departments, visibleGoals, visibleTasks]);
+  const departmentRows = useMemo(() => computeDepartmentRows(departments, visibleGoals, visibleTasks.filter(isPrimaryTask)), [departments, visibleGoals, visibleTasks]);
   const assigneeRows = useMemo(() => computeAssigneeRows(users, visibleTasks), [users, visibleTasks]);
 
   const chartData = (() => {
@@ -283,7 +299,7 @@ export function ManagementDashboard() {
       onTimeRate: item.onTimeRate,
     }));
     const taskStatuses: TaskStatusData[] = (Object.keys(TASK_STATUS_LABELS) as TaskStatus[])
-      .map((status) => ({ status: TASK_STATUS_LABELS[status], value: visibleTasks.filter((task) => task.status === status).length }))
+      .map((status) => ({ status: TASK_STATUS_LABELS[status], value: primaryTaskActive.filter((task) => task.status === status).length }))
       .filter((item) => item.value > 0);
     const goalTrend: GoalTrendData[] = ARABIC_MONTHS.map((month, index) => {
       const items = goals.filter((goal) => goal.year === Number(filters.year) && (goal.month === index + 1 || (!goal.month && getMonth(parseISO(goal.startDate)) === index)) && (filters.department === "all" || goal.departmentId === filters.department));
@@ -416,16 +432,29 @@ export function ManagementDashboard() {
           <h2 id="task-kpis" className="text-sm font-black text-[#123F5D]">مؤشرات المهام</h2>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-          <StatCard href={taskListHref()} label="إجمالي المهام" value={taskActive.length} icon={ClipboardCheck} tone="navy" />
+          <StatCard href={taskListHref()} label="إجمالي المهام" value={primaryTaskActive.length} icon={ClipboardCheck} tone="navy" />
           <StatCard href={taskListHref({ status: "completed" })} label="مكتملة" value={taskCompleted.length} icon={CalendarCheck2} tone="green" />
           <StatCard href={taskListHref({ status: "not_completed" })} label="لم تُنجز" value={taskNotCompleted.length} icon={CircleX} tone="red" />
-          <StatCard href={taskListHref({ status: "overdue" })} label="متأخرة" value={taskActive.filter((task) => task.status === "overdue").length} icon={TriangleAlert} tone="red" />
-          <StatCard href={taskListHref({ status: "in_progress" })} label="قيد التنفيذ" value={taskActive.filter((task) => task.status === "in_progress").length} icon={Clock3} tone="blue" />
-          <StatCard href={taskListHref({ status: "on_hold" })} label="معلقة" value={taskActive.filter((task) => task.status === "on_hold").length} icon={PauseCircle} tone="amber" />
-          <StatCard href={taskListHref({ priority: "high" })} label="أولوية عالية" value={taskActive.filter((task) => task.priority === "high").length} icon={CircleAlert} tone="amber" />
-          <StatCard href={taskListHref({ status: "completed" })} label="نسبة إنجاز المهام" value={`${percent(taskCompleted.length, taskActive.length)}٪`} icon={UserRoundCheck} tone="green" trend={4} />
+          <StatCard href={taskListHref({ status: "overdue" })} label="متأخرة" value={primaryTaskActive.filter((task) => task.status === "overdue").length} icon={TriangleAlert} tone="red" />
+          <StatCard href={taskListHref({ status: "in_progress" })} label="قيد التنفيذ" value={primaryTaskActive.filter((task) => task.status === "in_progress").length} icon={Clock3} tone="blue" />
+          <StatCard href={taskListHref({ status: "on_hold" })} label="معلقة" value={primaryTaskActive.filter((task) => task.status === "on_hold").length} icon={PauseCircle} tone="amber" />
+          <StatCard href={taskListHref({ priority: "high" })} label="أولوية عالية" value={primaryTaskActive.filter((task) => task.priority === "high").length} icon={CircleAlert} tone="amber" />
+          <StatCard href={taskListHref({ status: "completed" })} label="نسبة إنجاز المهام" value={`${percent(taskCompleted.length, primaryTaskActive.length)}٪`} icon={UserRoundCheck} tone="green" trend={4} />
           <StatCard href={taskListHref({ status: "completed" })} label="متوسط مدة الإنجاز" value={`${averageDuration} يوم`} icon={Timer} tone="blue" />
           <StatCard href={taskListHref({ status: "completed", timing: "on_time" })} label="الإنجاز في الموعد" value={`${percent(onTimeCompleted.length, taskCompleted.length)}٪`} icon={CalendarCheck2} tone="green" trend={2} />
+        </div>
+      </section>
+
+      <section className="mt-7" aria-labelledby="shared-kpis">
+        <div className="mb-3 flex items-center gap-2">
+          <Share2 className="h-4.5 w-4.5 text-[#2F80ED]" />
+          <h2 id="shared-kpis" className="text-sm font-black text-[#123F5D]">الإنجاز المشترك بين الأقسام</h2>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <StatCard label="مهام مشتركة" value={sharedMetrics.sharedTotal} icon={Share2} tone="blue" />
+          <StatCard label="مشتركة مكتملة" value={sharedMetrics.sharedCompleted} icon={CheckCircle2} tone="green" />
+          <StatCard label="إنجاز داخلي" value={sharedMetrics.internalCompleted} icon={ClipboardCheck} tone="navy" />
+          <StatCard label="نسبة إنجاز المشتركة" value={`${percent(sharedMetrics.sharedCompleted, sharedMetrics.sharedTotal)}٪`} icon={UserRoundCheck} tone="green" />
         </div>
       </section>
 

@@ -16,6 +16,9 @@ export function canAssignUserToTask(
   }
   if (actor.role === "admin") return true;
   if (actor.role !== "department_supervisor") return false;
+  // يظل مشرفو الأقسام ظاهرين لبعضهم للإسناد بين الأقسام، بينما يطبق
+  // إعداد الرؤية العام على الموظفين فقط.
+  if (candidate.role === "department_supervisor") return true;
   if (visibility === "all_active_users") return true;
   return candidate.departmentIds.includes(taskDepartmentId);
 }

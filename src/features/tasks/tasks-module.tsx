@@ -21,6 +21,7 @@ import {
   Goal as GoalIcon,
   LayoutGrid,
   ListChecks,
+  GitBranch,
   MoreHorizontal,
   Plus,
   RotateCcw,
@@ -53,6 +54,8 @@ import {
   ConfirmDialog,
   FormField,
   Input,
+  Modal,
+  Progress,
   Select,
   StatusBadge,
   Textarea,
@@ -644,16 +647,209 @@ const taskSchema = z
         "المدة يجب أن تكون بين دقيقة و7 أيام",
       )
       .optional(),
+    executionMode: z.enum(["self", "employee", "supervisor"]),
+    employeeAssigneeId: z.string().optional(),
+    executingDepartmentId: z.string().optional(),
+    responsibleSupervisorId: z.string().optional(),
+  })
+  .superRefine((values, context) => {
+    if (values.executionMode === "employee" && !values.employeeAssigneeId) {
+      context.addIssue({ code: "custom", path: ["employeeAssigneeId"], message: "اختر الموظف المنفذ" });
+    }
+    if (values.executionMode === "supervisor" && !values.executingDepartmentId) {
+      context.addIssue({ code: "custom", path: ["executingDepartmentId"], message: "اختر القسم المنفذ" });
+    }
+    if (values.executionMode === "supervisor" && !values.responsibleSupervisorId) {
+      context.addIssue({ code: "custom", path: ["responsibleSupervisorId"], message: "اختر المشرف المستلم" });
+    }
   })
   .refine((values) => values.dueDate >= values.plannedDate, { message: "تاريخ الاستحقاق يجب ألا يسبق تاريخ المهمة", path: ["dueDate"] });
 
 type TaskFormValues = z.infer<typeof taskSchema>;
+
+const detailTaskSchema = z
+  .object({
+    title: z.string().trim().min(3, "اسم المهمة التفصيلية يجب ألا يقل عن 3 أحرف"),
+    notes: z.string().trim().max(600, "الملاحظة طويلة جدًا").optional(),
+    assigneeId: z.string().min(1, "اختر المنفذ"),
+    plannedDate: z.string().min(1, "حدد تاريخ المهمة"),
+    dueDate: z.string().min(1, "حدد تاريخ الاستحقاق"),
+    priority: z.enum(["low", "medium", "high"]),
+    timerEnabled: z.boolean(),
+    estimatedMinutes: z.string().optional(),
+  })
+  .refine((values) => values.dueDate >= values.plannedDate, {
+    message: "تاريخ الاستحقاق يجب ألا يسبق تاريخ المهمة",
+    path: ["dueDate"],
+  });
+
+function TaskDelegationPanel({ task, detailTasks }: { task: Task; detailTasks: Task[] }) {
+  const { currentUser, users, settings, createTask } = useData();
+  const [open, setOpen] = useState(false);
+  const team = users.filter(
+    (user) =>
+      user.isActive &&
+      ["employee", "department_supervisor"].includes(user.role) &&
+      user.departmentIds.includes(task.executingDepartmentId),
+  );
+  const canManage = Boolean(
+    currentUser?.role === "department_supervisor" &&
+      currentUser.id === task.responsibleSupervisorId &&
+      currentUser.departmentId === task.executingDepartmentId &&
+      task.parentTaskId === null,
+  );
+  const form = useForm<z.infer<typeof detailTaskSchema>>({
+    resolver: zodResolver(detailTaskSchema),
+    defaultValues: {
+      title: task.title,
+      notes: task.notes,
+      assigneeId: currentUser?.id ?? "",
+      plannedDate: task.plannedDate,
+      dueDate: task.dueDate,
+      priority: task.priority,
+      timerEnabled: false,
+      estimatedMinutes: "",
+    },
+  });
+  const selectedAssignee = users.find((user) => user.id === form.watch("assigneeId"));
+  const timerAllowed = Boolean(
+    settings.taskTimerEnabled &&
+      selectedAssignee?.taskTimerEnabled &&
+      ["employee", "department_supervisor"].includes(selectedAssignee.role),
+  );
+
+  async function submit(values: z.infer<typeof detailTaskSchema>) {
+    try {
+      await createTask({
+        title: values.title,
+        notes: values.notes ?? "",
+        plannedDate: values.plannedDate,
+        dueDate: values.dueDate,
+        departmentId: task.executingDepartmentId,
+        parentTaskId: task.id,
+        requestingDepartmentId: task.requestingDepartmentId,
+        executingDepartmentId: task.executingDepartmentId,
+        responsibleSupervisorId: task.responsibleSupervisorId,
+        executionMode: values.assigneeId === currentUser?.id ? "self" : "employee",
+        goalId: null,
+        assigneeIds: [values.assigneeId],
+        priority: values.priority,
+        status: "not_started",
+        timerEnabled: values.timerEnabled && timerAllowed,
+        estimatedMinutes:
+          values.timerEnabled && values.estimatedMinutes
+            ? Number(values.estimatedMinutes)
+            : null,
+      });
+      toast.success("تمت إضافة المهمة التفصيلية وتحديث تقدم المهمة الرئيسية");
+      setOpen(false);
+      form.reset({
+        ...values,
+        title: "",
+        notes: "",
+        timerEnabled: false,
+        estimatedMinutes: "",
+      });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "تعذر توزيع المهمة");
+    }
+  }
+
+  if (!canManage && detailTasks.length === 0) return null;
+
+  return (
+    <Card className="border-blue-100">
+      <CardHeader className="flex-row items-start justify-between gap-3">
+        <div>
+          <CardTitle>توزيع المهمة على فريق التنفيذ</CardTitle>
+          <p className="mt-1 text-xs leading-6 text-slate-500">
+            تقدم المهمة الرئيسية يُحسب من التفاصيل الفعالة، ولا تتضاعف المهام في مؤشرات الشركة أو الهدف.
+          </p>
+        </div>
+        {canManage ? (
+          <Button leadingIcon={<GitBranch className="h-4 w-4" />} onClick={() => setOpen(true)}>
+            إضافة مهمة تفصيلية
+          </Button>
+        ) : null}
+      </CardHeader>
+      <CardContent>
+        {detailTasks.length > 0 ? (
+          <>
+            <div className="mb-4 rounded-xl bg-slate-50 p-4">
+              <div className="mb-2 flex items-center justify-between text-xs font-bold text-[#123F5D]">
+                <span>{task.completedDetailTaskCount} من {task.detailTaskCount} مكتملة</span>
+                <span>{task.progress}٪</span>
+              </div>
+              <Progress value={task.progress} />
+            </div>
+            <div className="space-y-2">
+              {detailTasks.map((child) => {
+                const assignee = users.find((user) => user.id === child.assigneeIds[0]);
+                return (
+                  <Link key={child.id} href={`/tasks/${child.id}`} className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-100 p-3 transition hover:border-blue-200">
+                    <GitBranch className="h-4 w-4 text-[#2F80ED]" />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-black text-[#123F5D]">{child.title}</p>
+                      <p className="mt-1 text-[10px] text-slate-400">{assignee?.fullName ?? "منفذ"} • حتى {formatArabicDate(child.dueDate, "d MMM yyyy")}</p>
+                    </div>
+                    <StatusBadge status={TASK_STATUS_LABELS[child.status]} />
+                  </Link>
+                );
+              })}
+            </div>
+          </>
+        ) : (
+          <p className="rounded-xl border border-dashed border-slate-200 px-4 py-7 text-center text-xs text-slate-400">
+            لم تُقسم المهمة بعد. يستطيع المشرف المستلم تنفيذها مباشرة أو إضافة تفاصيل للفريق.
+          </p>
+        )}
+      </CardContent>
+
+      <Modal open={open} onOpenChange={setOpen} title="إضافة مهمة تفصيلية" description={`ضمن المهمة الرئيسية: ${task.title}`} size="lg">
+        <form className="grid gap-4 sm:grid-cols-2" onSubmit={form.handleSubmit(submit)} noValidate>
+          <FormField className="sm:col-span-2" label="اسم المهمة" required error={form.formState.errors.title?.message}>
+            <Input {...form.register("title")} invalid={Boolean(form.formState.errors.title)} />
+          </FormField>
+          <FormField className="sm:col-span-2" label="تفاصيل التنفيذ" error={form.formState.errors.notes?.message}>
+            <Textarea {...form.register("notes")} invalid={Boolean(form.formState.errors.notes)} />
+          </FormField>
+          <FormField label="المنفذ" required error={form.formState.errors.assigneeId?.message}>
+            <Select {...form.register("assigneeId")} invalid={Boolean(form.formState.errors.assigneeId)}>
+              <option value="">اختر المنفذ</option>
+              {team.map((user) => <option key={user.id} value={user.id}>{user.fullName}{user.id === currentUser?.id ? " — أنا" : ""}</option>)}
+            </Select>
+          </FormField>
+          <FormField label="الأولوية" required>
+            <Select {...form.register("priority")}>{(Object.keys(TASK_PRIORITY_LABELS) as TaskPriority[]).map((priority) => <option key={priority} value={priority}>{TASK_PRIORITY_LABELS[priority]}</option>)}</Select>
+          </FormField>
+          <FormField label="تاريخ المهمة" required error={form.formState.errors.plannedDate?.message}>
+            <Input {...form.register("plannedDate")} type="date" dir="ltr" invalid={Boolean(form.formState.errors.plannedDate)} />
+          </FormField>
+          <FormField label="تاريخ الاستحقاق" required error={form.formState.errors.dueDate?.message}>
+            <Input {...form.register("dueDate")} type="date" dir="ltr" invalid={Boolean(form.formState.errors.dueDate)} />
+          </FormField>
+          {timerAllowed ? (
+            <div className="sm:col-span-2 rounded-xl border border-blue-100 bg-blue-50/40 p-4">
+              <Checkbox {...form.register("timerEnabled")} label="تفعيل المؤقت لهذه المهمة التفصيلية" />
+              {form.watch("timerEnabled") ? <Input className="mt-3" {...form.register("estimatedMinutes")} min={1} max={10080} type="number" placeholder="المدة المتوقعة بالدقائق" /> : null}
+            </div>
+          ) : null}
+          <div className="sm:col-span-2 flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setOpen(false)}>إلغاء</Button>
+            <Button type="submit" loading={form.formState.isSubmitting} leadingIcon={<Save className="h-4 w-4" />}>إضافة للفريق</Button>
+          </div>
+        </form>
+      </Modal>
+    </Card>
+  );
+}
 
 export function TaskFormPage({ taskId }: { taskId?: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const {
     currentUser,
+    users,
     tasks,
     goals,
     departments,
@@ -686,32 +882,75 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       status: existing?.status ?? "not_started",
       timerEnabled: existing?.timerEnabled ?? false,
       estimatedMinutes: existing?.estimatedMinutes?.toString() ?? "",
+      executionMode: existing?.executionMode ?? "self",
+      employeeAssigneeId: existing?.executionMode === "employee" ? existing.assigneeIds[0] ?? "" : "",
+      executingDepartmentId: existing?.executingDepartmentId ?? "",
+      responsibleSupervisorId: existing?.responsibleSupervisorId ?? "",
     },
   });
   const departmentId = watch("departmentId");
   const assigneeIds = watch("assigneeIds");
   const plannedDate = watch("plannedDate");
   const timerEnabled = watch("timerEnabled");
+  const executionMode = watch("executionMode");
+  const employeeAssigneeId = watch("employeeAssigneeId");
+  const executingDepartmentId = watch("executingDepartmentId");
+  const responsibleSupervisorId = watch("responsibleSupervisorId");
   const isEdit = Boolean(existing);
+  const guidedAssignment = !isEdit && currentUser?.role === "department_supervisor";
 
   const preservedAssigneeIds =
     existing?.departmentId === departmentId ? existing.assigneeIds : [];
   const assignableUsers = getAssignableUsers(departmentId, preservedAssigneeIds);
   const departmentGoals = goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled");
-  const hasTimerEligibleAssignee = assignableUsers.some(
+  const assignmentUsers = Array.from(
+    new Map([...assignableUsers, ...users].map((user) => [user.id, user])).values(),
+  );
+  const hasTimerEligibleAssignee = assignmentUsers.some(
     (user) =>
       assigneeIds.includes(user.id) &&
       (user.role === "employee" || user.role === "department_supervisor") &&
       user.taskTimerEnabled,
   );
+  const departmentEmployees = users.filter(
+    (user) =>
+      user.isActive &&
+      user.role === "employee" &&
+      user.departmentIds.includes(departmentId),
+  );
+  const externalSupervisors = users.filter(
+    (user) =>
+      user.isActive &&
+      user.role === "department_supervisor" &&
+      user.departmentIds.includes(executingDepartmentId ?? ""),
+  );
 
   useEffect(() => {
+    if (!guidedAssignment || !currentUser) return;
+    const nextAssignees = executionMode === "self"
+      ? [currentUser.id]
+      : executionMode === "employee" && employeeAssigneeId
+        ? [employeeAssigneeId]
+        : executionMode === "supervisor" && responsibleSupervisorId
+          ? [responsibleSupervisorId]
+          : [];
+    setValue("assigneeIds", nextAssignees, { shouldDirty: true, shouldValidate: true });
+  }, [currentUser, employeeAssigneeId, executionMode, guidedAssignment, responsibleSupervisorId, setValue]);
+
+  useEffect(() => {
+    if (guidedAssignment && executionMode === "supervisor") {
+      setValue("responsibleSupervisorId", "", { shouldDirty: true });
+    }
+  }, [executingDepartmentId, executionMode, guidedAssignment, setValue]);
+
+  useEffect(() => {
+    if (guidedAssignment) return;
     const availableIds = new Set(assignableUsers.map((user) => user.id));
     const next = assigneeIds.filter((id) => availableIds.has(id));
     if (next.length !== assigneeIds.length) {
       setValue("assigneeIds", next, { shouldDirty: true, shouldValidate: true });
     }
-  }, [assignableUsers, assigneeIds, setValue]);
+  }, [assignableUsers, assigneeIds, guidedAssignment, setValue]);
 
   useEffect(() => {
     if ((!settings.taskTimerEnabled || !hasTimerEligibleAssignee) && timerEnabled) {
@@ -742,6 +981,21 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
           values.timerEnabled && values.estimatedMinutes
             ? Number(values.estimatedMinutes)
             : null,
+        parentTaskId: existing?.parentTaskId ?? null,
+        requestingDepartmentId: existing?.requestingDepartmentId ?? values.departmentId,
+        executingDepartmentId:
+          guidedAssignment && values.executionMode === "supervisor"
+            ? values.executingDepartmentId || values.departmentId
+            : existing?.executingDepartmentId ?? values.departmentId,
+        responsibleSupervisorId:
+          guidedAssignment
+            ? values.executionMode === "self"
+              ? currentUser?.id ?? null
+              : values.executionMode === "supervisor"
+                ? values.responsibleSupervisorId || null
+                : currentUser?.id ?? null
+            : existing?.responsibleSupervisorId ?? null,
+        executionMode: guidedAssignment ? values.executionMode : existing?.executionMode ?? "employee",
       };
       if (existing) {
         await updateTask(existing.id, payload);
@@ -804,6 +1058,41 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
               <FormField label="الحالة" required error={errors.status?.message}>
                 <Select {...register("status")} invalid={Boolean(errors.status)}>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue" && status !== "not_completed").map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
               </FormField>
+              {guidedAssignment ? (
+                <div className="md:col-span-2 rounded-2xl border border-blue-100 bg-blue-50/35 p-4">
+                  <FormField label="طريقة التنفيذ" required hint="حدد من سيتحمل تنفيذ المهمة؛ عند اختيار مشرف آخر يستطيع توزيعها على فريقه.">
+                    <Select {...register("executionMode")}>
+                      <option value="self">سأنفذها بنفسي</option>
+                      <option value="employee">إسناد لموظف في فريقي</option>
+                      <option value="supervisor">إسناد لمشرف قسم آخر</option>
+                    </Select>
+                  </FormField>
+                  {executionMode === "employee" ? (
+                    <FormField className="mt-4" label="الموظف المنفذ" required error={errors.employeeAssigneeId?.message}>
+                      <Select {...register("employeeAssigneeId")} invalid={Boolean(errors.employeeAssigneeId)}>
+                        <option value="">اختر الموظف</option>
+                        {departmentEmployees.map((user) => <option key={user.id} value={user.id}>{user.fullName} — {user.jobTitle ?? "موظف"}</option>)}
+                      </Select>
+                    </FormField>
+                  ) : null}
+                  {executionMode === "supervisor" ? (
+                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                      <FormField label="القسم المنفذ" required error={errors.executingDepartmentId?.message}>
+                        <Select {...register("executingDepartmentId")} invalid={Boolean(errors.executingDepartmentId)}>
+                          <option value="">اختر القسم</option>
+                          {departments.filter((department) => department.isActive && department.id !== departmentId).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+                        </Select>
+                      </FormField>
+                      <FormField label="المشرف المستلم" required error={errors.responsibleSupervisorId?.message}>
+                        <Select {...register("responsibleSupervisorId")} invalid={Boolean(errors.responsibleSupervisorId)} disabled={!executingDepartmentId}>
+                          <option value="">اختر المشرف</option>
+                          {externalSupervisors.map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
+                        </Select>
+                      </FormField>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               {settings.taskTimerEnabled && (hasTimerEligibleAssignee || Boolean(existing?.timerEnabled)) ? (
                 <div className="md:col-span-2 rounded-2xl border border-blue-100 bg-blue-50/40 p-4">
                   <Checkbox
@@ -834,7 +1123,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                   يظهر خيار المؤقت بعد إسناد المهمة إلى موظف أو مشرف مفعّل له المؤقت من إدارة المستخدمين.
                 </div>
               ) : null}
-              <FormField
+              {!guidedAssignment ? <FormField
                 className="md:col-span-2"
                 label="المسؤولون عن المهمة"
                 required
@@ -865,7 +1154,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                   })}
                   {assignableUsers.length === 0 ? <p className="col-span-2 py-4 text-center text-xs text-slate-400">لا يوجد موظفون أو مشرفون نشطون ضمن نطاق الإسناد الحالي.</p> : null}
                 </div>
-              </FormField>
+              </FormField> : null}
             </CardContent>
           </Card>
 
@@ -905,6 +1194,12 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const firstViewAttemptRef = useRef<string | null>(null);
   const task = tasks.find((item) => item.id === taskId);
+  const parentTask = task?.parentTaskId
+    ? tasks.find((item) => item.id === task.parentTaskId)
+    : undefined;
+  const childTasks = tasks
+    .filter((item) => item.parentTaskId === taskId && !item.deletedAt && !item.archivedAt)
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   const canRecordFirstView = Boolean(
     task &&
       isTaskExecutor(currentUser) &&
@@ -938,8 +1233,13 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const creator = users.find((user) => user.id === task.createdBy);
   const editable = canEditTask(currentUser, task);
   const isAssignedExecutor = isTaskExecutor(currentUser) && task.assigneeIds.includes(currentUser.id);
+  const canExecuteDirectly = isAssignedExecutor && task.detailTaskCount === 0;
   const canViewExecutionSummary = Boolean(
-    editable || currentUser?.role === "admin" || currentUser?.role === "management",
+    editable ||
+      currentUser?.role === "admin" ||
+      currentUser?.role === "management" ||
+      (currentUser?.role === "department_supervisor" &&
+        currentUser.departmentId === task.requestingDepartmentId),
   );
   const executorHomeHref = currentUser?.role === "department_supervisor" ? "/department" : "/employee";
   const taskReports = nonCompletionReports
@@ -966,13 +1266,25 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         actions={editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : <Badge variant={isAssignedExecutor ? "blue" : "outline"}>{isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}
       />
 
+      {parentTask ? (
+        <Link href={`/tasks/${parentTask.id}`} className="mb-5 flex items-center gap-3 rounded-xl border border-blue-100 bg-blue-50/40 p-4 text-xs font-bold text-[#1B64B8]">
+          <GitBranch className="h-4 w-4" />
+          <span>هذه مهمة تفصيلية ضمن: {parentTask.title}</span>
+          <ArrowLeft className="mr-auto h-4 w-4" />
+        </Link>
+      ) : null}
+
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
         <div className="space-y-5">
           <Card>
             <CardHeader className="flex-row items-center justify-between"><div><CardTitle>حالة المهمة</CardTitle><p className="mt-1 text-xs text-slate-500">لا تحتاج المهمة إلى اعتماد بعد الإنجاز.</p></div><StatusBadge status={TASK_STATUS_LABELS[task.status]} /></CardHeader>
             <CardContent>
-              {isAssignedExecutor ? (
+              {canExecuteDirectly ? (
                 <EmployeeTaskStatusActions task={task} />
+              ) : isAssignedExecutor && task.detailTaskCount > 0 ? (
+                <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-4 text-xs leading-6 text-[#1B64B8]">
+                  حالة هذه المهمة الرئيسية تُحدّث تلقائيًا من إنجاز مهام الفريق التفصيلية ({task.completedDetailTaskCount} من {task.detailTaskCount}).
+                </div>
               ) : editable ? (
                 <div className="grid gap-2 sm:grid-cols-3">
                   {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue" && status !== "not_completed").map((status) => (
@@ -984,8 +1296,9 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
             </CardContent>
           </Card>
 
-          {isAssignedExecutor ? <TaskTimerPanel task={task} /> : null}
+          {canExecuteDirectly ? <TaskTimerPanel task={task} /> : null}
           {canViewExecutionSummary ? <TaskExecutionSummary task={task} /> : null}
+          {task.parentTaskId === null ? <TaskDelegationPanel task={task} detailTasks={childTasks} /> : null}
           <TaskActivityTimeline task={task} />
 
           {taskReports.length ? (

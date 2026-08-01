@@ -41,6 +41,7 @@ import {
   canAssignUserToTask,
   getAssignableTaskUsers,
 } from "../../lib/task-assignees";
+import { isPrimaryTask } from "../../lib/task-hierarchy";
 import {
   canTaskExecutorUpdateStatus,
   getTaskRelatedUserIds,
@@ -115,7 +116,7 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7) &&
+    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7 || candidate.schemaVersion === 8) &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -139,7 +140,18 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
       return goal;
     }
   });
-  const recalculated = recalculateStoreMetrics(normalizedGoals, store.tasks, now);
+  const normalizedTasks = store.tasks.map((task) => ({
+    ...task,
+    parentTaskId: task.parentTaskId ?? null,
+    requestingDepartmentId: task.requestingDepartmentId ?? task.departmentId,
+    executingDepartmentId: task.executingDepartmentId ?? task.departmentId,
+    responsibleSupervisorId: task.responsibleSupervisorId ?? null,
+    executionMode: task.executionMode ?? "employee",
+    progress: task.progress ?? (task.status === "completed" ? 100 : 0),
+    detailTaskCount: task.detailTaskCount ?? 0,
+    completedDetailTaskCount: task.completedDetailTaskCount ?? 0,
+  }));
+  const recalculated = recalculateStoreMetrics(normalizedGoals, normalizedTasks, now);
   const users = store.users.map((user) => ({
     ...user,
     departmentIds: [...new Set(user.departmentIds ?? (user.departmentId ? [user.departmentId] : []))],
@@ -147,7 +159,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   }));
   return {
     ...store,
-    schemaVersion: 7,
+    schemaVersion: 8,
     users,
     goals: recalculated.goals,
     tasks: recalculated.tasks.map((task) => ({
@@ -461,7 +473,13 @@ export function applyTaskFilters(tasks: readonly Task[], filters: DataFilters = 
     }
     if (filters.month !== undefined && periodMonth !== filters.month) return false;
     if (weekPeriod && weekPeriod.weekNumber !== filters.weekNumber) return false;
-    if (filters.departmentId && task.departmentId !== filters.departmentId) return false;
+    if (filters.departmentId) {
+      const related = isPrimaryTask(task)
+        ? task.requestingDepartmentId === filters.departmentId ||
+          task.executingDepartmentId === filters.departmentId
+        : task.departmentId === filters.departmentId;
+      if (!related) return false;
+    }
     const responsibleId = filters.assigneeId ?? filters.ownerId;
     if (responsibleId && !task.assigneeIds.includes(responsibleId)) return false;
     if (filters.taskStatus && task.status !== filters.taskStatus) return false;
@@ -644,6 +662,7 @@ export function DataProvider({
   const accessibleDepartments = currentUser?.role === "department_supervisor"
     ? store.departments.filter(
         (department) =>
+          department.isActive ||
           department.id === currentUser.departmentId ||
           assignedTaskDepartmentIds.has(department.id),
       )
@@ -679,7 +698,8 @@ export function DataProvider({
     const task = accessibleTasks.find((candidate) => candidate.id === taskId);
     return Boolean(
       currentUser.role === "department_supervisor" &&
-        task?.departmentId === currentUser.departmentId,
+        (task?.departmentId === currentUser.departmentId ||
+          task?.requestingDepartmentId === currentUser.departmentId),
     );
   };
   const timeEntries = store.timeEntries.filter(
@@ -978,7 +998,7 @@ export function DataProvider({
   }
 
   function validateTaskReferences(
-    candidate: Pick<Task, "departmentId" | "goalId" | "assigneeIds" | "plannedDate" | "dueDate">,
+    candidate: Pick<Task, "departmentId" | "parentTaskId" | "requestingDepartmentId" | "executingDepartmentId" | "responsibleSupervisorId" | "goalId" | "assigneeIds" | "plannedDate" | "dueDate">,
     actor: User,
     requireActiveAssignees = true,
   ): void {
@@ -987,8 +1007,38 @@ export function DataProvider({
       (item) => item.id === candidate.departmentId && item.isActive,
     );
     if (!department) throw new ValidationError("القسم المحدد غير موجود أو معطل");
-    if (!canCreateTaskInDepartment(actor, candidate.departmentId) && actor.role !== "admin") {
+    const parent = candidate.parentTaskId
+      ? storeRef.current.tasks.find(
+          (task) => task.id === candidate.parentTaskId && task.deletedAt === null,
+        )
+      : null;
+    if (candidate.parentTaskId && !parent) {
+      throw new ValidationError("المهمة الرئيسية غير موجودة");
+    }
+    const canCreateDetail = Boolean(
+      parent &&
+        actor.role === "department_supervisor" &&
+        parent.responsibleSupervisorId === actor.id &&
+        actor.departmentId === parent.executingDepartmentId &&
+        candidate.departmentId === actor.departmentId,
+    );
+    if (
+      !canCreateDetail &&
+      !canCreateTaskInDepartment(actor, candidate.departmentId) &&
+      actor.role !== "admin"
+    ) {
       throw new AuthorizationError();
+    }
+    if (parent) {
+      if (candidate.goalId) {
+        throw new ValidationError("المهام التفصيلية لا ترتبط بالهدف مباشرة");
+      }
+      if (
+        candidate.requestingDepartmentId !== parent.requestingDepartmentId ||
+        candidate.executingDepartmentId !== parent.executingDepartmentId
+      ) {
+        throw new ValidationError("نطاق المهمة التفصيلية لا يطابق المهمة الرئيسية");
+      }
     }
 
     if (candidate.goalId) {
@@ -1036,7 +1086,15 @@ export function DataProvider({
       plannedDate: datePart(input.plannedDate),
       dueDate: datePart(input.dueDate),
       departmentId: input.departmentId,
-      goalId: input.goalId ?? null,
+      parentTaskId: input.parentTaskId ?? null,
+      requestingDepartmentId: input.requestingDepartmentId ?? input.departmentId,
+      executingDepartmentId: input.executingDepartmentId ?? input.departmentId,
+      responsibleSupervisorId: input.responsibleSupervisorId ?? null,
+      executionMode: input.executionMode ?? "employee",
+      progress: status === "completed" ? 100 : 0,
+      detailTaskCount: 0,
+      completedDetailTaskCount: 0,
+      goalId: input.parentTaskId ? null : input.goalId ?? null,
       assigneeIds: [...new Set(input.assigneeIds)],
       priority: input.priority,
       status,

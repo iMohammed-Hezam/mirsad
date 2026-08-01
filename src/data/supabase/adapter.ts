@@ -443,7 +443,7 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 7,
+      schemaVersion: 8,
       currentUser,
       users,
       departments: departmentRows.map(mapDepartmentRow),
@@ -1045,6 +1045,11 @@ export class SupabaseDataAdapter {
       title: row.title,
       notes: row.notes,
       department_id: row.department_id,
+      parent_task_id: row.parent_task_id,
+      requesting_department_id: row.requesting_department_id,
+      executing_department_id: row.executing_department_id,
+      responsible_supervisor_id: row.responsible_supervisor_id,
+      execution_mode: row.execution_mode,
       goal_id: row.goal_id,
       planned_date: row.planned_date,
       due_date: row.due_date,
@@ -1089,6 +1094,11 @@ export class SupabaseDataAdapter {
       title: nonEmpty(input.title, "اسم المهمة"),
       notes: input.notes?.trim() ?? "",
       department_id: input.departmentId,
+      parent_task_id: input.parentTaskId ?? null,
+      requesting_department_id: input.requestingDepartmentId ?? input.departmentId,
+      executing_department_id: input.executingDepartmentId ?? input.departmentId,
+      responsible_supervisor_id: input.responsibleSupervisorId ?? null,
+      execution_mode: input.executionMode ?? "employee",
       goal_id: input.goalId ?? null,
       planned_date: plannedDate,
       due_date: dueDate,
@@ -1140,6 +1150,11 @@ export class SupabaseDataAdapter {
     if (input.title !== undefined) payload.title = nonEmpty(input.title, "اسم المهمة");
     if (input.notes !== undefined) payload.notes = input.notes.trim();
     if (input.departmentId !== undefined) payload.department_id = input.departmentId;
+    if (input.parentTaskId !== undefined) payload.parent_task_id = input.parentTaskId;
+    if (input.requestingDepartmentId !== undefined) payload.requesting_department_id = input.requestingDepartmentId;
+    if (input.executingDepartmentId !== undefined) payload.executing_department_id = input.executingDepartmentId;
+    if (input.responsibleSupervisorId !== undefined) payload.responsible_supervisor_id = input.responsibleSupervisorId;
+    if (input.executionMode !== undefined) payload.execution_mode = input.executionMode;
     if (input.goalId !== undefined) payload.goal_id = input.goalId;
     if (input.plannedDate !== undefined) payload.planned_date = dateOnly(input.plannedDate, "تاريخ التخطيط");
     if (input.dueDate !== undefined) payload.due_date = dateOnly(input.dueDate, "تاريخ الاستحقاق");

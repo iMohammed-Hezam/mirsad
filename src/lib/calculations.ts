@@ -13,6 +13,7 @@ import type {
   User,
   WeekDay,
 } from "../types";
+import { isPrimaryTask, recalculateTaskHierarchy } from "./task-hierarchy";
 
 const DAY_IN_MS = 86_400_000;
 
@@ -240,7 +241,10 @@ export function recalculateStoreMetrics(
   tasks: readonly Task[],
   now: Date = new Date(),
 ): { goals: Goal[]; tasks: Task[] } {
-  const normalizedTasks = tasks.map((task) => normalizeTask(task, now));
+  const normalizedTasks = recalculateTaskHierarchy(
+    tasks.map((task) => normalizeTask(task, now)),
+    now.toISOString(),
+  ).map((task) => normalizeTask(task, now));
   const normalizedGoals = goals.map((goal) => {
     const metrics = calculateGoalMetrics(goal, normalizedTasks, now);
     return {
@@ -332,7 +336,7 @@ export function calculateDashboardMetrics(
   const recalculated = recalculateStoreMetrics(goals, tasks, now);
   return {
     goals: calculateGoalDashboardMetrics(recalculated.goals),
-    tasks: calculateTaskDashboardMetrics(recalculated.tasks, now),
+    tasks: calculateTaskDashboardMetrics(recalculated.tasks.filter(isPrimaryTask), now),
   };
 }
 
@@ -351,7 +355,12 @@ export function calculateDepartmentPerformance(
 ): DepartmentPerformance[] {
   const rows = departments.map((department) => {
     const departmentGoals = goals.filter((goal) => goal.departmentId === department.id);
-    const departmentTasks = tasks.filter((task) => task.departmentId === department.id);
+    const departmentTasks = tasks.filter(
+      (task) =>
+        isPrimaryTask(task) &&
+        (task.requestingDepartmentId === department.id ||
+          task.executingDepartmentId === department.id),
+    );
     const goalMetrics = calculateGoalDashboardMetrics(departmentGoals);
     const taskMetrics = calculateTaskDashboardMetrics(departmentTasks, now);
     const score = clampPercentage(

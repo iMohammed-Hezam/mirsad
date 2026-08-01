@@ -252,7 +252,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 7,
+    schemaVersion: 8,
     users: [],
     departments: [],
     goals: [],
@@ -283,6 +283,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     currentUser?.role === "department_supervisor"
       ? source.departments.filter(
           (department) =>
+            department.isActive ||
             department.id === currentUser.departmentId ||
             assignedTaskDepartmentIds.has(department.id),
         )
@@ -295,7 +296,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const task = allTasks.find((candidate) => candidate.id === taskId);
     return Boolean(
       currentUser.role === "department_supervisor" &&
-        task?.departmentId === currentUser.departmentId,
+        (task?.departmentId === currentUser.departmentId ||
+          task?.requestingDepartmentId === currentUser.departmentId),
     );
   };
   const timeEntries = source.timeEntries.filter(
@@ -556,7 +558,19 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   async function createTask(input: CreateTaskInput) {
     const actor = requireActor();
-    if (!canCreateTaskInDepartment(actor, input.departmentId)) throw new AuthorizationError();
+    const parent = input.parentTaskId
+      ? allTasks.find((task) => task.id === input.parentTaskId)
+      : null;
+    const canCreateDetail = Boolean(
+      parent &&
+        actor.role === "department_supervisor" &&
+        parent.responsibleSupervisorId === actor.id &&
+        actor.departmentId === parent.executingDepartmentId &&
+        input.departmentId === actor.departmentId,
+    );
+    if (!canCreateDetail && !canCreateTaskInDepartment(actor, input.departmentId)) {
+      throw new AuthorizationError();
+    }
     return mutate(() => requireAdapter().createTask(input));
   }
 

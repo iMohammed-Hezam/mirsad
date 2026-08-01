@@ -139,6 +139,12 @@ export function canViewTask(user: User | null | undefined, task: Task): boolean 
   ) {
     return true;
   }
+  if (
+    user?.role === "department_supervisor" &&
+    task.requestingDepartmentId === user.departmentId
+  ) {
+    return true;
+  }
   return canAccessDepartment(user, task.departmentId);
 }
 
@@ -181,7 +187,9 @@ export function filterAccessibleDepartments(
 ): Department[] {
   if (!user?.isActive) return [];
   if (user.role === "department_supervisor") {
-    return departments.filter((department) => department.id === user.departmentId);
+    // أسماء الأقسام لازمة لاختيار المشرف المستلم عند الإسناد البيني؛
+    // صلاحيات قراءة الأهداف والمهام تبقى محكومة بدوالها المستقلة.
+    return departments.filter((department) => department.isActive);
   }
   if (user.role === "employee") {
     return departments.filter((department) => user.departmentIds.includes(department.id));
@@ -201,10 +209,13 @@ export function filterAccessibleUsers(
         (candidate) => candidate.isActive && isTaskAssignableUser(candidate),
       );
     }
-    return users.filter((candidate) =>
-      candidate.isActive && user.departmentId
-        ? candidate.departmentIds.includes(user.departmentId)
-        : false,
+    return users.filter(
+      (candidate) =>
+        candidate.isActive &&
+        (candidate.role === "department_supervisor" ||
+          (user.departmentId
+            ? candidate.departmentIds.includes(user.departmentId)
+            : false)),
     );
   }
   if (user.role === "employee") return users.filter((candidate) => candidate.id === user.id);

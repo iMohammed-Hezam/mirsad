@@ -45,6 +45,9 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 export const TASK_PRIORITIES = ["low", "medium", "high"] as const;
 export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
+export const TASK_EXECUTION_MODES = ["self", "employee", "supervisor"] as const;
+export type TaskExecutionMode = (typeof TASK_EXECUTION_MODES)[number];
+
 export const TASK_ACTIVITY_EVENT_TYPES = [
   "assigned",
   "unassigned",
@@ -139,6 +142,20 @@ export interface Task {
   plannedDate: string;
   dueDate: string;
   departmentId: string;
+  /** المهمة الأصلية التي تنتمي إليها؛ null يعني أن هذا السجل مهمة رئيسية. */
+  parentTaskId: string | null;
+  /** القسم الذي طلب العمل ويملك احتسابه داخل الهدف. */
+  requestingDepartmentId: string;
+  /** القسم المسؤول فعليًا عن التنفيذ. */
+  executingDepartmentId: string;
+  /** المشرف الذي يدير التنفيذ عند الإسناد بين الأقسام. */
+  responsibleSupervisorId: string | null;
+  /** طريقة التنفيذ التي اختارها منشئ المهمة الرئيسية. */
+  executionMode: TaskExecutionMode;
+  /** تقدم المهمة الرئيسية المشتق من المهام التفصيلية. */
+  progress: number;
+  detailTaskCount: number;
+  completedDetailTaskCount: number;
   goalId: string | null;
   assigneeIds: string[];
   priority: TaskPriority;
@@ -303,7 +320,18 @@ export type CreateTaskInput = Pick<
   Partial<
     Pick<
       Task,
-      "notes" | "day" | "goalId" | "status" | "completedAt" | "timerEnabled" | "estimatedMinutes"
+      | "notes"
+      | "day"
+      | "goalId"
+      | "status"
+      | "completedAt"
+      | "timerEnabled"
+      | "estimatedMinutes"
+      | "parentTaskId"
+      | "requestingDepartmentId"
+      | "executingDepartmentId"
+      | "responsibleSupervisorId"
+      | "executionMode"
     >
   >;
 
@@ -311,6 +339,9 @@ export type UpdateTaskInput = Partial<
   Omit<
     Task,
     | "id"
+    | "progress"
+    | "detailTaskCount"
+    | "completedDetailTaskCount"
     | "delayDays"
     | "archivedAt"
     | "deletedAt"

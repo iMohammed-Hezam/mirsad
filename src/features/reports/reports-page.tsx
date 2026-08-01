@@ -10,6 +10,9 @@ import {
   Sheet,
   Sparkles,
   UsersRound,
+  Share2,
+  Send,
+  Inbox,
 } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { getMonth, getYear, parseISO } from "date-fns";
@@ -27,9 +30,10 @@ import {
   getMonthWeeks,
 } from "@/lib/calculations";
 import { percent } from "@/lib/utils";
+import { calculateSharedTaskMetrics, isPrimaryTask, isSharedTask } from "@/lib/task-hierarchy";
 import { GOAL_STATUS_LABELS, TASK_PRIORITY_LABELS, TASK_STATUS_LABELS, type TaskStatus } from "@/types";
 
-type ReportType = "weekly" | "monthly" | "quarterly" | "annual" | "department" | "assignee" | "goals" | "tasks";
+type ReportType = "weekly" | "monthly" | "quarterly" | "annual" | "department" | "assignee" | "goals" | "tasks" | "shared";
 type ReportRow = {
   id: string;
   category: "هدف" | "مهمة";
@@ -50,6 +54,7 @@ const reportLabels: Record<ReportType, string> = {
   assignee: "تقرير حسب المسؤول",
   goals: "تقرير الأهداف",
   tasks: "تقرير المهام",
+  shared: "تقرير الإنجاز المشترك",
 };
 
 export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boolean }) {
@@ -81,21 +86,69 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
     if (filters.quarter !== "all" && Math.ceil(taskMonth / 3) !== Number(filters.quarter)) return false;
     if (filters.month !== "all" && taskMonth !== Number(filters.month)) return false;
     if (weekPeriod && weekPeriod.weekNumber !== Number(filters.week)) return false;
-    if (filters.department !== "all" && task.departmentId !== filters.department) return false;
+    if (filters.department !== "all") {
+      const relatedToDepartment = isPrimaryTask(task)
+        ? task.requestingDepartmentId === filters.department ||
+          task.executingDepartmentId === filters.department
+        : task.departmentId === filters.department;
+      if (!relatedToDepartment) return false;
+    }
     if (filters.assignee !== "all" && !task.assigneeIds.includes(filters.assignee)) return false;
+    if (reportType === "shared" && (!isPrimaryTask(task) || !isSharedTask(task))) return false;
+    if (reportType !== "assignee" && !isPrimaryTask(task)) return false;
     return true;
-  }), [filters, tasks]);
+  }), [filters, reportType, tasks]);
 
   const monthWeeks = useMemo(() => {
     if (filters.year === "all" || filters.month === "all") return [];
     return getMonthWeeks(Number(filters.year), Number(filters.month));
   }, [filters.month, filters.year]);
 
-  const visibleGoals = reportType === "tasks" ? [] : filteredGoals;
+  const visibleGoals = reportType === "tasks" || reportType === "shared" ? [] : filteredGoals;
   const visibleTasks = reportType === "goals" ? [] : filteredTasks;
   const completed = visibleTasks.filter((task) => task.status === "completed");
   const achieved = visibleGoals.filter((goal) => goal.status === "achieved");
   const departmentPerformance = calculateDepartmentPerformance(departments, visibleGoals, visibleTasks);
+  const sharedMetrics = calculateSharedTaskMetrics(
+    visibleTasks,
+    filters.department === "all" ? undefined : filters.department,
+  );
+  const supervisorContributions = users
+    .filter((user) => user.role === "department_supervisor")
+    .map((user) => {
+      const created = visibleTasks.filter(
+        (task) => isPrimaryTask(task) && task.createdBy === user.id,
+      );
+      const received = visibleTasks.filter(
+        (task) =>
+          isPrimaryTask(task) &&
+          task.responsibleSupervisorId === user.id &&
+          task.createdBy !== user.id,
+      );
+      return {
+        id: user.id,
+        name: user.fullName,
+        department: departments.find((department) => department.id === user.departmentId)?.name ?? "—",
+        selfExecuted: created.filter(
+          (task) => task.executionMode === "self" && task.status === "completed",
+        ).length,
+        delegated: created.filter((task) => task.executionMode !== "self").length,
+        delegatedCompleted: created.filter(
+          (task) => task.executionMode !== "self" && task.status === "completed",
+        ).length,
+        received: received.length,
+        receivedCompleted: received.filter((task) => task.status === "completed").length,
+      };
+    })
+    .filter(
+      (row) =>
+        row.selfExecuted + row.delegated + row.received > 0,
+    )
+    .sort(
+      (a, b) =>
+        b.delegatedCompleted + b.receivedCompleted + b.selfExecuted -
+        (a.delegatedCompleted + a.receivedCompleted + a.selfExecuted),
+    );
   const rows: ReportRow[] = [
     ...visibleGoals.map((goal): ReportRow => ({
       id: goal.id,
@@ -111,7 +164,9 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
       id: task.id,
       category: "مهمة",
       title: task.title,
-      department: departments.find((department) => department.id === task.departmentId)?.name ?? "—",
+      department: isSharedTask(task)
+        ? `${departments.find((department) => department.id === task.requestingDepartmentId)?.name ?? "—"} ← ${departments.find((department) => department.id === task.executingDepartmentId)?.name ?? "—"}`
+        : departments.find((department) => department.id === task.departmentId)?.name ?? "—",
       owner: task.assigneeIds.map((id) => users.find((user) => user.id === id)?.fullName).filter(Boolean).join("، ") || "—",
       period: formatArabicDate(task.dueDate, "d MMM yyyy"),
       status: TASK_STATUS_LABELS[task.status],
@@ -215,9 +270,16 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
             <StatCard label="نسبة إنجاز المهام" value={`${percent(completed.length, visibleTasks.length)}٪`} icon={UsersRound} tone="green" />
           </div>
 
+          <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <StatCard label="المهام المشتركة" value={sharedMetrics.sharedTotal} icon={Share2} tone="blue" />
+            <StatCard label="المشتركة المكتملة" value={sharedMetrics.sharedCompleted} icon={UsersRound} tone="green" />
+            <StatCard label={filters.department === "all" ? "الإنجاز الداخلي" : "مهام طلبها القسم"} value={filters.department === "all" ? sharedMetrics.internalCompleted : sharedMetrics.requestedTotal} icon={Send} tone="navy" />
+            <StatCard label={filters.department === "all" ? "نسبة إنجاز المشتركة" : "مهام نفذها القسم"} value={filters.department === "all" ? `${percent(sharedMetrics.sharedCompleted, sharedMetrics.sharedTotal)}٪` : sharedMetrics.executedTotal} icon={Inbox} tone="amber" />
+          </div>
+
           <Card className="mt-5 border-blue-100 bg-blue-50/35">
             <CardContent className="p-5">
-              <div className="flex items-start gap-3"><Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-[#2F80ED]" /><div><h3 className="text-sm font-black text-[#123F5D]">الملخص التنفيذي</h3><p className="mt-2 text-xs leading-6 text-slate-600">شملت الفترة {visibleGoals.length} هدفًا، تحقق منها {achieved.length} بنسبة {percent(achieved.length, visibleGoals.length)}٪. وبلغ إنجاز المهام {completed.length} من أصل {visibleTasks.length}، مع {visibleTasks.filter((task) => task.status === "overdue").length} مهام متأخرة و{completed.filter((task) => task.delayDays === 0).length} مهام مكتملة في الموعد.</p></div></div>
+              <div className="flex items-start gap-3"><Sparkles className="mt-0.5 h-5 w-5 shrink-0 text-[#2F80ED]" /><div><h3 className="text-sm font-black text-[#123F5D]">الملخص التنفيذي</h3><p className="mt-2 text-xs leading-6 text-slate-600">شملت الفترة {visibleGoals.length} هدفًا، تحقق منها {achieved.length} بنسبة {percent(achieved.length, visibleGoals.length)}٪. وبلغ إنجاز المهام الرئيسية {completed.length} من أصل {visibleTasks.length} دون مضاعفة مهام الفريق التفصيلية. منها {sharedMetrics.sharedTotal} مهام مشتركة بين الأقسام، اكتمل {sharedMetrics.sharedCompleted} منها.</p></div></div>
             </CardContent>
           </Card>
 
@@ -225,6 +287,19 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
             <DepartmentPerformanceChart height={280} data={departmentPerformance.map((item) => ({ department: item.departmentName, goalAchievementRate: item.goalAchievementRate, taskCompletionRate: item.taskCompletionRate, onTimeRate: item.onTimeRate }))} />
             <TaskStatusChart height={280} data={(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => ({ status: TASK_STATUS_LABELS[status], value: visibleTasks.filter((task) => task.status === status).length })).filter((item) => item.value > 0)} />
           </div>
+
+          {supervisorContributions.length ? (
+            <div className="mt-5 overflow-x-auto rounded-xl border border-slate-200">
+              <div className="border-b border-slate-100 bg-slate-50 px-4 py-3">
+                <h3 className="text-sm font-black text-[#123F5D]">إسهام المشرفين</h3>
+                <p className="mt-1 text-[10px] text-slate-500">يفصل التنفيذ الذاتي عن التفويض الناجح والمهام الواردة من أقسام أخرى.</p>
+              </div>
+              <table className="w-full min-w-[760px] text-right text-xs">
+                <thead className="bg-white text-slate-500"><tr><th className="px-4 py-3">المشرف</th><th className="px-4 py-3">القسم</th><th className="px-4 py-3">نفذها بنفسه</th><th className="px-4 py-3">فوّضها</th><th className="px-4 py-3">تفويض ناجح</th><th className="px-4 py-3">استلمها</th><th className="px-4 py-3">استلمها وأكملها</th></tr></thead>
+                <tbody>{supervisorContributions.map((row) => <tr key={row.id} className="border-t border-slate-100"><td className="px-4 py-3 font-black text-[#123F5D]">{row.name}</td><td className="px-4 py-3">{row.department}</td><td className="px-4 py-3">{row.selfExecuted}</td><td className="px-4 py-3">{row.delegated}</td><td className="px-4 py-3 text-[#2E8B57]">{row.delegatedCompleted}</td><td className="px-4 py-3">{row.received}</td><td className="px-4 py-3 text-[#2E8B57]">{row.receivedCompleted}</td></tr>)}</tbody>
+              </table>
+            </div>
+          ) : null}
 
           <div className="mt-5 overflow-x-auto rounded-xl border border-slate-200">
             <table className="w-full min-w-[900px] text-right text-xs">
