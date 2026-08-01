@@ -42,7 +42,10 @@ async function requireData(result, label) {
 
 async function main() {
   loadStagingEnvironment();
-  const { projectRef, supabaseUrl } = assertStagingConfiguration({ requireAdminSecret: true });
+  const { projectRef, supabaseUrl } = assertStagingConfiguration({
+    requireAdminSecret: true,
+    requirePublicKey: true,
+  });
   verifyRemoteProjectIsStaging(projectRef);
 
   const password = process.env.STAGING_DEMO_DEFAULT_PASSWORD?.trim();
@@ -60,9 +63,10 @@ async function main() {
   );
   if (!departments?.length) throw new Error("لا توجد أقسام بعد تطبيق migrations على Staging.");
 
+  const demoAdminEmail = "admin@mirsad-demo.invalid";
   const accounts = [
     {
-      email: "admin@mirsad-demo.invalid",
+      email: demoAdminEmail,
       fullName: "مديرة النظام التجريبية",
       username: "admin.demo",
       role: "admin",
@@ -124,6 +128,14 @@ async function main() {
         `تعذر إنشاء ${account.email}`,
       );
       authUser = created.user;
+    } else {
+      await requireData(
+        await client.auth.admin.updateUserById(authUser.id, {
+          password,
+          user_metadata: { full_name: account.fullName, environment: "staging" },
+        }),
+        `تعذر تحديث حساب ${account.email}`,
+      );
     }
 
     const department = account.departmentSlug
@@ -304,10 +316,25 @@ async function main() {
     await client.from("tasks").upsert(tasks, { onConflict: "id" }),
     "تعذر إنشاء مهام Demo",
   );
-  await requireData(
-    await client.from("task_assignees").upsert(assignees, { onConflict: "task_id,profile_id" }),
-    "تعذر إسناد مهام Demo",
+  const actingClient = createClient(
+    supabaseUrl,
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+    { auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false } },
   );
+  await requireData(
+    await actingClient.auth.signInWithPassword({ email: demoAdminEmail, password }),
+    "تعذر بدء جلسة مدير Demo لإسناد المهام",
+  );
+  try {
+    await requireData(
+      await actingClient
+        .from("task_assignees")
+        .upsert(assignees, { onConflict: "task_id,profile_id" }),
+      "تعذر إسناد مهام Demo",
+    );
+  } finally {
+    await actingClient.auth.signOut();
+  }
 
   console.log(
     `اكتملت تهيئة Staging بأمان: ${accounts.length} حسابًا، ${goals.length} هدفًا، ${tasks.length} مهمة.`,

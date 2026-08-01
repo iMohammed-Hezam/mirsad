@@ -56,6 +56,9 @@ test("Seed يستخدم حسابات وهمية ومفتاح Staging مستقل�
   const seed = read("scripts/seed-staging.mjs");
   assert.match(seed, /@mirsad-demo\.invalid/);
   assert.match(seed, /STAGING_SUPABASE_SECRET_KEY/);
+  assert.match(seed, /NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY/);
+  assert.match(seed, /signInWithPassword/);
+  assert.match(seed, /actingClient[\s\S]*task_assignees/);
   assert.doesNotMatch(seed, /process\.env\.SUPABASE_SECRET_KEY/);
   assert.match(seed, /verifyRemoteProjectIsStaging/);
 });
