@@ -55,7 +55,7 @@ export function assertStagingConfiguration({
 
   if (requirePublicKey) required("NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY");
   if (requireAdminSecret) required("STAGING_SUPABASE_SECRET_KEY");
-  if (requireServerSecret) required("SUPABASE_SECRET_KEY");
+  if (requireServerSecret) required("STAGING_SUPABASE_SECRET_KEY");
 
   let databaseUrl;
   if (requireDatabaseUrl) {

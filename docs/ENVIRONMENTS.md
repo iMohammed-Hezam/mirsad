@@ -8,7 +8,9 @@
 
 أمر `npm run db:push` العام معطل عمدًا. أوامر قاعدة Staging تعمل بقائمة بيضاء، وتتحقق من اسم المشروع الحقيقي عبر Supabase CLI قبل فتح اتصال PostgreSQL. CI مخصص للفحص ولا يملك أي أسرار أو أوامر قاعدة بيانات.
 
-أمرا `npm run dev` و`npm run build` يفرضان `development + mock` ويمسحان مفاتيح Supabase من عملية التشغيل، حتى لو وجد ملف `.env.local` قديم على الجهاز. لتشغيل Staging محليًا بعد إنشائه استخدم `npm run dev:staging`؛ وهو يتحقق من الاسم الحقيقي للمشروع أولًا.
+أمرا `npm run dev` و`npm run build` يفرضان `development + mock` ويمسحان مفاتيح Production وStaging من عملية التشغيل، حتى لو كانت موجودة في جلسة الطرفية. يعمل التطوير المحلي على `http://localhost:3000` فقط. لتشغيل Staging محليًا بعد إنشائه استخدم `npm run dev:staging`؛ وهو يتحقق من الاسم الحقيقي للمشروع أولًا ثم يعمل على `http://localhost:3001` فقط. إذا كان أحد المنفذين مستخدمًا يفشل التشغيل بوضوح بدل الانتقال إلى منفذ آخر.
+
+لا تحتفظ بملف Production باسم `.env.local` داخل نسخة العمل الخاصة بـStaging. احفظه خارج المستودع بصلاحيات خاصة، ولا تُعده إلا داخل نسخة عمل Production منفصلة وعند وجود موافقة صريحة.
 
 ## الفروع
 
@@ -95,9 +97,9 @@ npm run db:staging:seed
    - `NEXT_PUBLIC_APP_URL`
    - `NEXT_PUBLIC_SUPABASE_URL`
    - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`
-   - `SUPABASE_SECRET_KEY`
+   - `STAGING_SUPABASE_SECRET_KEY`
    - `STAGING_SUPABASE_PROJECT_REF`
-6. لا تضف `STAGING_DATABASE_URL` أو `STAGING_SUPABASE_SECRET_KEY` أو كلمة مرور Demo إلى Vercel؛ هذه خاصة بالتهيئة المحلية فقط.
+6. لا تضف `STAGING_DATABASE_URL` أو كلمة مرور Demo إلى Vercel؛ هذه خاصة بالتهيئة المحلية فقط. مفتاح `STAGING_SUPABASE_SECRET_KEY` يضاف كمتغير خادمي مشفر داخل مشروع Vercel التجريبي وحده، ولا يبدأ اسمه بـ`NEXT_PUBLIC_` ولا يظهر في المتصفح.
 7. لا تنفذ أول Deployment قبل اكتمال Supabase Staging وRedirect URLs.
 
 كل بناء Staging يعرض شارة `نسخة تجريبية`. بناء Vercel يفشل إذا كان رابط التطبيق محليًا، أو إذا لم يتطابق Project URL مع مرجع Staging، أو إذا كانت المتغيرات المطلوبة ناقصة.

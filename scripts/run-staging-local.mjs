@@ -20,9 +20,19 @@ try {
   });
   verifyRemoteProjectIsStaging(projectRef);
 
-  const result = spawnSync("npx", ["--no-install", "vinext", "dev"], {
+  const stagingEnvironment = {
+    ...process.env,
+    NEXT_PUBLIC_APP_URL: "http://localhost:3001",
+    SUPABASE_SECRET_KEY: "",
+    SUPABASE_SERVICE_ROLE_KEY: "",
+    MIRSAD_LOCAL_PORT: "3001",
+    WRANGLER_LOG_PATH: ".wrangler/wrangler.log",
+  };
+
+  console.log("تشغيل Staging المعزول على http://localhost:3001 بعد التحقق من mirsad-staging.");
+  const result = spawnSync("npx", ["--no-install", "vinext", "dev", "-p", "3001"], {
     stdio: "inherit",
-    env: { ...process.env, WRANGLER_LOG_PATH: ".wrangler/wrangler.log" },
+    env: stagingEnvironment,
   });
   process.exit(result.status ?? 1);
 } catch (error) {

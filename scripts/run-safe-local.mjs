@@ -17,11 +17,19 @@ const safeEnvironment = {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: "",
   SUPABASE_SECRET_KEY: "",
   SUPABASE_SERVICE_ROLE_KEY: "",
+  STAGING_SUPABASE_PROJECT_REF: "",
+  STAGING_SUPABASE_SECRET_KEY: "",
+  STAGING_DATABASE_URL: "",
+  STAGING_DEMO_DEFAULT_PASSWORD: "",
+  MIRSAD_LOCAL_PORT: "3000",
   WRANGLER_LOG_PATH: ".wrangler/wrangler.log",
 };
 
-console.log("تشغيل محلي آمن: development + mock، من دون أي اتصال Supabase.");
-const result = spawnSync("npx", ["--no-install", "vinext", action], {
+console.log("تشغيل محلي آمن على http://localhost:3000: development + mock، من دون أي اتصال Supabase.");
+const vinextArguments = ["--no-install", "vinext", action];
+if (action === "dev" || action === "start") vinextArguments.push("-p", "3000");
+
+const result = spawnSync("npx", vinextArguments, {
   stdio: "inherit",
   env: safeEnvironment,
 });
