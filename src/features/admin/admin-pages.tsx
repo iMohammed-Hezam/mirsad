@@ -62,6 +62,7 @@ import {
   normalizeUserDepartmentIds,
 } from "@/lib/user-departments";
 import { getSupabaseBrowserClient } from "@/data/supabase/client";
+import { StagingDemoDataControls } from "@/features/admin/demo-data-controls";
 import { ROLE_LABELS, type Department, type User, type UserRole } from "@/types";
 
 const userSchema = z.object({
@@ -790,7 +791,114 @@ export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean
 
 export function SetupAdminPage() {
   const { dataMode, connectionStatus, settings, resetDemoData } = useData();
-  return <div><PageHeader eyebrow="مدير النظام" title="إعداد وتشغيل النظام" description="ملخص واضح للوضع الحالي والمتطلبات اللازمة للانتقال من النموذج التجريبي إلى Supabase." icon={ServerCog} /><div className="grid gap-5 lg:grid-cols-3"><Card><CardContent className="p-6"><Cloud className="h-6 w-6 text-[#2F80ED]" /><p className="mt-4 text-xs text-slate-400">وضع البيانات الحالي</p><p className="mt-1 text-xl font-black text-[#123F5D]">{dataMode === "mock" ? "تجريبي محلي" : "Supabase"}</p><Badge className="mt-3" variant={dataMode === "mock" ? "amber" : connectionStatus === "connected" ? "green" : "red"} dot>{dataMode === "mock" ? "لا يحتاج مفاتيح" : connectionStatus === "connected" ? "متصل" : "يحتاج فحصًا"}</Badge></CardContent></Card><Card><CardContent className="p-6"><Database className="h-6 w-6 text-[#2E8B57]" /><p className="mt-4 text-xs text-slate-400">حالة الاتصال</p><p className="mt-1 text-xl font-black text-[#123F5D]">{connectionStatus === "local" ? "التخزين المحلي يعمل" : connectionStatus === "connected" ? "متصل بقاعدة البيانات" : connectionStatus === "not_configured" ? "الإعداد غير مكتمل" : "خطأ في الاتصال"}</p><Link className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-[#2F80ED]" href="/admin/database">فحص التفاصيل <ExternalLink className="h-3.5 w-3.5" /></Link></CardContent></Card><Card><CardContent className="p-6"><Gauge className="h-6 w-6 text-[#D99A1E]" /><p className="mt-4 text-xs text-slate-400">إصدار النموذج</p><p className="mt-1 text-xl font-black text-[#123F5D]">{settings.version}</p><p className="mt-3 text-xs text-slate-500">App Router • TypeScript • RTL</p></CardContent></Card></div><Card className="mt-5"><CardHeader><CardTitle>خطوات الانتقال إلى Supabase</CardTitle></CardHeader><CardContent className="grid gap-4 md:grid-cols-3">{[["1", "تشغيل المخطط", "نفّذ ملفات migration بالترتيب من supabase/migrations."], ["2", "ضبط البيئة", "أضف URL والمفتاح العام، واحفظ المفتاح السري في الخادم فقط."], ["3", "تغيير الوضع", "اضبط NEXT_PUBLIC_DATA_MODE=supabase ثم أعد التشغيل."]].map(([number, title, text]) => <div key={number} className="rounded-xl border border-slate-100 p-4"><span className="grid h-8 w-8 place-items-center rounded-lg bg-[#EAF3FF] text-xs font-black text-[#2F80ED]">{number}</span><h3 className="mt-3 text-sm font-black text-[#123F5D]">{title}</h3><p className="mt-2 text-xs leading-5 text-slate-500">{text}</p></div>)}</CardContent></Card><div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-100 bg-red-50 p-5"><div className="flex items-start gap-3"><LockKeyhole className="mt-0.5 h-5 w-5 text-[#D64545]" /><div><p className="text-sm font-black text-[#9F3030]">لا تعرض أي مفاتيح سرية</p><p className="mt-1 text-xs text-red-500">Supabase Service Role Key يبقى في الخادم فقط ولا يُضاف إلى NEXT_PUBLIC_*.</p></div></div>{dataMode === "mock" ? <Button variant="danger" leadingIcon={<RefreshCcw className="h-4 w-4" />} onClick={async () => { await resetDemoData(); toast.success("أعيدت البيانات التجريبية إلى حالتها الأصلية"); }}>إعادة ضبط البيانات التجريبية</Button> : null}</div></div>;
+  return (
+    <div>
+      <PageHeader
+        eyebrow="مدير النظام"
+        title="إعداد وتشغيل النظام"
+        description="ملخص واضح للوضع الحالي وأدوات إدارة النسخة التجريبية بأمان."
+        icon={ServerCog}
+      />
+      <div className="grid gap-5 lg:grid-cols-3">
+        <Card>
+          <CardContent className="p-6">
+            <Cloud className="h-6 w-6 text-[#2F80ED]" />
+            <p className="mt-4 text-xs text-slate-400">وضع البيانات الحالي</p>
+            <p className="mt-1 text-xl font-black text-[#123F5D]">
+              {dataMode === "mock" ? "تجريبي محلي" : "Supabase"}
+            </p>
+            <Badge
+              className="mt-3"
+              variant={
+                dataMode === "mock"
+                  ? "amber"
+                  : connectionStatus === "connected"
+                    ? "green"
+                    : "red"
+              }
+              dot
+            >
+              {dataMode === "mock"
+                ? "لا يحتاج مفاتيح"
+                : connectionStatus === "connected"
+                  ? "متصل"
+                  : "يحتاج فحصًا"}
+            </Badge>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-6">
+            <Database className="h-6 w-6 text-[#2E8B57]" />
+            <p className="mt-4 text-xs text-slate-400">حالة الاتصال</p>
+            <p className="mt-1 text-xl font-black text-[#123F5D]">
+              {connectionStatus === "local"
+                ? "التخزين المحلي يعمل"
+                : connectionStatus === "connected"
+                  ? "متصل بقاعدة البيانات"
+                  : connectionStatus === "not_configured"
+                    ? "الإعداد غير مكتمل"
+                    : "خطأ في الاتصال"}
+            </p>
+            <Link
+              className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-[#2F80ED]"
+              href="/admin/database"
+            >
+              فحص التفاصيل <ExternalLink className="h-3.5 w-3.5" />
+            </Link>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardContent className="p-6">
+            <Gauge className="h-6 w-6 text-[#D99A1E]" />
+            <p className="mt-4 text-xs text-slate-400">إصدار النموذج</p>
+            <p className="mt-1 text-xl font-black text-[#123F5D]">{settings.version}</p>
+            <p className="mt-3 text-xs text-slate-500">App Router • TypeScript • RTL</p>
+          </CardContent>
+        </Card>
+      </div>
+
+      <StagingDemoDataControls dataMode={dataMode} />
+
+      <Card className="mt-5">
+        <CardHeader><CardTitle>خطوات الانتقال إلى Supabase</CardTitle></CardHeader>
+        <CardContent className="grid gap-4 md:grid-cols-3">
+          {[
+            ["1", "تشغيل المخطط", "نفّذ ملفات migration بالترتيب من supabase/migrations."],
+            ["2", "ضبط البيئة", "أضف URL والمفتاح العام، واحفظ المفتاح السري في الخادم فقط."],
+            ["3", "تغيير الوضع", "اضبط NEXT_PUBLIC_DATA_MODE=supabase ثم أعد التشغيل."],
+          ].map(([number, title, text]) => (
+            <div key={number} className="rounded-xl border border-slate-100 p-4">
+              <span className="grid h-8 w-8 place-items-center rounded-lg bg-[#EAF3FF] text-xs font-black text-[#2F80ED]">{number}</span>
+              <h3 className="mt-3 text-sm font-black text-[#123F5D]">{title}</h3>
+              <p className="mt-2 text-xs leading-5 text-slate-500">{text}</p>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-100 bg-red-50 p-5">
+        <div className="flex items-start gap-3">
+          <LockKeyhole className="mt-0.5 h-5 w-5 text-[#D64545]" />
+          <div>
+            <p className="text-sm font-black text-[#9F3030]">لا تعرض أي مفاتيح سرية</p>
+            <p className="mt-1 text-xs text-red-500">Supabase Service Role Key يبقى في الخادم فقط ولا يُضاف إلى NEXT_PUBLIC_*.</p>
+          </div>
+        </div>
+        {dataMode === "mock" ? (
+          <Button
+            variant="danger"
+            leadingIcon={<RefreshCcw className="h-4 w-4" />}
+            onClick={async () => {
+              await resetDemoData();
+              toast.success("أعيدت البيانات التجريبية إلى حالتها الأصلية");
+            }}
+          >
+            إعادة ضبط البيانات التجريبية
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
 }
 
 export function DatabaseStatusPage() {
