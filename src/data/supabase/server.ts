@@ -54,12 +54,26 @@ export function createSupabaseAdminClient(): SupabaseClient {
   assertServerOnly();
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceRoleKey =
-    process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const appEnvironment = process.env.NEXT_PUBLIC_APP_ENV?.toLowerCase();
+  const isStaging = appEnvironment === "staging";
+  const serviceRoleKey = isStaging
+    ? process.env.STAGING_SUPABASE_SECRET_KEY
+    : process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  if (isStaging) {
+    const stagingProjectRef = process.env.STAGING_SUPABASE_PROJECT_REF;
+    if (!stagingProjectRef || !url?.includes(stagingProjectRef)) {
+      throw new Error(
+        "Blocked: the Staging server client is not targeting the verified Staging project.",
+      );
+    }
+  }
 
   if (!url || !serviceRoleKey) {
     throw new Error(
-      "Missing NEXT_PUBLIC_SUPABASE_URL or server-only SUPABASE_SECRET_KEY.",
+      isStaging
+        ? "Missing Staging Supabase URL or server-only STAGING_SUPABASE_SECRET_KEY."
+        : "Missing NEXT_PUBLIC_SUPABASE_URL or server-only SUPABASE_SECRET_KEY.",
     );
   }
 

@@ -140,8 +140,11 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
     }
 
-    const adminClient = createSupabaseAdminClient();
-    const { data: callerProfile, error: profileError } = await adminClient
+    // Verify the application role with the caller-scoped client first. This
+    // keeps the privileged client out of the authorization decision and avoids
+    // treating a valid Admin session as non-admin when a server key cannot read
+    // the profile in the current runtime.
+    const { data: callerProfile, error: profileError } = await authClient
       .from("profiles")
       .select("role,is_active")
       .eq("id", caller.id)
@@ -158,6 +161,8 @@ export async function POST(request: Request): Promise<NextResponse> {
         { status: 403 },
       );
     }
+
+    const adminClient = createSupabaseAdminClient();
 
     const input = parsed.data;
     const normalizedEmail = input.email.trim().toLowerCase();

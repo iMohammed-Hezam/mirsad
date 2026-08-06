@@ -40,6 +40,17 @@ test("دعوة المستخدم تحفظ جميع الأقسام بعد التح
   assert.match(route, /profile_id:\s*invitation\.user\.id/);
 });
 
+test("دعوة المستخدم تتحقق من دور المدير بجلسته قبل إنشاء العميل الخادمي", () => {
+  const route = readFileSync(
+    new URL("../app/api/admin/invite/route.ts", import.meta.url),
+    "utf8",
+  );
+  const profileCheck = route.indexOf('await authClient\n      .from("profiles")');
+  const privilegedClient = route.indexOf("const adminClient = createSupabaseAdminClient()");
+  assert.ok(profileCheck >= 0);
+  assert.ok(privilegedClient > profileCheck);
+});
+
 test("واجهة إدارة المستخدمين تعرض دور الموظف والأقسام الإضافية", () => {
   const page = readFileSync(
     new URL("../src/features/admin/admin-pages.tsx", import.meta.url),

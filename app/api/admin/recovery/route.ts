@@ -76,8 +76,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
     }
 
-    const adminClient = createSupabaseAdminClient();
-    const { data: callerProfile, error: callerProfileError } = await adminClient
+    const { data: callerProfile, error: callerProfileError } = await authClient
       .from("profiles")
       .select("role,is_active")
       .eq("id", caller.id)
@@ -94,6 +93,8 @@ export async function POST(request: Request): Promise<NextResponse> {
         { status: 403 },
       );
     }
+
+    const adminClient = createSupabaseAdminClient();
 
     const { data: target, error: targetError } = await adminClient
       .from("profiles")

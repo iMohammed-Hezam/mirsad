@@ -21,7 +21,7 @@ cp .env.example .env.local
 npm run dev
 ```
 
-افتح [http://localhost:3000](http://localhost:3000). إذا كان المنفذ مستخدمًا، سيعرض الطرفية منفذًا بديلًا مثل `3001`.
+افتح [http://localhost:3000](http://localhost:3000). هذا المنفذ مخصص للتطوير المحلي ببيانات Mock؛ إذا كان مستخدمًا يتوقف الأمر برسالة واضحة ولا ينتقل تلقائيًا إلى منفذ آخر.
 
 القيمة الافتراضية في `.env.local`:
 
@@ -236,7 +236,7 @@ npm run dev
 npm run dev:staging
 ```
 
-ثم افتح `/login` وسجّل الدخول بالحساب الحقيقي الذي أنشأته في Supabase.
+ثم افتح [http://localhost:3001/login](http://localhost:3001/login) وسجّل الدخول بحساب Demo الموجود في Supabase Staging. الأمر يتحقق من اسم `mirsad-staging` قبل التشغيل، ويمسح أي مفتاح Production موروث من العملية.
 
 ## المصادقة ودعوات المستخدمين
 
@@ -246,8 +246,8 @@ npm run dev:staging
 
 من Supabase Dashboard افتح `Authentication > URL Configuration` ثم اضبط:
 
-- `Site URL` محليًا: `http://localhost:3000`.
-- أضف إلى `Redirect URLs`: `http://localhost:3000/auth/callback`.
+- في مشروع Supabase Staging فقط، `Site URL` محليًا: `http://localhost:3001`.
+- أضف إلى `Redirect URLs`: `http://localhost:3001/auth/callback`.
 - في الإنتاج استبدل الرابط بعنوان النطاق الفعلي وأضف `https://YOUR_DOMAIN/auth/callback` حرفيًا.
 
 المسار `/auth/callback` منفذ فعليًا: يعالج رابط الدعوة بنمط PKCE أو الرابط الضمني، يتحقق من الحساب الفعال، يزيل الرموز المؤقتة من شريط العنوان، ثم يطلب من المستخدم تعيين كلمة مرور قبل نقله إلى لوحة دوره.
@@ -338,11 +338,11 @@ select cron.schedule(
    NEXT_PUBLIC_APP_URL=https://YOUR_STAGING_DOMAIN
    NEXT_PUBLIC_SUPABASE_URL=https://YOUR_STAGING_PROJECT_REF.supabase.co
    NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_ME
-   SUPABASE_SECRET_KEY=sb_secret_REPLACE_ME
+   STAGING_SUPABASE_SECRET_KEY=sb_secret_REPLACE_ME
    STAGING_SUPABASE_PROJECT_REF=YOUR_STAGING_PROJECT_REF
    ```
 
-6. لا تضع `STAGING_DATABASE_URL` أو `STAGING_SUPABASE_SECRET_KEY` أو `STAGING_DEMO_DEFAULT_PASSWORD` في Vercel؛ هذه متغيرات محلية لأوامر الترحيل والـSeed فقط.
+6. لا تضع `STAGING_DATABASE_URL` أو `STAGING_DEMO_DEFAULT_PASSWORD` في Vercel؛ هذه متغيرات محلية لأوامر الترحيل والـSeed فقط. أضف `STAGING_SUPABASE_SECRET_KEY` إلى مشروع Vercel التجريبي كمتغير خادمي مشفر فقط، ولا تضعه مطلقًا في متغير يبدأ بـ`NEXT_PUBLIC_`.
 7. بعد النشر المصرح به، حدّث `NEXT_PUBLIC_APP_URL` إلى رابط Staging النهائي وأعد النشر لأن متغيرات `NEXT_PUBLIC_*` تُضمّن وقت البناء.
 8. في مشروع Supabase Staging فقط، أضف رابط التطبيق و`/auth/callback` إلى `Authentication > URL Configuration`.
 9. اختبر تسجيل الدخول والدعوات والصلاحيات على بيانات Staging التجريبية قبل اعتماد أي دمج إلى `main`.

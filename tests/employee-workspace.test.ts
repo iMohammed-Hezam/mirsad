@@ -215,6 +215,21 @@ test("سياسة قراءة المهام لا تعيد قراءة السجل أ�
   assert.doesNotMatch(migration, /using \(public\.can_read_task\(id\)\)/);
 });
 
+test("سياسة المهام النهائية تحافظ على INSERT RETURNING بعد إضافة التفويض", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202608040001_task_insert_returning_rls_fix.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+
+  assert.match(migration, /public\.can_read_department\(department_id\)/);
+  assert.match(migration, /requesting_department_id = public\.current_profile_department_id\(\)/);
+  assert.match(migration, /public\.is_task_assignee\(id, auth\.uid\(\)\)/);
+  assert.doesNotMatch(migration, /using \(public\.can_read_task\(id\)\)/);
+});
+
 test("سجل أحداث المهمة غير قابل للتعديل ويسجل أول فتح مرة واحدة", () => {
   const migration = readFileSync(
     new URL(
