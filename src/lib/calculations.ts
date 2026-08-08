@@ -183,6 +183,12 @@ export function calculateTaskDelay(task: Task, now: Date = new Date()): number {
  * المهمة المعلقة تصبح متأخرة كذلك إذا تجاوزت الاستحقاق، وفق قواعد النظام.
  */
 export function normalizeTask(task: Task, now: Date = new Date()): Task {
+  if (
+    task.approvalStatus !== "approved" ||
+    !["not_required", "routed_external"].includes(task.routingStatus)
+  ) {
+    return { ...task, status: "not_started", delayDays: 0 };
+  }
   const delayDays = calculateTaskDelay(task, now);
   let status = task.status;
 
@@ -206,6 +212,10 @@ export function calculateGoalMetrics(
   const relatedTasks = tasks.filter(
     (task) =>
       task.goalId === goal.id && task.status !== "cancelled" && task.deletedAt === null,
+  ).filter(
+    (task) =>
+      task.approvalStatus === "approved" &&
+      ["not_required", "routed_external"].includes(task.routingStatus),
   );
   const completedTasks = relatedTasks.filter(
     (task) => normalizeTask(task, now).status === "completed",
@@ -224,12 +234,13 @@ export function calculateGoalMetrics(
 }
 
 export function deriveGoalStatus(
-  goal: Pick<Goal, "status" | "archivedAt" | "endDate">,
+  goal: Pick<Goal, "status" | "approvalStatus" | "archivedAt" | "endDate">,
   progress: number,
   now: Date = new Date(),
 ): GoalStatus {
   if (goal.status === "cancelled") return "cancelled";
   if (goal.archivedAt !== null || goal.status === "archived") return "archived";
+  if (goal.approvalStatus !== "approved") return goal.status;
   if (progress === 100) return "achieved";
   if (differenceInCalendarDays(now, goal.endDate) > 0) return "not_achieved";
   return "in_progress";
@@ -261,7 +272,11 @@ export function recalculateStoreMetrics(
 
 function activeGoals(goals: readonly Goal[]): Goal[] {
   return goals.filter(
-    (goal) => goal.deletedAt === null && goal.status !== "cancelled" && !goal.archivedAt,
+    (goal) =>
+      goal.deletedAt === null &&
+      goal.approvalStatus === "approved" &&
+      goal.status !== "cancelled" &&
+      !goal.archivedAt,
   );
 }
 
@@ -269,6 +284,11 @@ function effectiveTasks(tasks: readonly Task[], now: Date): Task[] {
   return tasks
     .filter(
       (task) => task.deletedAt === null && task.status !== "cancelled" && !task.archivedAt,
+    )
+    .filter(
+      (task) =>
+        task.approvalStatus === "approved" &&
+        ["not_required", "routed_external"].includes(task.routingStatus),
     )
     .map((task) => normalizeTask(task, now));
 }

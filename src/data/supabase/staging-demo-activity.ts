@@ -215,6 +215,17 @@ export async function populateStagingDemoActivity(
     );
   }
 
+  for (const goal of goals) {
+    Object.assign(goal, {
+      approval_status: "approved",
+      submitted_at: now.toISOString(),
+      submitted_by: actorId,
+      approved_at: now.toISOString(),
+      approved_by: actorId,
+      approval_note: "بيانات Demo معتمدة تلقائيًا عند التهيئة",
+    });
+  }
+
   requireWrite(
     await client.from("goals").upsert(goals, { onConflict: "id" }),
     "تعذر إنشاء أهداف Demo",

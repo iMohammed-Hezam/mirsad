@@ -758,13 +758,37 @@ export function DepartmentsAdminPage() {
   );
 }
 
-const settingsSchema = z.object({ systemName: z.string().min(2, "أدخل اسم النظام"), companyName: z.string().min(2, "أدخل اسم الشركة"), timezone: z.string().min(1), dateFormat: z.string().min(1), goalLimitPerPeriod: z.number().min(1).max(100), archiveAfterDays: z.number().min(1).max(3650), supervisorAssigneeVisibility: z.enum(["department_only", "all_active_users"]), taskTimerEnabled: z.boolean() });
+const settingsSchema = z.object({
+  systemName: z.string().min(2, "أدخل اسم النظام"),
+  companyName: z.string().min(2, "أدخل اسم الشركة"),
+  timezone: z.string().min(1),
+  dateFormat: z.string().min(1),
+  goalLimitPerPeriod: z.number().min(1).max(100),
+  archiveAfterDays: z.number().min(1).max(3650),
+  supervisorAssigneeVisibility: z.enum(["department_only", "all_active_users"]),
+  taskTimerEnabled: z.boolean(),
+  goalApprovalEnabled: z.boolean(),
+  goalApproverMode: z.enum(["management", "specific_users", "management_and_specific"]),
+  goalApproverIds: z.array(z.string()),
+}).superRefine((values, context) => {
+  if (
+    values.goalApprovalEnabled &&
+    values.goalApproverMode !== "management" &&
+    values.goalApproverIds.length === 0
+  ) {
+    context.addIssue({ code: "custom", path: ["goalApproverIds"], message: "اختر شخصًا واحدًا على الأقل للاعتماد" });
+  }
+});
 type SettingsFormValues = z.infer<typeof settingsSchema>;
 
 export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean }) {
-  const { settings, updateSettings, allDepartments, setDepartmentActive, dataMode } = useData();
-  const { register, handleSubmit, formState: { errors, isSubmitting } } = useForm<SettingsFormValues>({ resolver: zodResolver(settingsSchema), defaultValues: { systemName: settings.systemName, companyName: settings.companyName, timezone: settings.timezone, dateFormat: settings.dateFormat, goalLimitPerPeriod: settings.goalLimitPerPeriod, archiveAfterDays: settings.archive.archiveAfterDays, supervisorAssigneeVisibility: settings.supervisorAssigneeVisibility, taskTimerEnabled: settings.taskTimerEnabled } });
-  async function submit(values: SettingsFormValues) { try { await updateSettings({ systemName: values.systemName, companyName: values.companyName, timezone: values.timezone, dateFormat: values.dateFormat, goalLimitPerPeriod: Number(values.goalLimitPerPeriod), supervisorAssigneeVisibility: values.supervisorAssigneeVisibility, taskTimerEnabled: values.taskTimerEnabled, archive: { archiveAfterDays: Number(values.archiveAfterDays) } }); toast.success(dataMode === "supabase" ? "تم حفظ إعدادات النظام" : "تم حفظ إعدادات النظام محليًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حفظ الإعدادات"); } }
+  const { settings, updateSettings, allDepartments, allUsers, setDepartmentActive, dataMode } = useData();
+  const { register, handleSubmit, watch, setValue, formState: { errors, isSubmitting } } = useForm<SettingsFormValues>({ resolver: zodResolver(settingsSchema), defaultValues: { systemName: settings.systemName, companyName: settings.companyName, timezone: settings.timezone, dateFormat: settings.dateFormat, goalLimitPerPeriod: settings.goalLimitPerPeriod, archiveAfterDays: settings.archive.archiveAfterDays, supervisorAssigneeVisibility: settings.supervisorAssigneeVisibility, taskTimerEnabled: settings.taskTimerEnabled, goalApprovalEnabled: settings.goalApprovalEnabled, goalApproverMode: settings.goalApproverMode, goalApproverIds: settings.goalApproverIds } });
+  const approvalEnabled = watch("goalApprovalEnabled");
+  const approverMode = watch("goalApproverMode");
+  const selectedApproverIds = watch("goalApproverIds") ?? [];
+  const approverCandidates = allUsers.filter((user) => user.isActive && user.role !== "admin");
+  async function submit(values: SettingsFormValues) { try { await updateSettings({ systemName: values.systemName, companyName: values.companyName, timezone: values.timezone, dateFormat: values.dateFormat, goalLimitPerPeriod: Number(values.goalLimitPerPeriod), supervisorAssigneeVisibility: values.supervisorAssigneeVisibility, taskTimerEnabled: values.taskTimerEnabled, goalApprovalEnabled: values.goalApprovalEnabled, goalApproverMode: values.goalApproverMode, goalApproverIds: values.goalApproverIds, archive: { archiveAfterDays: Number(values.archiveAfterDays) } }); toast.success(dataMode === "supabase" ? "تم حفظ إعدادات النظام" : "تم حفظ إعدادات النظام محليًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حفظ الإعدادات"); } }
   return (
     <div>
       <PageHeader eyebrow="مدير النظام" title={limitsOnly ? "إعدادات الحد الأعلى للأهداف" : "إعدادات النظام"} description={limitsOnly ? "تحكم في عدد الأهداف المسموح به لكل قسم داخل كل فترة ومستوى." : "هوية النظام والمنطقة الزمنية وسياسة الأرشفة ونطاق إسناد المهام."} icon={limitsOnly ? SlidersHorizontal : Settings} />
@@ -775,6 +799,7 @@ export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean
             {!limitsOnly ? <><FormField label="اسم النظام" required error={errors.systemName?.message}><Input {...register("systemName")} invalid={Boolean(errors.systemName)} /></FormField><FormField label="اسم الشركة" required error={errors.companyName?.message}><Input {...register("companyName")} invalid={Boolean(errors.companyName)} /></FormField><FormField label="المنطقة الزمنية" required error={errors.timezone?.message}><Select {...register("timezone")}><option value="Asia/Riyadh">Asia/Riyadh</option><option value="Asia/Dubai">Asia/Dubai</option><option value="UTC">UTC</option></Select></FormField><FormField label="اللغة الافتراضية"><Input value="العربية" disabled /></FormField><FormField label="بداية الأسبوع"><Input value="السبت" disabled /></FormField><FormField label="تنسيق التاريخ" error={errors.dateFormat?.message}><Select {...register("dateFormat")}><option value="dd/MM/yyyy">dd/MM/yyyy</option><option value="yyyy-MM-dd">yyyy-MM-dd</option><option value="d MMMM yyyy">d MMMM yyyy</option></Select></FormField></> : null}
             {!limitsOnly ? <FormField className="sm:col-span-2" label="المستخدمون المتاحون لمشرف القسم عند إسناد مهمة" required error={errors.supervisorAssigneeVisibility?.message} hint="يطبق على مشرفي الأقسام فقط؛ مدير النظام يستطيع دائمًا الإسناد إلى جميع الموظفين والمشرفين النشطين."><Select {...register("supervisorAssigneeVisibility")} invalid={Boolean(errors.supervisorAssigneeVisibility)}><option value="department_only">موظفو ومشرفو قسم المهمة فقط</option><option value="all_active_users">جميع الموظفين والمشرفين النشطين</option></Select></FormField> : null}
             {!limitsOnly ? <Checkbox {...register("taskTimerEnabled")} className="sm:col-span-2 border border-blue-100 bg-blue-50/50 p-4" label="تفعيل مؤقت المهام في النظام" description="مفتاح رئيسي. عند إيقافه لا يظهر المؤقت للموظفين، وتُغلق جلسات الوقت المفتوحة بأمان." /> : null}
+            {!limitsOnly ? <div className="sm:col-span-2 rounded-2xl border border-amber-100 bg-amber-50/35 p-5"><Checkbox {...register("goalApprovalEnabled")} label="اشتراط اعتماد الأهداف قبل بدء العمل" description="عند التفعيل تُحفظ أهداف المشرفين كمسودة ولا تدخل المؤشرات أو تقبل المهام حتى اعتمادها." />{approvalEnabled ? <div className="mt-5 grid gap-4"><FormField label="من يعتمد الأهداف؟" required error={errors.goalApproverMode?.message}><Select {...register("goalApproverMode")}><option value="management">جميع مستخدمي الإدارة العامة</option><option value="specific_users">أشخاص محددون فقط</option><option value="management_and_specific">الإدارة العامة وأشخاص محددون</option></Select></FormField>{approverMode !== "management" ? <FormField label="الأشخاص المفوضون" required error={errors.goalApproverIds?.message} hint="يحصل الشخص المحدد على صلاحية اعتماد الأهداف فقط، دون صلاحيات إدارة النظام."><div className="grid gap-2 sm:grid-cols-2">{approverCandidates.map((user) => { const checked = selectedApproverIds.includes(user.id); return <label key={user.id} className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition ${checked ? "border-blue-300 bg-blue-50" : "border-slate-200 bg-white"}`}><input type="checkbox" className="h-4 w-4 accent-[#2F80ED]" checked={checked} onChange={(event) => { const next = event.target.checked ? [...selectedApproverIds, user.id] : selectedApproverIds.filter((id) => id !== user.id); setValue("goalApproverIds", next, { shouldDirty: true, shouldValidate: true }); }} /><span className="min-w-0"><span className="block truncate text-xs font-black text-[#123F5D]">{user.fullName}</span><span className="mt-0.5 block truncate text-[9px] text-slate-400">{ROLE_LABELS[user.role]}{user.jobTitle ? ` • ${user.jobTitle}` : ""}</span></span></label>; })}</div></FormField> : null}<div className="rounded-xl bg-white p-3 text-[10px] leading-5 text-slate-500"><strong className="text-[#123F5D]">مدير النظام:</strong> يحتفظ دائمًا بصلاحية اعتماد أي هدف أو التدخل عند الحاجة، حتى مع اختيار جهة اعتماد أخرى.</div></div> : null}</div> : null}
             <FormField className={limitsOnly ? "sm:col-span-2" : ""} label="الحد الأعلى للأهداف لكل فترة ومستوى" required error={errors.goalLimitPerPeriod?.message} hint="يطبق مثلًا على أهداف القسم الأسبوعية داخل أسبوع محدد."><Input {...register("goalLimitPerPeriod", { valueAsNumber: true })} invalid={Boolean(errors.goalLimitPerPeriod)} min={1} max={100} type="number" /></FormField>
             {!limitsOnly ? <FormField label="الأرشفة التلقائية بعد (يوم)" error={errors.archiveAfterDays?.message}><Input {...register("archiveAfterDays", { valueAsNumber: true })} invalid={Boolean(errors.archiveAfterDays)} min={1} type="number" /></FormField> : null}
             <div className="sm:col-span-2 flex justify-end"><Button type="submit" loading={isSubmitting} leadingIcon={<Save className="h-4 w-4" />}>حفظ الإعدادات</Button></div>

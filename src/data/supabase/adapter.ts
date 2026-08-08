@@ -13,6 +13,7 @@ import {
   normalizeUserDepartmentIds,
 } from "../../lib/user-departments";
 import type {
+  AppNotification,
   CreateDepartmentInput,
   CreateGoalInput,
   CreateTaskInput,
@@ -20,12 +21,18 @@ import type {
   DataStore,
   Department,
   Goal,
+  GoalApprovalStatus,
   GoalType,
   SystemSettings,
+  SubmitEmployeeTaskInput,
+  SubmitCrossDepartmentTaskInput,
+  ReviewTaskRoutingInput,
+  ActivateReturnedTaskInput,
   Task,
   TaskActivityEvent,
   TaskTimeEntry,
   TaskStatus,
+  ReviewTaskApprovalInput,
   UpdateDepartmentInput,
   UpdateGoalInput,
   UpdateSystemSettingsInput,
@@ -38,6 +45,7 @@ import type {
   DepartmentInsert,
   DepartmentUpdate,
   GoalInsert,
+  GoalApproverInsert,
   GoalRow,
   GoalUpdate,
   Json,
@@ -53,12 +61,16 @@ import type {
   TaskTimeEntryRow,
 } from "./database";
 import {
+  mapAppNotificationRow,
   mapDepartmentRow,
+  mapGoalApprovalEventRow,
   mapGoalRow,
   mapProfileRow,
   mapSystemSettingsRow,
   mapTaskRow,
   mapTaskActivityEventRow,
+  mapTaskApprovalEventRow,
+  mapTaskRoutingEventRow,
   mapTaskPauseEntryRow,
   mapTaskNonCompletionReportRow,
   mapTaskTimeEntryRow,
@@ -359,12 +371,17 @@ export class SupabaseDataAdapter {
       profilesResult,
       profileDepartmentsResult,
       goalsResult,
+      goalApprovalEventsResult,
+      goalApproversResult,
+      notificationsResult,
       tasksResult,
       assigneesResult,
       timeEntriesResult,
       timePausesResult,
       nonCompletionReportsResult,
       taskActivityEventsResult,
+      taskApprovalEventsResult,
+      taskRoutingEventsResult,
       settingsResult,
       currentDateResult,
     ] =
@@ -373,12 +390,17 @@ export class SupabaseDataAdapter {
         this.client.from("profiles").select("*").order("full_name"),
         this.client.from("profile_departments").select("*").order("created_at"),
         this.client.from("goals").select("*").order("created_at"),
+        this.client.from("goal_approval_events").select("*").order("created_at"),
+        this.client.from("goal_approvers").select("*").order("created_at"),
+        this.client.from("notifications").select("*").order("created_at"),
         this.client.from("tasks").select("*").order("created_at"),
         this.client.from("task_assignees").select("*").order("created_at"),
         this.client.from("task_time_entries").select("*").order("created_at"),
         this.client.from("task_time_pauses").select("*").order("created_at"),
         this.client.from("task_non_completion_reports").select("*").order("created_at"),
         this.client.from("task_activity_events").select("*").order("occurred_at"),
+        this.client.from("task_approval_events").select("*").order("created_at"),
+        this.client.from("task_routing_events").select("*").order("created_at"),
         this.client
           .from("system_settings")
           .select("*")
@@ -395,6 +417,9 @@ export class SupabaseDataAdapter {
       profileDepartmentsResult,
     );
     const goalRows = requireData("load-goals", goalsResult);
+    const goalApprovalEventRows = requireData("load-goal-approval-events", goalApprovalEventsResult);
+    const goalApproverRows = requireData("load-goal-approvers", goalApproversResult);
+    const notificationRows = requireData("load-notifications", notificationsResult);
     const taskRows = requireData("load-tasks", tasksResult);
     const assigneeRows = requireData("load-task-assignees", assigneesResult);
     const timeEntryRows = requireData("load-task-time-entries", timeEntriesResult);
@@ -406,6 +431,14 @@ export class SupabaseDataAdapter {
     const taskActivityEventRows = requireData(
       "load-task-activity-events",
       taskActivityEventsResult,
+    );
+    const taskApprovalEventRows = requireData(
+      "load-task-approval-events",
+      taskApprovalEventsResult,
+    );
+    const taskRoutingEventRows = requireData(
+      "load-task-routing-events",
+      taskRoutingEventsResult,
     );
     const settingsRow = requireData("load-settings", settingsResult);
     const applicationNow = dateAtLocalNoon(
@@ -443,17 +476,24 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 9,
+      schemaVersion: 13,
       currentUser,
       users,
       departments: departmentRows.map(mapDepartmentRow),
       goals: recalculated.goals,
+      goalApprovalEvents: goalApprovalEventRows.map(mapGoalApprovalEventRow),
+      notifications: notificationRows.map(mapAppNotificationRow),
       tasks: recalculated.tasks,
       timeEntries: timeEntryRows.map(mapTaskTimeEntryRow),
       timePauses: timePauseRows.map(mapTaskPauseEntryRow),
       nonCompletionReports: nonCompletionReportRows.map(mapTaskNonCompletionReportRow),
       taskActivityEvents: taskActivityEventRows.map(mapTaskActivityEventRow),
-      settings: mapSystemSettingsRow(settingsRow),
+      taskApprovalEvents: taskApprovalEventRows.map(mapTaskApprovalEventRow),
+      taskRoutingEvents: taskRoutingEventRows.map(mapTaskRoutingEventRow),
+      settings: mapSystemSettingsRow(
+        settingsRow,
+        goalApproverRows.map((row) => row.profile_id),
+      ),
     };
   }
 
@@ -925,6 +965,58 @@ export class SupabaseDataAdapter {
     return this.updateGoal(id, { status: "cancelled" });
   }
 
+  async submitGoalForApproval(id: string): Promise<Goal> {
+    const response = await this.client.rpc("submit_goal_for_approval", { p_goal_id: id });
+    const rows = requireData("submit-goal-for-approval", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("submit-goal-for-approval", "الهدف");
+    return this.goalWithMetrics(row);
+  }
+
+  async withdrawGoalApproval(id: string): Promise<Goal> {
+    const response = await this.client.rpc("withdraw_goal_approval", { p_goal_id: id });
+    const rows = requireData("withdraw-goal-approval", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("withdraw-goal-approval", "الهدف");
+    return this.goalWithMetrics(row);
+  }
+
+  async reviewGoalApproval(
+    id: string,
+    decision: Extract<GoalApprovalStatus, "approved" | "changes_requested" | "rejected">,
+    note = "",
+  ): Promise<Goal> {
+    const response = await this.client.rpc("review_goal_approval", {
+      p_goal_id: id,
+      p_decision: decision,
+      p_note: note,
+    });
+    const rows = requireData("review-goal-approval", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("review-goal-approval", "الهدف");
+    return this.goalWithMetrics(row);
+  }
+
+  async markNotificationRead(id: string): Promise<AppNotification> {
+    const response = await this.client
+      .from("notifications")
+      .update({ read_at: this.nowIso() })
+      .eq("id", id)
+      .select("*")
+      .maybeSingle();
+    if (response.error) throw adapterError("mark-notification-read", response.error);
+    if (!response.data) throw new SupabaseNotFoundError("mark-notification-read", "الإشعار");
+    return mapAppNotificationRow(response.data);
+  }
+
+  async markAllNotificationsRead(): Promise<void> {
+    const response = await this.client
+      .from("notifications")
+      .update({ read_at: this.nowIso() })
+      .is("read_at", null);
+    if (response.error) throw adapterError("mark-all-notifications-read", response.error);
+  }
+
   private async taskRecord(id: string): Promise<{ row: TaskRow; assigneeIds: string[] }> {
     const [taskResult, assigneesResult] = await Promise.all([
       this.client.from("tasks").select("*").eq("id", id).maybeSingle(),
@@ -1051,12 +1143,23 @@ export class SupabaseDataAdapter {
       requesting_department_id: row.requesting_department_id,
       executing_department_id: row.executing_department_id,
       responsible_supervisor_id: row.responsible_supervisor_id,
+      requested_executing_department_id: row.requested_executing_department_id,
+      routing_status: row.routing_status,
+      routing_submitted_at: row.routing_submitted_at,
+      routing_reviewed_at: row.routing_reviewed_at,
+      routing_reviewed_by: row.routing_reviewed_by,
+      routing_note: row.routing_note,
       execution_mode: row.execution_mode,
       goal_id: row.goal_id,
       planned_date: row.planned_date,
       due_date: row.due_date,
       priority: row.priority,
       status: row.status,
+      approval_status: row.approval_status,
+      submitted_at: row.submitted_at,
+      reviewed_at: row.reviewed_at,
+      reviewed_by: row.reviewed_by,
+      approval_note: row.approval_note,
       completed_at: row.completed_at,
       timer_enabled: row.timer_enabled,
       estimated_minutes: row.estimated_minutes,
@@ -1134,6 +1237,152 @@ export class SupabaseDataAdapter {
       throw error;
     }
     return mapTaskRow(row, assigneeIds);
+  }
+
+  async submitEmployeeTask(input: SubmitEmployeeTaskInput): Promise<Task> {
+    const plannedDate = dateOnly(input.plannedDate, "تاريخ المهمة");
+    const dueDate = dateOnly(input.dueDate, "تاريخ الاستحقاق");
+    if (dueDate < plannedDate) {
+      throw new SupabaseValidationError(
+        "submit-employee-task",
+        "تاريخ الاستحقاق يسبق تاريخ المهمة.",
+      );
+    }
+    const response = await this.client.rpc("submit_employee_task", {
+      p_title: nonEmpty(input.title, "اسم المهمة"),
+      p_notes: input.notes?.trim() ?? "",
+      p_department_id: input.departmentId,
+      p_planned_date: plannedDate,
+      p_due_date: dueDate,
+      p_priority: input.priority,
+    });
+    const rows = requireData("submit-employee-task", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("submit-employee-task", "المهمة");
+    return this.getTask(row.id);
+  }
+
+  async resubmitEmployeeTask(
+    id: string,
+    input: SubmitEmployeeTaskInput,
+  ): Promise<Task> {
+    const plannedDate = dateOnly(input.plannedDate, "تاريخ المهمة");
+    const dueDate = dateOnly(input.dueDate, "تاريخ الاستحقاق");
+    if (dueDate < plannedDate) {
+      throw new SupabaseValidationError(
+        "resubmit-employee-task",
+        "تاريخ الاستحقاق يسبق تاريخ المهمة.",
+      );
+    }
+    const response = await this.client.rpc("resubmit_employee_task", {
+      p_task_id: id,
+      p_title: nonEmpty(input.title, "اسم المهمة"),
+      p_notes: input.notes?.trim() ?? "",
+      p_planned_date: plannedDate,
+      p_due_date: dueDate,
+      p_priority: input.priority,
+    });
+    const rows = requireData("resubmit-employee-task", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("resubmit-employee-task", "المهمة");
+    return this.getTask(row.id);
+  }
+
+  async reviewTaskApproval(id: string, input: ReviewTaskApprovalInput): Promise<Task> {
+    const updates = input.updates ?? {};
+    const response = await this.client.rpc("review_employee_task", {
+      p_task_id: id,
+      p_decision: input.decision,
+      p_note: input.note?.trim() ?? "",
+      p_title: updates.title?.trim(),
+      p_notes: updates.notes?.trim(),
+      p_planned_date: updates.plannedDate
+        ? dateOnly(updates.plannedDate, "تاريخ المهمة")
+        : undefined,
+      p_due_date: updates.dueDate
+        ? dateOnly(updates.dueDate, "تاريخ الاستحقاق")
+        : undefined,
+      p_priority: updates.priority,
+      p_goal_id: updates.goalId,
+      p_assignee_ids: updates.assigneeIds,
+      p_timer_enabled: updates.timerEnabled,
+      p_estimated_minutes: updates.estimatedMinutes,
+    });
+    const rows = requireData("review-employee-task", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("review-employee-task", "المهمة");
+    return this.getTask(row.id);
+  }
+
+  async submitCrossDepartmentTask(
+    input: SubmitCrossDepartmentTaskInput,
+  ): Promise<Task> {
+    const plannedDate = dateOnly(input.plannedDate, "تاريخ المهمة");
+    const dueDate = dateOnly(input.dueDate, "تاريخ الاستحقاق");
+    if (dueDate < plannedDate) {
+      throw new SupabaseValidationError(
+        "submit-cross-department-task",
+        "تاريخ الاستحقاق يسبق تاريخ المهمة.",
+      );
+    }
+    const response = await this.client.rpc("submit_cross_department_task", {
+      p_title: nonEmpty(input.title, "اسم المهمة"),
+      p_notes: input.notes?.trim() ?? "",
+      p_department_id: input.departmentId,
+      p_requested_department_id: input.requestedExecutingDepartmentId,
+      p_goal_id: input.goalId ?? null,
+      p_planned_date: plannedDate,
+      p_due_date: dueDate,
+      p_priority: input.priority,
+    });
+    const rows = requireData("submit-cross-department-task", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("submit-cross-department-task", "المهمة");
+    return this.getTask(row.id);
+  }
+
+  async reviewTaskRouting(id: string, input: ReviewTaskRoutingInput): Promise<Task> {
+    const response = await this.client.rpc("review_cross_department_task", {
+      p_task_id: id,
+      p_decision: input.decision,
+      p_responsible_supervisor_id: input.responsibleSupervisorId ?? null,
+      p_note: input.note?.trim() ?? "",
+    });
+    const rows = requireData("review-cross-department-task", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("review-cross-department-task", "المهمة");
+    return this.getTask(row.id);
+  }
+
+  async activateReturnedTask(
+    id: string,
+    input: ActivateReturnedTaskInput,
+  ): Promise<Task> {
+    const plannedDate = dateOnly(input.plannedDate, "تاريخ المهمة");
+    const dueDate = dateOnly(input.dueDate, "تاريخ الاستحقاق");
+    if (dueDate < plannedDate) {
+      throw new SupabaseValidationError(
+        "activate-returned-task",
+        "تاريخ الاستحقاق يسبق تاريخ المهمة.",
+      );
+    }
+    const response = await this.client.rpc("activate_returned_task", {
+      p_task_id: id,
+      p_title: nonEmpty(input.title, "اسم المهمة"),
+      p_notes: input.notes?.trim() ?? "",
+      p_goal_id: input.goalId ?? null,
+      p_planned_date: plannedDate,
+      p_due_date: dueDate,
+      p_priority: input.priority,
+      p_execution_mode: input.executionMode,
+      p_assignee_ids: uniqueIds(input.assigneeIds),
+      p_timer_enabled: input.timerEnabled ?? false,
+      p_estimated_minutes: input.estimatedMinutes ?? null,
+    });
+    const rows = requireData("activate-returned-task", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("activate-returned-task", "المهمة");
+    return this.getTask(row.id);
   }
 
   async updateTask(id: string, input: UpdateTaskInput): Promise<Task> {
@@ -1282,15 +1531,19 @@ export class SupabaseDataAdapter {
   }
 
   async getSettings(): Promise<SystemSettings> {
-    const response = await this.client
-      .from("system_settings")
-      .select("*")
-      .eq("singleton", true)
-      .limit(1)
-      .maybeSingle();
+    const [response, approversResult] = await Promise.all([
+      this.client
+        .from("system_settings")
+        .select("*")
+        .eq("singleton", true)
+        .limit(1)
+        .maybeSingle(),
+      this.client.from("goal_approvers").select("*").order("created_at"),
+    ]);
     if (response.error) throw adapterError("get-settings", response.error);
     if (!response.data) throw new SupabaseNotFoundError("get-settings", "إعدادات النظام");
-    return mapSystemSettingsRow(response.data);
+    const approvers = requireData("get-goal-approvers", approversResult);
+    return mapSystemSettingsRow(response.data, approvers.map((row) => row.profile_id));
   }
 
   async getPublicBranding(): Promise<PublicBranding> {
@@ -1316,7 +1569,15 @@ export class SupabaseDataAdapter {
     if (!currentResult.data) {
       throw new SupabaseNotFoundError("update-settings", "إعدادات النظام");
     }
-    const current = mapSystemSettingsRow(currentResult.data);
+    const currentApproversResult = await this.client
+      .from("goal_approvers")
+      .select("*")
+      .order("created_at");
+    const currentApprovers = requireData("get-goal-approvers-for-update", currentApproversResult);
+    const current = mapSystemSettingsRow(
+      currentResult.data,
+      currentApprovers.map((row) => row.profile_id),
+    );
     const payload: SystemSettingsUpdate = {};
     if (input.systemName !== undefined) payload.system_name = nonEmpty(input.systemName, "اسم النظام");
     if (input.companyName !== undefined) payload.company_name = nonEmpty(input.companyName, "اسم الشركة");
@@ -1324,6 +1585,12 @@ export class SupabaseDataAdapter {
     if (input.locale !== undefined) payload.locale = input.locale;
     if (input.weekStartsOn !== undefined) payload.week_starts_on = input.weekStartsOn;
     if (input.goalLimitPerPeriod !== undefined) payload.goal_limit_per_period = input.goalLimitPerPeriod;
+    if (input.goalApprovalEnabled !== undefined) {
+      payload.goal_approval_enabled = input.goalApprovalEnabled;
+    }
+    if (input.goalApproverMode !== undefined) {
+      payload.goal_approver_mode = input.goalApproverMode;
+    }
     if (input.supervisorAssigneeVisibility !== undefined) {
       payload.supervisor_assignee_visibility = input.supervisorAssigneeVisibility;
     }
@@ -1346,17 +1613,36 @@ export class SupabaseDataAdapter {
         task_overdue: merged.overdue,
       } satisfies Json;
     }
-    if (Object.keys(payload).length === 0) return current;
+    const approverIdsChanged = input.goalApproverIds !== undefined;
+    if (Object.keys(payload).length === 0 && !approverIdsChanged) return current;
 
-    const response = await this.client
-      .from("system_settings")
-      .update(payload)
-      .eq("id", current.id)
-      .select("*")
-      .maybeSingle();
-    if (response.error) throw adapterError("update-settings", response.error);
-    if (!response.data) throw new SupabaseNotFoundError("update-settings", "إعدادات النظام");
-    return mapSystemSettingsRow(response.data);
+    let settingsRow = currentResult.data;
+    if (Object.keys(payload).length > 0) {
+      const response = await this.client
+        .from("system_settings")
+        .update(payload)
+        .eq("id", current.id)
+        .select("*")
+        .maybeSingle();
+      if (response.error) throw adapterError("update-settings", response.error);
+      if (!response.data) throw new SupabaseNotFoundError("update-settings", "إعدادات النظام");
+      settingsRow = response.data;
+    }
+
+    let goalApproverIds = current.goalApproverIds;
+    if (approverIdsChanged) {
+      goalApproverIds = uniqueIds(input.goalApproverIds ?? []);
+      const deleteResult = await this.client.from("goal_approvers").delete().neq("id", "00000000-0000-0000-0000-000000000000");
+      if (deleteResult.error) throw adapterError("replace-goal-approvers", deleteResult.error);
+      if (goalApproverIds.length > 0) {
+        const rows: GoalApproverInsert[] = goalApproverIds.map((profileId) => ({
+          profile_id: profileId,
+        }));
+        const insertResult = await this.client.from("goal_approvers").insert(rows);
+        if (insertResult.error) throw adapterError("replace-goal-approvers", insertResult.error);
+      }
+    }
+    return mapSystemSettingsRow(settingsRow, goalApproverIds);
   }
 
   async refreshDerivedStatuses(): Promise<{ goals: number; tasks: number }> {

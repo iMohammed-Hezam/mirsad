@@ -17,7 +17,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 13;
 
 export const DEMO_PASSWORDS = {
   admin: "Admin123!",
@@ -480,6 +480,12 @@ function goalRecord(
     startDate,
     endDate,
     status: options.status ?? "in_progress",
+    approvalStatus: "approved",
+    submittedAt: createdAt,
+    submittedBy: "usr-admin",
+    approvedAt: createdAt,
+    approvedBy: "usr-admin",
+    approvalNote: null,
     taskCount: 0,
     completedTaskCount: 0,
     progress: 0,
@@ -633,6 +639,12 @@ function taskRecord(options: TaskOptions): Task {
     requestingDepartmentId: options.department.id,
     executingDepartmentId: options.department.id,
     responsibleSupervisorId: supervisorId,
+    requestedExecutingDepartmentId: null,
+    routingStatus: "not_required",
+    routingSubmittedAt: null,
+    routingReviewedAt: null,
+    routingReviewedBy: null,
+    routingNote: null,
     executionMode: "employee",
     progress: options.status === "completed" ? 100 : 0,
     detailTaskCount: 0,
@@ -643,6 +655,11 @@ function taskRecord(options: TaskOptions): Task {
       : [options.id.length % 2 === 0 ? supervisorId : coordinatorId],
     priority: options.priority,
     status: options.status,
+    approvalStatus: "approved",
+    submittedAt: options.createdAt,
+    reviewedAt: options.createdAt,
+    reviewedBy: supervisorId,
+    approvalNote: null,
     completedAt:
       options.status === "completed"
         ? (options.completedAt ?? atHour(options.date, 15))
@@ -855,7 +872,11 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
     users,
     departments,
     goals: recalculated.goals,
+    goalApprovalEvents: [],
+    notifications: [],
     tasks: recalculated.tasks,
+    taskApprovalEvents: [],
+    taskRoutingEvents: [],
     timeEntries: [],
     timePauses: [],
     nonCompletionReports: [],
@@ -868,6 +889,9 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
       locale: "ar",
       weekStartsOn: 6,
       goalLimitPerPeriod: 15,
+      goalApprovalEnabled: true,
+      goalApproverMode: "management",
+      goalApproverIds: [],
       supervisorAssigneeVisibility: "department_only",
       taskTimerEnabled: false,
       dateFormat: "dd/MM/yyyy",

@@ -308,6 +308,17 @@ async function main() {
     });
   }
 
+  for (const goal of goals) {
+    Object.assign(goal, {
+      approval_status: "approved",
+      submitted_at: now.toISOString(),
+      submitted_by: adminId,
+      approved_at: now.toISOString(),
+      approved_by: adminId,
+      approval_note: "بيانات Demo معتمدة تلقائيًا عند التهيئة",
+    });
+  }
+
   await requireData(
     await client.from("goals").upsert(goals, { onConflict: "id" }),
     "تعذر إنشاء أهداف Demo",

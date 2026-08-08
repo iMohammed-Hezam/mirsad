@@ -6,7 +6,9 @@ import {
   Building2,
   Cable,
   CalendarDays,
+  CheckCheck,
   ChevronDown,
+  ClipboardCheck,
   ClipboardList,
   Database,
   FileBarChart,
@@ -16,6 +18,7 @@ import {
   LogOut,
   Menu,
   PanelRightClose,
+  Route,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -26,11 +29,11 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useData } from "@/data/providers/data-provider";
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
 import { cn, initials } from "@/lib/utils";
-import { canAccessRoute } from "@/lib/permissions";
+import { canAccessRoute, canApproveGoals } from "@/lib/permissions";
 
 type NavItem = {
   label: string;
@@ -73,6 +76,24 @@ const supervisorExecutionNav: NavItem = {
   icon: ClipboardList,
 };
 
+const goalApprovalNav: NavItem = {
+  label: "اعتماد الأهداف",
+  href: "/goal-approvals",
+  icon: ClipboardCheck,
+};
+
+const taskApprovalNav: NavItem = {
+  label: "اعتماد المهام",
+  href: "/task-approvals",
+  icon: ClipboardCheck,
+};
+
+const taskRoutingNav: NavItem = {
+  label: "توجيه المهام",
+  href: "/task-routing",
+  icon: Route,
+};
+
 const titleMap: Record<string, string> = {
   dashboard: "لوحة الإدارة العامة",
   department: "لوحة القسم",
@@ -85,6 +106,9 @@ const titleMap: Record<string, string> = {
   profile: "الملف الشخصي",
   employee: "لوحة الموظف",
   "my-tasks": "مهامي",
+  "goal-approvals": "اعتماد الأهداف",
+  "task-approvals": "اعتماد المهام",
+  "task-routing": "توجيه المهام المشتركة",
   users: "إدارة المستخدمين",
   departments: "إدارة الأقسام",
   settings: "إعدادات النظام",
@@ -93,6 +117,22 @@ const titleMap: Record<string, string> = {
   database: "حالة الاتصال",
   integrations: "التكاملات المستقبلية",
 };
+
+function notificationTone(type: string) {
+  if (["goal_rejected", "task_rejected"].includes(type)) {
+    return { card: "border-red-200 bg-red-50/70 hover:bg-red-50", icon: "bg-red-100 text-red-700", dot: "bg-red-500" };
+  }
+  if (["goal_changes_requested", "task_changes_requested", "task_returned_internal", "task_routing_submitted"].includes(type)) {
+    return { card: "border-amber-200 bg-amber-50/70 hover:bg-amber-50", icon: "bg-amber-100 text-amber-700", dot: "bg-amber-500" };
+  }
+  if (["goal_approved", "task_approved", "task_internal_activated"].includes(type)) {
+    return { card: "border-emerald-200 bg-emerald-50/70 hover:bg-emerald-50", icon: "bg-emerald-100 text-emerald-700", dot: "bg-emerald-500" };
+  }
+  if (type === "task_routed_external") {
+    return { card: "border-violet-200 bg-violet-50/70 hover:bg-violet-50", icon: "bg-violet-100 text-violet-700", dot: "bg-violet-500" };
+  }
+  return { card: "border-blue-100 bg-blue-50/55 hover:bg-blue-50", icon: "bg-blue-100 text-[#2F80ED]", dot: "bg-[#2F80ED]" };
+}
 
 function SidebarLink({ item, pathname, onNavigate }: { item: NavItem; pathname: string; onNavigate: () => void }) {
   const active = item.exact ? pathname === item.href : pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -116,10 +156,24 @@ function SidebarLink({ item, pathname, onNavigate }: { item: NavItem; pathname: 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { currentUser, isAuthenticated, isLoading, logout, settings, departments } = useData();
+  const {
+    currentUser,
+    isAuthenticated,
+    isLoading,
+    logout,
+    settings,
+    departments,
+    notifications,
+    unreadNotificationCount,
+    markNotificationRead,
+    markAllNotificationsRead,
+  } = useData();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
+  const [notificationOpen, setNotificationOpen] = useState(false);
   const [sidebarCompact, setSidebarCompact] = useState(false);
+  const notificationMenuRef = useRef<HTMLDivElement>(null);
+  const userMenuRef = useRef<HTMLDivElement>(null);
 
   const pageKey = pathname.split("/").filter(Boolean).at(-1) ?? "dashboard";
   const pageTitle = titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "مِرصد";
@@ -161,6 +215,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [currentUser, isAuthenticated, isLoading, pathname, router]);
 
+  useEffect(() => {
+    if (!notificationOpen && !userOpen) return;
+
+    function closeOpenMenusOnOutsidePress(event: PointerEvent) {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (notificationOpen && !notificationMenuRef.current?.contains(target)) {
+        setNotificationOpen(false);
+      }
+      if (userOpen && !userMenuRef.current?.contains(target)) {
+        setUserOpen(false);
+      }
+    }
+
+    function closeOpenMenusOnEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape") return;
+      setNotificationOpen(false);
+      setUserOpen(false);
+    }
+
+    document.addEventListener("pointerdown", closeOpenMenusOnOutsidePress);
+    document.addEventListener("keydown", closeOpenMenusOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOpenMenusOnOutsidePress);
+      document.removeEventListener("keydown", closeOpenMenusOnEscape);
+    };
+  }, [notificationOpen, userOpen]);
+
   if (isLoading || !isAuthenticated || !currentUser) {
     return (
       <div className="grid min-h-screen place-items-center bg-[#F6F8FB]">
@@ -182,7 +264,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         : currentUser.role === "department_supervisor"
           ? `مشرف ${supervisorDepartment?.name ?? "القسم"}`
           : "موظف";
-  const visibleMainNav =
+  const roleMainNav =
     currentUser.role === "employee"
       ? employeeNav
       : currentUser.role === "department_supervisor"
@@ -195,6 +277,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               : item,
           )
       : mainNav;
+  const visibleMainNav = canApproveGoals(currentUser, settings)
+    ? roleMainNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
+    : roleMainNav;
+  const navigationWithTaskApprovals = currentUser.role === "admin" || currentUser.role === "department_supervisor"
+    ? visibleMainNav.flatMap((item, index) => index === 0 ? [item, taskApprovalNav] : [item])
+    : visibleMainNav;
+  const navigation = currentUser.role === "admin" || currentUser.role === "management"
+    ? navigationWithTaskApprovals.flatMap((item, index) => index === 0 ? [item, taskRoutingNav] : [item])
+    : navigationWithTaskApprovals;
 
   const sidebar = (
     <div className="flex h-full flex-col">
@@ -222,7 +313,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div>
           {!sidebarCompact ? <p className="mb-2 px-3 text-[9px] font-bold tracking-wider text-white/30">مساحة العمل</p> : null}
           <div className="space-y-1">
-            {visibleMainNav.map((item) => (
+            {navigation.map((item) => (
               <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
             ))}
           </div>
@@ -240,23 +331,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         ) : null}
       </nav>
 
-      <div className="border-t border-white/10 p-3">
-        <Link
-          className="focus-ring flex items-center gap-3 rounded-xl bg-white/[0.06] p-2.5 transition hover:bg-white/10"
-          href="/profile"
-          onClick={() => setMobileOpen(false)}
-        >
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-[#2F80ED] text-xs font-black text-white">
-            {initials(currentUser.fullName)}
-          </span>
-          {!sidebarCompact ? (
-            <span className="min-w-0">
-              <span className="block truncate text-xs font-black text-white">{currentUser.fullName}</span>
-              <span className="mt-0.5 block truncate text-[9px] text-white/45">{roleLabel}</span>
-            </span>
-          ) : null}
-        </Link>
-      </div>
     </div>
   );
 
@@ -309,21 +383,97 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <span className="hidden rounded-lg bg-slate-50 px-3 py-2 text-[10px] font-bold text-slate-500 xl:inline-flex">
               {formatArabicDate(new Date(), "EEEE، d MMMM")}
             </span>
-            <button
-              aria-label="الإشعارات — قريبًا"
-              className="focus-ring relative rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50"
-              title="الإشعارات ستتوفر في مرحلة لاحقة"
-              type="button"
-            >
-              <Bell className="h-4.5 w-4.5" />
-              <span className="absolute left-2 top-2 h-1.5 w-1.5 rounded-full bg-[#D99A1E] ring-2 ring-white" />
-            </button>
+            <div className="relative" ref={notificationMenuRef}>
+              <button
+                aria-expanded={notificationOpen}
+                aria-label={`الإشعارات${unreadNotificationCount ? `، ${unreadNotificationCount} غير مقروءة` : ""}`}
+                className="focus-ring relative rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50"
+                onClick={() => {
+                  setNotificationOpen((value) => !value);
+                  setUserOpen(false);
+                }}
+                title="الإشعارات"
+                type="button"
+              >
+                <Bell className="h-4.5 w-4.5" />
+                {unreadNotificationCount ? (
+                  <span className="absolute -left-1.5 -top-1.5 grid min-h-5 min-w-5 place-items-center rounded-full bg-[#D64545] px-1 text-[8px] font-black text-white ring-2 ring-white">
+                    {unreadNotificationCount > 99 ? "+99" : unreadNotificationCount}
+                  </span>
+                ) : null}
+              </button>
 
-            <div className="relative">
+              {notificationOpen ? (
+                <div className="absolute left-0 top-[calc(100%+8px)] z-50 w-[min(360px,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+                  <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+                    <div>
+                      <p className="text-xs font-black text-[#123F5D]">الإشعارات</p>
+                      <p className="mt-0.5 text-[9px] text-slate-400">{unreadNotificationCount} غير مقروءة</p>
+                    </div>
+                    {unreadNotificationCount ? (
+                      <button
+                        className="focus-ring inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-[#2F80ED] hover:bg-blue-50"
+                        onClick={() => { void Promise.resolve(markAllNotificationsRead()).catch(() => undefined); }}
+                        type="button"
+                      >
+                        <CheckCheck className="h-3.5 w-3.5" /> تحديد الكل كمقروء
+                      </button>
+                    ) : null}
+                  </div>
+                  <div className="max-h-[420px] overflow-y-auto p-2">
+                    {notifications.length ? notifications.slice(0, 10).map((notification) => {
+                      const tone = notificationTone(notification.type);
+                      return <Link
+                        key={notification.id}
+                        className={cn(
+                          "focus-ring mb-1 block rounded-xl border p-3 transition last:mb-0",
+                          notification.readAt
+                            ? "border-transparent bg-white hover:bg-slate-50"
+                            : tone.card,
+                        )}
+                        href={notification.type === "task_routing_submitted" ? "/task-routing" : notification.taskId ? `/tasks/${notification.taskId}` : `/goals/${notification.goalId}`}
+                        onClick={() => {
+                          setNotificationOpen(false);
+                          if (!notification.readAt) {
+                            void Promise.resolve(markNotificationRead(notification.id)).catch(() => undefined);
+                          }
+                        }}
+                      >
+                        <div className="flex items-start gap-3">
+                          <span className={cn("mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg", tone.icon)}>
+                            <Bell className="h-4 w-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center justify-between gap-2">
+                              <span className="truncate text-[11px] font-black text-[#123F5D]">{notification.title}</span>
+                              {!notification.readAt ? <span className={cn("h-2 w-2 shrink-0 rounded-full", tone.dot)} /> : null}
+                            </span>
+                            <span className="mt-1 block line-clamp-2 text-[9px] leading-5 text-slate-500">{notification.message}</span>
+                            <span className="mt-1.5 block text-[8px] text-slate-400">{formatArabicDate(notification.createdAt, "d MMM، HH:mm")}</span>
+                          </span>
+                        </div>
+                      </Link>;
+                    }) : (
+                      <div className="px-4 py-10 text-center">
+                        <Bell className="mx-auto h-6 w-6 text-slate-300" />
+                        <p className="mt-3 text-xs font-bold text-slate-500">لا توجد إشعارات بعد</p>
+                        <p className="mt-1 text-[9px] text-slate-400">ستظهر هنا تحديثات اعتماد الأهداف والمهام.</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="relative" ref={userMenuRef}>
               <button
                 aria-expanded={userOpen}
+                aria-label="قائمة المستخدم"
                 className="focus-ring flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-1.5 pl-2.5 text-right hover:bg-slate-50"
-                onClick={() => setUserOpen((value) => !value)}
+                onClick={() => {
+                  setUserOpen((value) => !value);
+                  setNotificationOpen(false);
+                }}
                 type="button"
               >
                 <span className="grid h-8 w-8 place-items-center rounded-lg bg-[#EAF3FF] text-[10px] font-black text-[#2F80ED]">

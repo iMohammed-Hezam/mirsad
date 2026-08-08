@@ -50,7 +50,7 @@ export function CalendarPage() {
       if (task.dueDate !== task.plannedDate) return [planned, { ...planned, id: `due-${task.id}`, date: task.dueDate, title: `استحقاق: ${task.title}` }];
       return [planned];
     });
-    const goalEvents = goals.filter((goal) => !goal.deletedAt && !goal.archivedAt && (departmentId === "all" || goal.departmentId === departmentId)).flatMap((goal) => [
+    const goalEvents = goals.filter((goal) => goal.approvalStatus === "approved" && !goal.deletedAt && !goal.archivedAt && (departmentId === "all" || goal.departmentId === departmentId)).flatMap((goal) => [
       { id: `goal-start-${goal.id}`, date: goal.startDate, title: `بداية: ${goal.title}`, kind: "goal-start" as const, href: `/goals/${goal.id}`, departmentId: goal.departmentId },
       { id: `goal-end-${goal.id}`, date: goal.endDate, title: `نهاية: ${goal.title}`, kind: "goal-end" as const, href: `/goals/${goal.id}`, departmentId: goal.departmentId },
     ]);

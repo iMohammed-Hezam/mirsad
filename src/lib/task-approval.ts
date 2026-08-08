@@ -1,0 +1,86 @@
+import type {
+  AppNotificationType,
+  Task,
+  User,
+} from "@/types";
+
+export interface TaskNotificationDraft {
+  type: AppNotificationType;
+  recipientId: string;
+  actorId: string;
+  goalId: null;
+  taskId: string;
+  title: string;
+  message: string;
+}
+export function getTaskApprovalSupervisorIds(
+  task: Pick<Task, "departmentId">,
+  users: readonly User[],
+  actorId: string,
+): string[] {
+  return users
+    .filter(
+      (user) =>
+        user.isActive &&
+        user.id !== actorId &&
+        user.role === "department_supervisor" &&
+        user.departmentIds.includes(task.departmentId),
+    )
+    .map((user) => user.id);
+}
+
+export function buildTaskNotificationDrafts(input: {
+  type: Extract<
+    AppNotificationType,
+    | "task_approval_submitted"
+    | "task_approval_resubmitted"
+    | "task_approved"
+    | "task_changes_requested"
+    | "task_rejected"
+  >;
+  task: Task;
+  actor: User;
+  users: readonly User[];
+  note?: string | null;
+}): TaskNotificationDraft[] {
+  const { type, task, actor, users } = input;
+  const note = input.note?.trim();
+  const forSupervisors = ["task_approval_submitted", "task_approval_resubmitted"].includes(type);
+  const recipientIds = forSupervisors
+    ? getTaskApprovalSupervisorIds(task, users, actor.id)
+    : users.some((user) => user.id === task.createdBy && user.isActive && user.id !== actor.id)
+      ? [task.createdBy]
+      : [];
+
+  const copy: Record<typeof type, { title: string; message: string }> = {
+    task_approval_submitted: {
+      title: "مهمة جديدة بانتظار اعتمادك",
+      message: `أرسل ${actor.fullName} مهمة «${task.title}» للمراجعة.`,
+    },
+    task_approval_resubmitted: {
+      title: "أُعيد إرسال مهمة للاعتماد",
+      message: `عدّل ${actor.fullName} مهمة «${task.title}» وأعادها للمراجعة.`,
+    },
+    task_approved: {
+      title: "تم اعتماد المهمة",
+      message: `اعتمد ${actor.fullName} مهمة «${task.title}»، وأصبحت جاهزة للتنفيذ.`,
+    },
+    task_changes_requested: {
+      title: "مهمة تحتاج إلى تعديل",
+      message: `أعاد ${actor.fullName} مهمة «${task.title}» للتعديل${note ? `: ${note}` : "."}`,
+    },
+    task_rejected: {
+      title: "تم رفض المهمة",
+      message: `رفض ${actor.fullName} مهمة «${task.title}»${note ? `: ${note}` : "."}`,
+    },
+  };
+
+  return recipientIds.map((recipientId) => ({
+    type,
+    recipientId,
+    actorId: actor.id,
+    goalId: null,
+    taskId: task.id,
+    ...copy[type],
+  }));
+}

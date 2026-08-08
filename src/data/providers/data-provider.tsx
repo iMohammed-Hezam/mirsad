@@ -24,12 +24,18 @@ import {
   assertPermission,
   canCreateGoalInDepartment,
   canCreateTaskInDepartment,
+  canApproveGoals,
+  canEditOwnTaskSubmission,
   canEditArchivedData,
   canEditGoal,
   canEditTask,
+  canActivateReturnedTask,
+  canReviewTaskApproval,
+  canReviewTaskRouting,
+  canSubmitEmployeeTaskInDepartment,
   canViewGoal,
   filterAccessibleDepartments,
-  filterAccessibleGoals,
+  filterAccessibleGoalsWithApproval,
   filterAccessibleTasks,
   filterAccessibleUsers,
 } from "../../lib/permissions";
@@ -42,12 +48,17 @@ import {
   getAssignableTaskUsers,
 } from "../../lib/task-assignees";
 import { isPrimaryTask } from "../../lib/task-hierarchy";
+import { buildGoalNotificationDrafts } from "../../lib/goal-notifications";
+import { buildTaskNotificationDrafts } from "../../lib/task-approval";
+import { buildTaskRoutingNotificationDrafts } from "../../lib/task-routing";
 import {
   canTaskExecutorUpdateStatus,
   getTaskRelatedUserIds,
   isTaskExecutor,
 } from "../../lib/employee-tasks";
 import type {
+  AppNotification,
+  ActivateReturnedTaskInput,
   CreateDepartmentInput,
   CreateGoalInput,
   CreateTaskInput,
@@ -56,12 +67,18 @@ import type {
   DataStore,
   Department,
   Goal,
+  GoalApprovalEvent,
+  GoalApprovalStatus,
   GoalType,
   LoginCredentials,
   LoginResult,
   SystemSettings,
+  SubmitEmployeeTaskInput,
+  SubmitCrossDepartmentTaskInput,
   Task,
   TaskActivityEvent,
+  TaskApprovalEvent,
+  TaskRoutingEvent,
   TaskPauseEntry,
   TaskNonCompletionReport,
   TaskTimeEntry,
@@ -70,6 +87,8 @@ import type {
   UpdateGoalInput,
   UpdateSystemSettingsInput,
   UpdateTaskInput,
+  ReviewTaskApprovalInput,
+  ReviewTaskRoutingInput,
   UpdateUserInput,
   User,
   UserRole,
@@ -116,7 +135,7 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7 || candidate.schemaVersion === 8 || candidate.schemaVersion === 9) &&
+    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7 || candidate.schemaVersion === 8 || candidate.schemaVersion === 9 || candidate.schemaVersion === 10 || candidate.schemaVersion === 11 || candidate.schemaVersion === 12 || candidate.schemaVersion === 13) &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -127,30 +146,58 @@ function isDataStore(value: unknown): value is DataStore {
 
 function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   const normalizedGoals = store.goals.map((goal) => {
-    if (goal.type !== "weekly" || !goal.month || !goal.weekNumber) return goal;
+    const approvalStatus = goal.approvalStatus ?? "approved";
+    const legacyApproved = goal.approvalStatus === undefined;
+    const withApproval = {
+      ...goal,
+      approvalStatus,
+      submittedAt: legacyApproved ? goal.createdAt : goal.submittedAt ?? null,
+      submittedBy: legacyApproved ? goal.createdBy : goal.submittedBy ?? null,
+      approvedAt: approvalStatus === "approved" ? goal.approvedAt ?? goal.createdAt : null,
+      approvedBy: approvalStatus === "approved" ? goal.approvedBy ?? goal.createdBy : null,
+      approvalNote: goal.approvalNote ?? null,
+    };
+    if (goal.type !== "weekly" || !goal.month || !goal.weekNumber) return withApproval;
     try {
       const period = getMonthWeekDateRange(goal.year, goal.month, goal.weekNumber);
       return {
-        ...goal,
+        ...withApproval,
         quarter: getQuarterForMonth(period.month),
         startDate: period.startDate,
         endDate: period.endDate,
       };
     } catch {
-      return goal;
+      return withApproval;
     }
   });
-  const normalizedTasks = store.tasks.map((task) => ({
+  const normalizedTasks = store.tasks.map((task) => {
+    const requestingDepartmentId = task.requestingDepartmentId ?? task.departmentId;
+    const executingDepartmentId = task.executingDepartmentId ?? task.departmentId;
+    const legacyShared = requestingDepartmentId !== executingDepartmentId;
+    return {
     ...task,
     parentTaskId: task.parentTaskId ?? null,
-    requestingDepartmentId: task.requestingDepartmentId ?? task.departmentId,
-    executingDepartmentId: task.executingDepartmentId ?? task.departmentId,
+    requestingDepartmentId,
+    executingDepartmentId,
     responsibleSupervisorId: task.responsibleSupervisorId ?? null,
+    requestedExecutingDepartmentId:
+      task.requestedExecutingDepartmentId ?? (legacyShared ? executingDepartmentId : null),
+    routingStatus: task.routingStatus ?? (legacyShared ? "routed_external" : "not_required"),
+    routingSubmittedAt: task.routingSubmittedAt ?? null,
+    routingReviewedAt: task.routingReviewedAt ?? (legacyShared ? task.createdAt : null),
+    routingReviewedBy: task.routingReviewedBy ?? (legacyShared ? task.createdBy : null),
+    routingNote: task.routingNote ?? null,
     executionMode: task.executionMode ?? "employee",
     progress: task.progress ?? (task.status === "completed" ? 100 : 0),
     detailTaskCount: task.detailTaskCount ?? 0,
     completedDetailTaskCount: task.completedDetailTaskCount ?? 0,
-  }));
+    approvalStatus: task.approvalStatus ?? "approved",
+    submittedAt: task.submittedAt ?? task.createdAt,
+    reviewedAt: task.reviewedAt ?? task.createdAt,
+    reviewedBy: task.reviewedBy ?? task.createdBy,
+    approvalNote: task.approvalNote ?? null,
+  };
+  });
   const recalculated = recalculateStoreMetrics(normalizedGoals, normalizedTasks, now);
   const users = store.users.map((user) => ({
     ...user,
@@ -159,7 +206,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   }));
   return {
     ...store,
-    schemaVersion: 9,
+    schemaVersion: 13,
     departments: store.departments.map((department) => ({
       ...department,
       supervisionMode: department.supervisionMode ?? "single",
@@ -175,11 +222,22 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
     timePauses: store.timePauses ?? [],
     nonCompletionReports: store.nonCompletionReports ?? [],
     taskActivityEvents: backfillTaskActivityEvents(store),
+    goalApprovalEvents: store.goalApprovalEvents ?? [],
+    taskApprovalEvents: store.taskApprovalEvents ?? [],
+    taskRoutingEvents: store.taskRoutingEvents ?? [],
+    notifications: (store.notifications ?? []).map((notification) => ({
+      ...notification,
+      goalId: notification.goalId ?? null,
+      taskId: notification.taskId ?? null,
+    })),
     settings: {
       ...store.settings,
       supervisorAssigneeVisibility:
         store.settings.supervisorAssigneeVisibility ?? "department_only",
       taskTimerEnabled: store.settings.taskTimerEnabled ?? false,
+      goalApprovalEnabled: store.settings.goalApprovalEnabled ?? true,
+      goalApproverMode: store.settings.goalApproverMode ?? "management",
+      goalApproverIds: store.settings.goalApproverIds ?? [],
     },
   };
 }
@@ -190,6 +248,89 @@ function createId(prefix: string): string {
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   return `${prefix}-${randomPart}`;
+}
+
+function createGoalNotifications(
+  store: DataStore,
+  type: Extract<
+    AppNotification["type"],
+    | "goal_approval_submitted"
+    | "goal_approval_resubmitted"
+    | "goal_approved"
+    | "goal_changes_requested"
+    | "goal_rejected"
+  >,
+  goal: Goal,
+  actor: User,
+  createdAt: string,
+  note?: string | null,
+): AppNotification[] {
+  return buildGoalNotificationDrafts({
+    type,
+    goal,
+    actor,
+    users: store.users,
+    settings: store.settings,
+    note,
+  }).map((draft) => ({
+    id: createId("notification"),
+    ...draft,
+    readAt: null,
+    createdAt,
+  }));
+}
+
+function createTaskNotifications(
+  store: DataStore,
+  type: Extract<
+    AppNotification["type"],
+    | "task_approval_submitted"
+    | "task_approval_resubmitted"
+    | "task_approved"
+    | "task_changes_requested"
+    | "task_rejected"
+  >,
+  task: Task,
+  actor: User,
+  createdAt: string,
+  note?: string | null,
+): AppNotification[] {
+  return buildTaskNotificationDrafts({ type, task, actor, users: store.users, note }).map(
+    (draft) => ({
+      id: createId("notification"),
+      ...draft,
+      readAt: null,
+      createdAt,
+    }),
+  );
+}
+
+function createTaskRoutingNotifications(
+  store: DataStore,
+  type: Extract<
+    AppNotification["type"],
+    | "task_routing_submitted"
+    | "task_routed_external"
+    | "task_returned_internal"
+    | "task_internal_activated"
+  >,
+  task: Task,
+  actor: User,
+  createdAt: string,
+  note?: string | null,
+): AppNotification[] {
+  return buildTaskRoutingNotificationDrafts({
+    type,
+    task,
+    actor,
+    users: store.users,
+    note,
+  }).map((draft) => ({
+    id: createId("notification"),
+    ...draft,
+    readAt: null,
+    createdAt,
+  }));
 }
 
 function nowIso(): string {
@@ -322,6 +463,44 @@ function createTaskActivityEvent(
     subjectProfileId,
     occurredAt,
     metadata,
+  };
+}
+
+function createTaskApprovalEvent(
+  taskId: string,
+  eventType: TaskApprovalEvent["eventType"],
+  actorId: string,
+  note: string | null,
+  createdAt: string,
+): TaskApprovalEvent {
+  return {
+    id: createId("task-approval"),
+    taskId,
+    eventType,
+    actorId,
+    note,
+    createdAt,
+  };
+}
+
+function createTaskRoutingEvent(
+  taskId: string,
+  eventType: TaskRoutingEvent["eventType"],
+  actorId: string,
+  requestedDepartmentId: string,
+  decidedDepartmentId: string | null,
+  note: string | null,
+  createdAt: string,
+): TaskRoutingEvent {
+  return {
+    id: createId("task-routing"),
+    taskId,
+    eventType,
+    actorId,
+    requestedDepartmentId,
+    decidedDepartmentId,
+    note,
+    createdAt,
   };
 }
 
@@ -460,6 +639,7 @@ export function applyGoalFilters(goals: readonly Goal[], filters: DataFilters = 
 
 export function applyTaskFilters(tasks: readonly Task[], filters: DataFilters = {}): Task[] {
   return tasks.filter((task) => {
+    if (task.approvalStatus !== "approved") return false;
     if (!filters.includeArchived && task.archivedAt) return false;
     const plannedYear = Number(task.plannedDate.slice(0, 4));
     const plannedMonth = Number(task.plannedDate.slice(5, 7));
@@ -650,7 +830,8 @@ export function DataProvider({
     }
   }
 
-  const accessibleGoals = filterAccessibleGoals(currentUser, store.goals).filter(
+  const currentUserCanApproveGoals = canApproveGoals(currentUser, store.settings);
+  const accessibleGoals = filterAccessibleGoalsWithApproval(currentUser, store.goals, store.settings).filter(
     (goal) => goal.deletedAt === null,
   );
   const accessibleTasks = filterAccessibleTasks(currentUser, store.tasks).filter(
@@ -663,7 +844,9 @@ export function DataProvider({
           .map((task) => task.departmentId)
       : [],
   );
-  const accessibleDepartments = currentUser?.role === "department_supervisor"
+  const accessibleDepartments = currentUserCanApproveGoals
+    ? store.departments
+    : currentUser?.role === "department_supervisor"
     ? store.departments.filter(
         (department) =>
           department.isActive ||
@@ -672,14 +855,25 @@ export function DataProvider({
       )
     : filterAccessibleDepartments(currentUser, store.departments);
   const relatedTaskUserIds = getTaskRelatedUserIds(accessibleTasks);
-  const accessibleUsers =
-    currentUser?.role === "employee"
+  const accessibleGoalIdsForActors = new Set(accessibleGoals.map((goal) => goal.id));
+  const relatedGoalApprovalUserIds = new Set([
+    ...store.goalApprovalEvents
+      .filter((event) => accessibleGoalIdsForActors.has(event.goalId))
+      .map((event) => event.actorId),
+    ...store.notifications
+      .filter((notification) => notification.recipientId === currentUser?.id)
+      .flatMap((notification) => notification.actorId ? [notification.actorId] : []),
+  ]);
+  const accessibleUsers = currentUserCanApproveGoals
+    ? store.users
+    : currentUser?.role === "employee"
       ? store.users.filter(
-          (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id),
+          (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id) || relatedGoalApprovalUserIds.has(user.id),
         )
       : currentUser?.role === "department_supervisor"
         ? store.users.filter((user) =>
             relatedTaskUserIds.has(user.id) ||
+            relatedGoalApprovalUserIds.has(user.id) ||
             filterAccessibleUsers(
               currentUser,
               [user],
@@ -695,6 +889,12 @@ export function DataProvider({
   const allDepartments = accessibleDepartments.slice().sort((a, b) => a.displayOrder - b.displayOrder);
   const allGoals = accessibleGoals;
   const allTasks = accessibleTasks;
+  const taskApprovalEvents = store.taskApprovalEvents.filter((event) =>
+    accessibleTasks.some((task) => task.id === event.taskId),
+  );
+  const taskRoutingEvents = store.taskRoutingEvents.filter((event) =>
+    accessibleTasks.some((task) => task.id === event.taskId),
+  );
   const accessibleTaskIds = new Set(accessibleTasks.map((task) => task.id));
   const canReadAllTaskExecution = (taskId: string) => {
     if (!currentUser) return false;
@@ -731,12 +931,25 @@ export function DataProvider({
         (event.actorId === null &&
           ["completed", "not_completed"].includes(event.eventType))),
   );
+  const accessibleGoalIds = new Set(accessibleGoals.map((goal) => goal.id));
+  const goalApprovalEvents = store.goalApprovalEvents.filter((event) =>
+    accessibleGoalIds.has(event.goalId),
+  );
+  const notifications = store.notifications
+    .filter((notification) => notification.recipientId === currentUser?.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const unreadNotificationCount = notifications.filter((notification) => !notification.readAt).length;
   // تبقى الجهات والمستخدمون المعطلون ظاهرين لعرض السجل التاريخي؛
   // getUsersForDepartment وحده يعيد الفعالين لأغراض الإسناد.
   const users = accessibleUsers;
   const departments = allDepartments;
   const goals = allGoals.filter((goal) => !goal.archivedAt && goal.status !== "archived");
-  const tasks = allTasks.filter((task) => !task.archivedAt);
+  const tasks = allTasks.filter(
+    (task) =>
+      task.approvalStatus === "approved" &&
+      ["not_required", "routed_external"].includes(task.routingStatus) &&
+      !task.archivedAt,
+  );
   const archivedGoals = allGoals.filter(
     (goal) => Boolean(goal.archivedAt) || goal.status === "archived",
   );
@@ -762,7 +975,7 @@ export function DataProvider({
     const actor = requireCurrentUser();
     if (
       actor.role === "department_supervisor" &&
-      actor.departmentId !== departmentId
+      !actor.departmentIds.includes(departmentId)
     ) {
       throw new AuthorizationError();
     }
@@ -869,11 +1082,13 @@ export function DataProvider({
   }
 
   function assertWithinGoalLimit(candidate: Goal, excludeId?: string): void {
+    if (["draft", "rejected"].includes(candidate.approvalStatus)) return;
     const count = storeRef.current.goals.filter(
       (goal) =>
         goal.id !== excludeId &&
         goal.deletedAt === null &&
         goal.status !== "cancelled" &&
+        !["draft", "rejected"].includes(goal.approvalStatus) &&
         goal.departmentId === candidate.departmentId &&
         goal.type === candidate.type &&
         goalPeriodKey(goal) === goalPeriodKey(candidate),
@@ -910,6 +1125,12 @@ export function DataProvider({
       startDate: normalized.startDate,
       endDate: normalized.endDate,
       status: input.status ?? "in_progress",
+      approvalStatus: storeRef.current.settings.goalApprovalEnabled ? "draft" : "approved",
+      submittedAt: storeRef.current.settings.goalApprovalEnabled ? null : timestamp,
+      submittedBy: storeRef.current.settings.goalApprovalEnabled ? null : actor.id,
+      approvedAt: storeRef.current.settings.goalApprovalEnabled ? null : timestamp,
+      approvedBy: storeRef.current.settings.goalApprovalEnabled ? null : actor.id,
+      approvalNote: null,
       taskCount: 0,
       completedTaskCount: 0,
       progress: 0,
@@ -920,7 +1141,6 @@ export function DataProvider({
       updatedAt: timestamp,
     };
     validateGoalReferences(goal, actor);
-    assertWithinGoalLimit(goal);
     const next = mutate((current) => ({ ...current, goals: [...current.goals, goal] }));
     return next.goals.find((item) => item.id === goal.id) as Goal;
   }
@@ -938,7 +1158,27 @@ export function DataProvider({
       endDate: datePart(input.endDate ?? existing.endDate),
     });
     if (!normalized.title) throw new ValidationError("اسم الهدف مطلوب");
-    const updated: Goal = { ...normalized, id: existing.id, updatedAt: nowIso() };
+    const timestamp = nowIso();
+    const substantiveFields: (keyof Goal)[] = [
+      "title", "description", "type", "year", "quarter", "month", "weekNumber",
+      "departmentId", "ownerId", "parentGoalId", "startDate", "endDate",
+    ];
+    const requiresReapproval =
+      storeRef.current.settings.goalApprovalEnabled &&
+      actor.role !== "admin" &&
+      existing.approvalStatus === "approved" &&
+      substantiveFields.some((field) => normalized[field] !== existing[field]);
+    const updated: Goal = {
+      ...normalized,
+      id: existing.id,
+      approvalStatus: requiresReapproval ? "pending" : existing.approvalStatus,
+      submittedAt: requiresReapproval ? timestamp : existing.submittedAt,
+      submittedBy: requiresReapproval ? actor.id : existing.submittedBy,
+      approvedAt: requiresReapproval ? null : existing.approvedAt,
+      approvedBy: requiresReapproval ? null : existing.approvedBy,
+      approvalNote: requiresReapproval ? null : existing.approvalNote,
+      updatedAt: timestamp,
+    };
     validateGoalReferences(
       updated,
       actor,
@@ -948,6 +1188,31 @@ export function DataProvider({
     const next = mutate((current) => ({
       ...current,
       goals: current.goals.map((goal) => (goal.id === id ? updated : goal)),
+      goalApprovalEvents: requiresReapproval
+        ? [
+            ...current.goalApprovalEvents,
+            {
+              id: createId("goal-approval"),
+              goalId: id,
+              eventType: "submitted",
+              actorId: actor.id,
+              note: "طلب اعتماد التعديلات على الهدف",
+              createdAt: timestamp,
+            },
+          ]
+        : current.goalApprovalEvents,
+      notifications: requiresReapproval
+        ? [
+            ...current.notifications,
+            ...createGoalNotifications(
+              current,
+              "goal_approval_resubmitted",
+              updated,
+              actor,
+              timestamp,
+            ),
+          ]
+        : current.notifications,
     }));
     return next.goals.find((goal) => goal.id === id) as Goal;
   }
@@ -1001,6 +1266,170 @@ export function DataProvider({
     return updateGoal(id, { status: "cancelled" });
   }
 
+  function createGoalApprovalEvent(
+    goalId: string,
+    eventType: GoalApprovalEvent["eventType"],
+    actorId: string,
+    note: string | null,
+    createdAt: string,
+  ): GoalApprovalEvent {
+    return { id: createId("goal-approval"), goalId, eventType, actorId, note, createdAt };
+  }
+
+  function submitGoalForApproval(id: string): Goal {
+    const actor = requireCurrentUser();
+    const existing = storeRef.current.goals.find((goal) => goal.id === id && !goal.deletedAt);
+    if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
+    if (!["draft", "changes_requested"].includes(existing.approvalStatus)) {
+      throw new ValidationError("لا يمكن إرسال الهدف من حالته الحالية");
+    }
+    const timestamp = nowIso();
+    const approvalStatus: GoalApprovalStatus = storeRef.current.settings.goalApprovalEnabled
+      ? "pending"
+      : "approved";
+    assertWithinGoalLimit({ ...existing, approvalStatus });
+    const next = mutate((current) => ({
+      ...current,
+      goals: current.goals.map((goal) => goal.id === id ? {
+        ...goal,
+        approvalStatus,
+        submittedAt: timestamp,
+        submittedBy: actor.id,
+        approvedAt: approvalStatus === "approved" ? timestamp : null,
+        approvedBy: approvalStatus === "approved" ? actor.id : null,
+        approvalNote: null,
+        updatedAt: timestamp,
+      } : goal),
+      goalApprovalEvents: [
+        ...current.goalApprovalEvents,
+        createGoalApprovalEvent(id, approvalStatus === "approved" ? "approved" : "submitted", actor.id, null, timestamp),
+      ],
+      notifications: approvalStatus === "pending"
+        ? [
+            ...current.notifications,
+            ...createGoalNotifications(
+              current,
+              existing.approvalStatus === "changes_requested"
+                ? "goal_approval_resubmitted"
+                : "goal_approval_submitted",
+              { ...existing, approvalStatus, submittedAt: timestamp, submittedBy: actor.id },
+              actor,
+              timestamp,
+            ),
+          ]
+        : current.notifications,
+    }));
+    return next.goals.find((goal) => goal.id === id) as Goal;
+  }
+
+  function withdrawGoalApproval(id: string): Goal {
+    const actor = requireCurrentUser();
+    const existing = storeRef.current.goals.find((goal) => goal.id === id && !goal.deletedAt);
+    if (!existing || existing.approvalStatus !== "pending") {
+      throw new ValidationError("الهدف ليس بانتظار الاعتماد");
+    }
+    if (actor.role !== "admin" && existing.createdBy !== actor.id) throw new AuthorizationError();
+    const timestamp = nowIso();
+    const next = mutate((current) => ({
+      ...current,
+      goals: current.goals.map((goal) => goal.id === id ? {
+        ...goal,
+        approvalStatus: "draft",
+        submittedAt: null,
+        submittedBy: null,
+        approvalNote: null,
+        updatedAt: timestamp,
+      } : goal),
+      goalApprovalEvents: [
+        ...current.goalApprovalEvents,
+        createGoalApprovalEvent(id, "withdrawn", actor.id, null, timestamp),
+      ],
+    }));
+    return next.goals.find((goal) => goal.id === id) as Goal;
+  }
+
+  function reviewGoalApproval(
+    id: string,
+    decision: Extract<GoalApprovalStatus, "approved" | "changes_requested" | "rejected">,
+    note = "",
+  ): Goal {
+    const actor = requireCurrentUser();
+    if (!canApproveGoals(actor, storeRef.current.settings)) throw new AuthorizationError();
+    const existing = storeRef.current.goals.find((goal) => goal.id === id && !goal.deletedAt);
+    if (!existing || existing.approvalStatus !== "pending") {
+      throw new ValidationError("الهدف ليس بانتظار الاعتماد");
+    }
+    if (actor.role !== "admin" && existing.createdBy === actor.id) {
+      throw new AuthorizationError("لا يمكنك اعتماد هدف أنشأته بنفسك");
+    }
+    const normalizedNote = note.trim();
+    if (decision !== "approved" && normalizedNote.length < 3) {
+      throw new ValidationError("اكتب سبب الإرجاع أو الرفض");
+    }
+    const timestamp = nowIso();
+    const next = mutate((current) => ({
+      ...current,
+      goals: current.goals.map((goal) => goal.id === id ? {
+        ...goal,
+        approvalStatus: decision,
+        approvedAt: decision === "approved" ? timestamp : null,
+        approvedBy: decision === "approved" ? actor.id : null,
+        approvalNote: normalizedNote || null,
+        updatedAt: timestamp,
+      } : goal),
+      goalApprovalEvents: [
+        ...current.goalApprovalEvents,
+        createGoalApprovalEvent(id, decision, actor.id, normalizedNote || null, timestamp),
+      ],
+      notifications: [
+        ...current.notifications,
+        ...createGoalNotifications(
+          current,
+          decision === "approved"
+            ? "goal_approved"
+            : decision === "changes_requested"
+              ? "goal_changes_requested"
+              : "goal_rejected",
+          { ...existing, approvalStatus: decision, approvalNote: normalizedNote || null },
+          actor,
+          timestamp,
+          normalizedNote,
+        ),
+      ],
+    }));
+    return next.goals.find((goal) => goal.id === id) as Goal;
+  }
+
+  function markNotificationRead(id: string): AppNotification {
+    const actor = requireCurrentUser();
+    const existing = storeRef.current.notifications.find(
+      (notification) => notification.id === id && notification.recipientId === actor.id,
+    );
+    if (!existing) throw new AuthorizationError("الإشعار غير موجود أو غير متاح");
+    if (existing.readAt) return existing;
+    const timestamp = nowIso();
+    const next = mutate((current) => ({
+      ...current,
+      notifications: current.notifications.map((notification) =>
+        notification.id === id ? { ...notification, readAt: timestamp } : notification,
+      ),
+    }));
+    return next.notifications.find((notification) => notification.id === id) as AppNotification;
+  }
+
+  function markAllNotificationsRead(): void {
+    const actor = requireCurrentUser();
+    const timestamp = nowIso();
+    mutate((current) => ({
+      ...current,
+      notifications: current.notifications.map((notification) =>
+        notification.recipientId === actor.id && !notification.readAt
+          ? { ...notification, readAt: timestamp }
+          : notification,
+      ),
+    }));
+  }
+
   function validateTaskReferences(
     candidate: Pick<Task, "departmentId" | "parentTaskId" | "requestingDepartmentId" | "executingDepartmentId" | "responsibleSupervisorId" | "goalId" | "assigneeIds" | "plannedDate" | "dueDate">,
     actor: User,
@@ -1052,6 +1481,9 @@ export function DataProvider({
       if (!goal || goal.departmentId !== candidate.departmentId) {
         throw new ValidationError("الهدف المرتبط يجب أن يكون من القسم نفسه");
       }
+      if (goal.approvalStatus !== "approved") {
+        throw new ValidationError("لا يمكن ربط مهمة بهدف غير معتمد");
+      }
     }
 
     if (candidate.assigneeIds.length === 0) {
@@ -1094,6 +1526,12 @@ export function DataProvider({
       requestingDepartmentId: input.requestingDepartmentId ?? input.departmentId,
       executingDepartmentId: input.executingDepartmentId ?? input.departmentId,
       responsibleSupervisorId: input.responsibleSupervisorId ?? null,
+      requestedExecutingDepartmentId: null,
+      routingStatus: "not_required",
+      routingSubmittedAt: null,
+      routingReviewedAt: null,
+      routingReviewedBy: null,
+      routingNote: null,
       executionMode: input.executionMode ?? "employee",
       progress: status === "completed" ? 100 : 0,
       detailTaskCount: 0,
@@ -1102,6 +1540,11 @@ export function DataProvider({
       assigneeIds: [...new Set(input.assigneeIds)],
       priority: input.priority,
       status,
+      approvalStatus: "approved",
+      submittedAt: timestamp,
+      reviewedAt: timestamp,
+      reviewedBy: actor.id,
+      approvalNote: null,
       completedAt: status === "completed" ? (input.completedAt ?? timestamp) : null,
       timerEnabled: input.timerEnabled ?? false,
       estimatedMinutes: input.estimatedMinutes ?? null,
@@ -1127,6 +1570,478 @@ export function DataProvider({
       taskActivityEvents: [...current.taskActivityEvents, ...activityEvents],
     }));
     return next.tasks.find((item) => item.id === task.id) as Task;
+  }
+
+  function submitEmployeeTask(input: SubmitEmployeeTaskInput): Task {
+    const actor = requireCurrentUser();
+    if (!canSubmitEmployeeTaskInDepartment(actor, input.departmentId)) {
+      throw new AuthorizationError();
+    }
+    if (!input.title.trim()) throw new ValidationError("اسم المهمة مطلوب");
+    validateDateRange(input.plannedDate, input.dueDate);
+    const department = storeRef.current.departments.find(
+      (item) => item.id === input.departmentId && item.isActive,
+    );
+    if (!department) throw new ValidationError("القسم المحدد غير موجود أو معطل");
+    const supervisors = storeRef.current.users.filter(
+      (user) =>
+        user.isActive &&
+        user.role === "department_supervisor" &&
+        user.departmentIds.includes(input.departmentId),
+    );
+    if (supervisors.length === 0) {
+      throw new ValidationError("لا يوجد مشرف فعال لهذا القسم. تواصل مع مدير النظام قبل إرسال المهمة");
+    }
+
+    const timestamp = nowIso();
+    const task: Task = {
+      id: createId("task"),
+      title: input.title.trim(),
+      notes: input.notes?.trim() ?? "",
+      day: getWeekDayFromDate(input.plannedDate),
+      plannedDate: datePart(input.plannedDate),
+      dueDate: datePart(input.dueDate),
+      departmentId: input.departmentId,
+      parentTaskId: null,
+      requestingDepartmentId: input.departmentId,
+      executingDepartmentId: input.departmentId,
+      responsibleSupervisorId: null,
+      requestedExecutingDepartmentId: null,
+      routingStatus: "not_required",
+      routingSubmittedAt: null,
+      routingReviewedAt: null,
+      routingReviewedBy: null,
+      routingNote: null,
+      executionMode: "employee",
+      progress: 0,
+      detailTaskCount: 0,
+      completedDetailTaskCount: 0,
+      goalId: null,
+      assigneeIds: [actor.id],
+      priority: input.priority,
+      status: "not_started",
+      approvalStatus: "pending",
+      submittedAt: timestamp,
+      reviewedAt: null,
+      reviewedBy: null,
+      approvalNote: null,
+      completedAt: null,
+      timerEnabled: false,
+      estimatedMinutes: null,
+      delayDays: 0,
+      archivedAt: null,
+      deletedAt: null,
+      createdBy: actor.id,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const next = mutate((current) => ({
+      ...current,
+      tasks: [...current.tasks, task],
+      taskApprovalEvents: [
+        ...current.taskApprovalEvents,
+        createTaskApprovalEvent(task.id, "submitted", actor.id, null, timestamp),
+      ],
+      notifications: [
+        ...current.notifications,
+        ...createTaskNotifications(
+          current,
+          "task_approval_submitted",
+          task,
+          actor,
+          timestamp,
+        ),
+      ],
+    }));
+    return next.tasks.find((item) => item.id === task.id) as Task;
+  }
+
+  function resubmitEmployeeTask(id: string, input: SubmitEmployeeTaskInput): Task {
+    const actor = requireCurrentUser();
+    const existing = storeRef.current.tasks.find((task) => task.id === id);
+    if (!existing || !canEditOwnTaskSubmission(actor, existing)) {
+      throw new AuthorizationError();
+    }
+    if (input.departmentId !== existing.departmentId) {
+      throw new ValidationError("لا يمكن تغيير قسم المهمة بعد إعادتها للتعديل");
+    }
+    if (!input.title.trim()) throw new ValidationError("اسم المهمة مطلوب");
+    validateDateRange(input.plannedDate, input.dueDate);
+    const timestamp = nowIso();
+    const updated: Task = {
+      ...existing,
+      title: input.title.trim(),
+      notes: input.notes?.trim() ?? "",
+      plannedDate: datePart(input.plannedDate),
+      dueDate: datePart(input.dueDate),
+      day: getWeekDayFromDate(input.plannedDate),
+      priority: input.priority,
+      approvalStatus: "pending",
+      submittedAt: timestamp,
+      reviewedAt: null,
+      reviewedBy: null,
+      approvalNote: null,
+      updatedAt: timestamp,
+    };
+    const next = mutate((current) => ({
+      ...current,
+      tasks: current.tasks.map((task) => (task.id === id ? updated : task)),
+      taskApprovalEvents: [
+        ...current.taskApprovalEvents,
+        createTaskApprovalEvent(id, "submitted", actor.id, null, timestamp),
+      ],
+      notifications: [
+        ...current.notifications,
+        ...createTaskNotifications(
+          current,
+          "task_approval_resubmitted",
+          updated,
+          actor,
+          timestamp,
+        ),
+      ],
+    }));
+    return next.tasks.find((task) => task.id === id) as Task;
+  }
+
+  function reviewTaskApproval(id: string, input: ReviewTaskApprovalInput): Task {
+    const actor = requireCurrentUser();
+    const existing = storeRef.current.tasks.find((task) => task.id === id);
+    if (!existing || !canReviewTaskApproval(actor, existing)) {
+      throw new AuthorizationError();
+    }
+    const note = input.note?.trim() ?? "";
+    if (input.decision !== "approved" && note.length < 5) {
+      throw new ValidationError("اكتب سببًا واضحًا لا يقل عن 5 أحرف");
+    }
+    const timestamp = nowIso();
+    const supervisor = actor.role === "department_supervisor"
+      ? actor
+      : storeRef.current.users.find(
+          (user) =>
+            user.isActive &&
+            user.role === "department_supervisor" &&
+            user.departmentIds.includes(existing.departmentId),
+        );
+    const candidate: Task = {
+      ...existing,
+      ...(input.updates ?? {}),
+      title: input.updates?.title?.trim() ?? existing.title,
+      notes: input.updates?.notes?.trim() ?? existing.notes,
+      plannedDate: datePart(input.updates?.plannedDate ?? existing.plannedDate),
+      dueDate: datePart(input.updates?.dueDate ?? existing.dueDate),
+      day: getWeekDayFromDate(input.updates?.plannedDate ?? existing.plannedDate),
+      assigneeIds: [...new Set(input.updates?.assigneeIds ?? existing.assigneeIds)],
+      responsibleSupervisorId: supervisor?.id ?? existing.responsibleSupervisorId,
+      status: "not_started",
+      completedAt: null,
+      approvalStatus: input.decision,
+      reviewedAt: timestamp,
+      reviewedBy: actor.id,
+      approvalNote: note || null,
+      updatedAt: timestamp,
+    };
+    if (!candidate.title) throw new ValidationError("اسم المهمة مطلوب");
+    if (input.decision === "approved") validateTaskReferences(candidate, actor, true);
+    const activityEvents = input.decision === "approved"
+      ? candidate.assigneeIds.map((assigneeId) =>
+          createTaskActivityEvent(id, "assigned", actor.id, assigneeId, timestamp),
+        )
+      : [];
+    const notificationType = input.decision === "approved"
+      ? "task_approved"
+      : input.decision === "changes_requested"
+        ? "task_changes_requested"
+        : "task_rejected";
+    const next = mutate((current) => ({
+      ...current,
+      tasks: current.tasks.map((task) => (task.id === id ? candidate : task)),
+      taskApprovalEvents: [
+        ...current.taskApprovalEvents,
+        createTaskApprovalEvent(id, input.decision, actor.id, note || null, timestamp),
+      ],
+      taskActivityEvents: [...current.taskActivityEvents, ...activityEvents],
+      notifications: [
+        ...current.notifications,
+        ...createTaskNotifications(
+          current,
+          notificationType,
+          candidate,
+          actor,
+          timestamp,
+          note,
+        ),
+      ],
+    }));
+    return next.tasks.find((task) => task.id === id) as Task;
+  }
+
+  function submitCrossDepartmentTask(input: SubmitCrossDepartmentTaskInput): Task {
+    const actor = requireCurrentUser();
+    if (
+      actor.role !== "department_supervisor" ||
+      actor.departmentId !== input.departmentId
+    ) {
+      throw new AuthorizationError();
+    }
+    if (!input.title.trim()) throw new ValidationError("اسم المهمة مطلوب");
+    validateDateRange(input.plannedDate, input.dueDate);
+    const requestedDepartmentId = input.requestedExecutingDepartmentId;
+    if (!requestedDepartmentId || requestedDepartmentId === input.departmentId) {
+      throw new ValidationError("اختر قسمًا آخر مطلوبًا لتنفيذ المهمة");
+    }
+    const requestedDepartment = storeRef.current.departments.find(
+      (department) => department.id === requestedDepartmentId && department.isActive,
+    );
+    if (!requestedDepartment) {
+      throw new ValidationError("القسم المطلوب غير موجود أو معطل");
+    }
+    if (input.goalId) {
+      const goal = storeRef.current.goals.find(
+        (candidate) =>
+          candidate.id === input.goalId &&
+          candidate.departmentId === input.departmentId &&
+          candidate.approvalStatus === "approved" &&
+          !candidate.deletedAt,
+      );
+      if (!goal) throw new ValidationError("الهدف المرتبط غير متاح أو غير معتمد");
+    }
+    const managementExists = storeRef.current.users.some(
+      (user) => user.isActive && (user.role === "admin" || user.role === "management"),
+    );
+    if (!managementExists) {
+      throw new ValidationError("لا توجد جهة إدارة فعالة لتوجيه المهمة");
+    }
+
+    const timestamp = nowIso();
+    const task: Task = {
+      id: createId("task"),
+      title: input.title.trim(),
+      notes: input.notes?.trim() ?? "",
+      day: getWeekDayFromDate(input.plannedDate),
+      plannedDate: datePart(input.plannedDate),
+      dueDate: datePart(input.dueDate),
+      departmentId: input.departmentId,
+      parentTaskId: null,
+      requestingDepartmentId: input.departmentId,
+      executingDepartmentId: requestedDepartmentId,
+      responsibleSupervisorId: null,
+      requestedExecutingDepartmentId: requestedDepartmentId,
+      routingStatus: "pending_management",
+      routingSubmittedAt: timestamp,
+      routingReviewedAt: null,
+      routingReviewedBy: null,
+      routingNote: null,
+      executionMode: "supervisor",
+      progress: 0,
+      detailTaskCount: 0,
+      completedDetailTaskCount: 0,
+      goalId: input.goalId ?? null,
+      assigneeIds: [],
+      priority: input.priority,
+      status: "not_started",
+      approvalStatus: "approved",
+      submittedAt: timestamp,
+      reviewedAt: timestamp,
+      reviewedBy: actor.id,
+      approvalNote: null,
+      completedAt: null,
+      timerEnabled: false,
+      estimatedMinutes: null,
+      delayDays: 0,
+      archivedAt: null,
+      deletedAt: null,
+      createdBy: actor.id,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const next = mutate((current) => ({
+      ...current,
+      tasks: [...current.tasks, task],
+      taskRoutingEvents: [
+        ...current.taskRoutingEvents,
+        createTaskRoutingEvent(
+          task.id,
+          "submitted",
+          actor.id,
+          requestedDepartmentId,
+          null,
+          null,
+          timestamp,
+        ),
+      ],
+      notifications: [
+        ...current.notifications,
+        ...createTaskRoutingNotifications(
+          current,
+          "task_routing_submitted",
+          task,
+          actor,
+          timestamp,
+        ),
+      ],
+    }));
+    return next.tasks.find((candidate) => candidate.id === task.id) as Task;
+  }
+
+  function reviewTaskRouting(id: string, input: ReviewTaskRoutingInput): Task {
+    const actor = requireCurrentUser();
+    const existing = storeRef.current.tasks.find((task) => task.id === id);
+    if (!existing || !canReviewTaskRouting(actor, existing)) {
+      throw new AuthorizationError();
+    }
+    const requestedDepartmentId = existing.requestedExecutingDepartmentId;
+    if (!requestedDepartmentId) {
+      throw new ValidationError("القسم المطلوب غير محفوظ في المهمة");
+    }
+    const note = input.note?.trim() ?? "";
+    if (input.decision === "returned_internal" && note.length < 5) {
+      throw new ValidationError("سبب الإعادة إلزامي ويجب ألا يقل عن 5 أحرف");
+    }
+    const timestamp = nowIso();
+    let responsibleSupervisorId: string | null = null;
+    let assigneeIds: string[] = [];
+    let executingDepartmentId = existing.requestingDepartmentId;
+
+    if (input.decision === "routed_external") {
+      const supervisors = storeRef.current.users.filter(
+        (user) =>
+          user.isActive &&
+          user.role === "department_supervisor" &&
+          user.departmentIds.includes(requestedDepartmentId),
+      );
+      if (supervisors.length === 0) {
+        throw new ValidationError("لا يوجد مشرف فعال في القسم المطلوب");
+      }
+      const selected = input.responsibleSupervisorId
+        ? supervisors.find((user) => user.id === input.responsibleSupervisorId)
+        : supervisors.length === 1
+          ? supervisors[0]
+          : undefined;
+      if (!selected) {
+        throw new ValidationError("اختر المشرف المستلم للقسم المطلوب");
+      }
+      responsibleSupervisorId = selected.id;
+      assigneeIds = [selected.id];
+      executingDepartmentId = requestedDepartmentId;
+    }
+
+    const updated: Task = {
+      ...existing,
+      executingDepartmentId,
+      responsibleSupervisorId,
+      assigneeIds,
+      routingStatus: input.decision,
+      routingReviewedAt: timestamp,
+      routingReviewedBy: actor.id,
+      routingNote: note || null,
+      updatedAt: timestamp,
+    };
+    const eventType = input.decision === "routed_external"
+      ? "routed_external"
+      : "returned_internal";
+    const notificationType = input.decision === "routed_external"
+      ? "task_routed_external"
+      : "task_returned_internal";
+    const next = mutate((current) => ({
+      ...current,
+      tasks: current.tasks.map((task) => (task.id === id ? updated : task)),
+      taskRoutingEvents: [
+        ...current.taskRoutingEvents,
+        createTaskRoutingEvent(
+          id,
+          eventType,
+          actor.id,
+          requestedDepartmentId,
+          executingDepartmentId,
+          note || null,
+          timestamp,
+        ),
+      ],
+      taskActivityEvents: input.decision === "routed_external" && responsibleSupervisorId
+        ? [
+            ...current.taskActivityEvents,
+            createTaskActivityEvent(
+              id,
+              "assigned",
+              actor.id,
+              responsibleSupervisorId,
+              timestamp,
+            ),
+          ]
+        : current.taskActivityEvents,
+      notifications: [
+        ...current.notifications,
+        ...createTaskRoutingNotifications(
+          current,
+          notificationType,
+          updated,
+          actor,
+          timestamp,
+          note,
+        ),
+      ],
+    }));
+    return next.tasks.find((task) => task.id === id) as Task;
+  }
+
+  function activateReturnedTask(id: string, input: ActivateReturnedTaskInput): Task {
+    const actor = requireCurrentUser();
+    const existing = storeRef.current.tasks.find((task) => task.id === id);
+    if (!existing || !canActivateReturnedTask(actor, existing)) {
+      throw new AuthorizationError();
+    }
+    const timestamp = nowIso();
+    const updated: Task = {
+      ...existing,
+      ...input,
+      title: input.title?.trim() ?? existing.title,
+      notes: input.notes?.trim() ?? existing.notes,
+      plannedDate: datePart(input.plannedDate ?? existing.plannedDate),
+      dueDate: datePart(input.dueDate ?? existing.dueDate),
+      day: getWeekDayFromDate(input.plannedDate ?? existing.plannedDate),
+      executingDepartmentId: existing.requestingDepartmentId,
+      responsibleSupervisorId: actor.id,
+      assigneeIds: [...new Set(input.assigneeIds)],
+      routingStatus: "not_required",
+      status: "not_started",
+      completedAt: null,
+      updatedAt: timestamp,
+    };
+    validateTaskReferences(updated, actor, true);
+    const next = mutate((current) => ({
+      ...current,
+      tasks: current.tasks.map((task) => (task.id === id ? updated : task)),
+      taskRoutingEvents: [
+        ...current.taskRoutingEvents,
+        createTaskRoutingEvent(
+          id,
+          "activated_internal",
+          actor.id,
+          existing.requestedExecutingDepartmentId ?? existing.executingDepartmentId,
+          existing.requestingDepartmentId,
+          existing.routingNote,
+          timestamp,
+        ),
+      ],
+      taskActivityEvents: [
+        ...current.taskActivityEvents,
+        ...updated.assigneeIds.map((assigneeId) =>
+          createTaskActivityEvent(id, "assigned", actor.id, assigneeId, timestamp),
+        ),
+      ],
+      notifications: [
+        ...current.notifications,
+        ...createTaskRoutingNotifications(
+          current,
+          "task_internal_activated",
+          updated,
+          actor,
+          timestamp,
+        ),
+      ],
+    }));
+    return next.tasks.find((task) => task.id === id) as Task;
   }
 
   function updateTask(id: string, input: UpdateTaskInput): Task {
@@ -1296,6 +2211,7 @@ export function DataProvider({
     const actor = requireCurrentUser();
     const task = storeRef.current.tasks.find((candidate) => candidate.id === id);
     if (!task) throw new DataProviderError("المهمة غير موجودة");
+    if (task.approvalStatus !== "approved") throw new AuthorizationError();
     const assignedExecutor = isTaskExecutor(actor) && task.assigneeIds.includes(actor.id);
     if (!assignedExecutor) return updateTask(id, { status });
     if (!canTaskExecutorUpdateStatus(actor, task, status)) throw new AuthorizationError();
@@ -1372,6 +2288,7 @@ export function DataProvider({
     const reason = rawReason.trim();
     if (
       !task ||
+      task.approvalStatus !== "approved" ||
       !isTaskExecutor(actor) ||
       !task.assigneeIds.includes(actor.id) ||
       task.deletedAt ||
@@ -1428,7 +2345,11 @@ export function DataProvider({
   function startTaskTimer(taskId: string): TaskTimeEntry {
     const actor = requireCurrentUser();
     const task = storeRef.current.tasks.find((candidate) => candidate.id === taskId);
-    if (!task || !canUseTaskTimer(storeRef.current.settings, actor, task)) {
+    if (
+      !task ||
+      task.approvalStatus !== "approved" ||
+      !canUseTaskTimer(storeRef.current.settings, actor, task)
+    ) {
       throw new AuthorizationError("المؤقت غير متاح لهذا الحساب أو المهمة");
     }
     if (
@@ -1484,7 +2405,11 @@ export function DataProvider({
   function pauseTaskTimer(taskId: string): TaskTimeEntry {
     const actor = requireCurrentUser();
     const task = storeRef.current.tasks.find((candidate) => candidate.id === taskId);
-    if (!task || !canUseTaskTimer(storeRef.current.settings, actor, task)) {
+    if (
+      !task ||
+      task.approvalStatus !== "approved" ||
+      !canUseTaskTimer(storeRef.current.settings, actor, task)
+    ) {
       throw new AuthorizationError("المؤقت غير متاح لهذا الحساب أو المهمة");
     }
     const running = storeRef.current.timeEntries.find(
@@ -1837,9 +2762,51 @@ export function DataProvider({
     ) {
       throw new ValidationError("الحد الأعلى للأهداف يجب أن يكون بين 1 و100");
     }
+    updated.goalApproverIds = [...new Set(updated.goalApproverIds)].filter((id) =>
+      storeRef.current.users.some((user) => user.id === id && user.isActive),
+    );
+    if (
+      updated.goalApprovalEnabled &&
+      updated.goalApproverMode !== "management" &&
+      updated.goalApproverIds.length === 0
+    ) {
+      throw new ValidationError("اختر مستخدمًا واحدًا على الأقل لاعتماد الأهداف");
+    }
+    const approvalWasDisabled = current.goalApprovalEnabled && !updated.goalApprovalEnabled;
+    const approvalTimestamp = nowIso();
     const next = mutate((data) => ({
       ...data,
       settings: updated,
+      goals: approvalWasDisabled
+        ? data.goals.map((goal) =>
+            ["draft", "pending", "changes_requested"].includes(goal.approvalStatus)
+              ? {
+                  ...goal,
+                  approvalStatus: "approved" as const,
+                  submittedAt: goal.submittedAt ?? approvalTimestamp,
+                  submittedBy: goal.submittedBy ?? actor.id,
+                  approvedAt: approvalTimestamp,
+                  approvedBy: actor.id,
+                  approvalNote: "اعتماد تلقائي بعد إيقاف دورة الاعتماد",
+                  updatedAt: approvalTimestamp,
+                }
+              : goal,
+          )
+        : data.goals,
+      goalApprovalEvents: approvalWasDisabled
+        ? [
+            ...data.goalApprovalEvents,
+            ...data.goals
+              .filter((goal) => ["draft", "pending", "changes_requested"].includes(goal.approvalStatus))
+              .map((goal) => createGoalApprovalEvent(
+                goal.id,
+                "approved",
+                actor.id,
+                "اعتماد تلقائي بعد تعطيل اشتراط الاعتماد من إعدادات النظام",
+                approvalTimestamp,
+              )),
+          ]
+        : data.goalApprovalEvents,
       timeEntries:
         current.taskTimerEnabled && !updated.taskTimerEnabled
           ? closeRunningEntries(data.timeEntries, () => true, updated.updatedAt)
@@ -1877,6 +2844,11 @@ export function DataProvider({
     timePauses,
     nonCompletionReports,
     taskActivityEvents,
+    taskApprovalEvents,
+    taskRoutingEvents,
+    goalApprovalEvents,
+    notifications,
+    unreadNotificationCount,
     archivedGoals,
     archivedTasks,
     allUsers,
@@ -1906,6 +2878,11 @@ export function DataProvider({
     archiveGoal,
     restoreGoal,
     cancelGoal,
+    submitGoalForApproval,
+    withdrawGoalApproval,
+    reviewGoalApproval,
+    markNotificationRead,
+    markAllNotificationsRead,
     createTask,
     addTask: createTask,
     updateTask,
@@ -1919,6 +2896,12 @@ export function DataProvider({
     pauseTaskTimer,
     markTaskNotCompleted,
     recordTaskFirstView,
+    submitEmployeeTask,
+    resubmitEmployeeTask,
+    reviewTaskApproval,
+    submitCrossDepartmentTask,
+    reviewTaskRouting,
+    activateReturnedTask,
     createUser,
     addUser: createUser,
     updateUser,

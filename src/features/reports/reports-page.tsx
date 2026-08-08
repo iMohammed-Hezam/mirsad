@@ -66,7 +66,7 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
   const [exporting, setExporting] = useState<"excel" | "pdf" | "print" | null>(null);
 
   const filteredGoals = useMemo(() => goals.filter((goal) => {
-    if (goal.deletedAt || goal.archivedAt || goal.status === "cancelled") return false;
+    if (goal.deletedAt || goal.archivedAt || goal.status === "cancelled" || goal.approvalStatus !== "approved") return false;
     if (filters.year !== "all" && goal.year !== Number(filters.year)) return false;
     if (filters.quarter !== "all" && goal.quarter !== Number(filters.quarter)) return false;
     if (filters.month !== "all" && goal.month !== Number(filters.month)) return false;

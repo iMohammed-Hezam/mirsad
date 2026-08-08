@@ -6,7 +6,10 @@ import { Compass } from "lucide-react";
 import { ManagementDashboard } from "@/features/dashboard/management-dashboard";
 import { DepartmentDashboard } from "@/features/dashboard/department-dashboard";
 import { GoalDetailsPage, GoalFormPage, GoalsPage } from "@/features/goals/goals-module";
+import { GoalApprovalsPage } from "@/features/goals/goal-approval";
 import { AllTasksPage, TaskDetailsPage, TaskFormPage, WeeklyTasksPage } from "@/features/tasks/tasks-module";
+import { EmployeeTaskRequestFormPage, TaskApprovalsPage } from "@/features/tasks/task-approval";
+import { TaskRoutingPage } from "@/features/tasks/task-routing";
 import { CalendarPage } from "@/features/calendar/calendar-page";
 import { ReportsPage } from "@/features/reports/reports-page";
 import { ArchivePage } from "@/features/archive/archive-page";
@@ -21,6 +24,7 @@ import {
   UsersAdminPage,
 } from "@/features/admin/admin-pages";
 import { Card, CardContent } from "@/components/ui";
+import { useData } from "@/data/providers/data-provider";
 
 export function PlatformRouter({ segments }: { segments: string[] }) {
   const [section = "dashboard", second, third] = segments;
@@ -29,6 +33,9 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
   if (section === "department") return <DepartmentDashboard />;
   if (section === "employee") return <EmployeeDashboard />;
   if (section === "my-tasks") return <MyTasksPage />;
+  if (section === "goal-approvals") return <GoalApprovalsPage />;
+  if (section === "task-approvals") return <TaskApprovalsPage />;
+  if (section === "task-routing") return <TaskRoutingPage />;
 
   if (section === "goals") {
     if (!second) return <Suspense fallback={<RouteSkeleton />}><GoalsPage /></Suspense>;
@@ -40,8 +47,8 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
   if (section === "weekly") return <WeeklyTasksPage />;
   if (section === "tasks") {
     if (!second) return <Suspense fallback={<RouteSkeleton />}><AllTasksPage /></Suspense>;
-    if (second === "new") return <Suspense fallback={<RouteSkeleton />}><TaskFormPage /></Suspense>;
-    if (third === "edit") return <Suspense fallback={<RouteSkeleton />}><TaskFormPage taskId={second} /></Suspense>;
+    if (second === "new") return <Suspense fallback={<RouteSkeleton />}><TaskFormRoute /></Suspense>;
+    if (third === "edit") return <Suspense fallback={<RouteSkeleton />}><TaskFormRoute taskId={second} /></Suspense>;
     return <TaskDetailsPage taskId={second} />;
   }
 
@@ -70,6 +77,13 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
       </CardContent>
     </Card>
   );
+}
+
+function TaskFormRoute({ taskId }: { taskId?: string }) {
+  const { currentUser } = useData();
+  return currentUser?.role === "employee"
+    ? <EmployeeTaskRequestFormPage taskId={taskId} />
+    : <TaskFormPage taskId={taskId} />;
 }
 
 function RouteSkeleton() {

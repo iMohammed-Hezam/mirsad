@@ -25,6 +25,7 @@ import {
   MoreHorizontal,
   Plus,
   RotateCcw,
+  Route,
   Save,
   Play,
   Table2,
@@ -66,10 +67,10 @@ import {
   getMonthWeeks,
   getWeekDayFromDate,
 } from "@/lib/calculations";
-import { canEditTask, hasPermission } from "@/lib/permissions";
+import { canActivateReturnedTask, canEditTask, hasPermission } from "@/lib/permissions";
 import { isTaskExecutor } from "@/lib/employee-tasks";
-import { resolveDepartmentSupervisor } from "@/lib/department-supervision";
 import { EmployeeTaskStatusActions, TaskTimerPanel } from "@/features/employee/employee-workspace";
+import { TaskApprovalBadge } from "@/features/tasks/task-approval";
 import {
   formatTrackedDuration,
 } from "@/lib/task-timer";
@@ -77,6 +78,9 @@ import { getTaskExecutionSnapshot, type TaskExecutionState } from "@/lib/task-ex
 import {
   TASK_PRIORITY_LABELS,
   TASK_ACTIVITY_EVENT_LABELS,
+  TASK_APPROVAL_EVENT_LABELS,
+  TASK_ROUTING_EVENT_LABELS,
+  TASK_ROUTING_STATUS_LABELS,
   TASK_STATUS_LABELS,
   WEEK_DAY_LABELS,
   type Task,
@@ -637,7 +641,7 @@ const taskSchema = z
     dueDate: z.string().min(1, "حدد تاريخ الاستحقاق"),
     departmentId: z.string().min(1, "اختر القسم"),
     goalId: z.string().optional(),
-    assigneeIds: z.array(z.string()).min(1, "اختر مسؤولًا واحدًا على الأقل"),
+    assigneeIds: z.array(z.string()),
     priority: z.enum(["low", "medium", "high"]),
     status: z.enum(["not_started", "in_progress", "completed", "not_completed", "overdue", "on_hold", "cancelled"]),
     timerEnabled: z.boolean(),
@@ -657,11 +661,11 @@ const taskSchema = z
     if (values.executionMode === "employee" && !values.employeeAssigneeId) {
       context.addIssue({ code: "custom", path: ["employeeAssigneeId"], message: "اختر الموظف المنفذ" });
     }
+    if (values.executionMode === "self" && values.assigneeIds.length === 0) {
+      context.addIssue({ code: "custom", path: ["assigneeIds"], message: "تعذر تحديد المشرف المنفذ" });
+    }
     if (values.executionMode === "supervisor" && !values.executingDepartmentId) {
       context.addIssue({ code: "custom", path: ["executingDepartmentId"], message: "اختر القسم المنفذ" });
-    }
-    if (values.executionMode === "supervisor" && !values.responsibleSupervisorId) {
-      context.addIssue({ code: "custom", path: ["responsibleSupervisorId"], message: "اختر المشرف المستلم" });
     }
   })
   .refine((values) => values.dueDate >= values.plannedDate, { message: "تاريخ الاستحقاق يجب ألا يسبق تاريخ المهمة", path: ["dueDate"] });
@@ -851,15 +855,17 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   const {
     currentUser,
     users,
-    tasks,
+    allTasks,
     goals,
     departments,
     settings,
     getAssignableUsers,
     createTask,
     updateTask,
+    submitCrossDepartmentTask,
+    activateReturnedTask,
   } = useData();
-  const existing = taskId ? tasks.find((task) => task.id === taskId) : undefined;
+  const existing = taskId ? allTasks.find((task) => task.id === taskId) : undefined;
   const queryGoal = searchParams.get("goal") ?? "";
   const today = toISODate(new Date());
   const defaultDepartment = existing?.departmentId ?? currentUser?.departmentId ?? departments.find((item) => item.isActive)?.id ?? "";
@@ -883,7 +889,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       status: existing?.status ?? "not_started",
       timerEnabled: existing?.timerEnabled ?? false,
       estimatedMinutes: existing?.estimatedMinutes?.toString() ?? "",
-      executionMode: existing?.executionMode ?? "self",
+      executionMode: existing?.routingStatus === "returned_internal" ? "self" : existing?.executionMode ?? "self",
       employeeAssigneeId: existing?.executionMode === "employee" ? existing.assigneeIds[0] ?? "" : "",
       executingDepartmentId: existing?.executingDepartmentId ?? "",
       responsibleSupervisorId: existing?.responsibleSupervisorId ?? "",
@@ -895,15 +901,22 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   const timerEnabled = watch("timerEnabled");
   const executionMode = watch("executionMode");
   const employeeAssigneeId = watch("employeeAssigneeId");
-  const executingDepartmentId = watch("executingDepartmentId");
-  const responsibleSupervisorId = watch("responsibleSupervisorId");
   const isEdit = Boolean(existing);
-  const guidedAssignment = !isEdit && currentUser?.role === "department_supervisor";
+  const returnedForInternalSetup = existing?.routingStatus === "returned_internal";
+  const guidedAssignment = Boolean(
+    currentUser?.role === "department_supervisor" && (!isEdit || returnedForInternalSetup),
+  );
 
   const preservedAssigneeIds =
     existing?.departmentId === departmentId ? existing.assigneeIds : [];
   const assignableUsers = getAssignableUsers(departmentId, preservedAssigneeIds);
-  const departmentGoals = goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled");
+  const departmentGoals = goals.filter((goal) =>
+    goal.departmentId === departmentId &&
+    goal.approvalStatus === "approved" &&
+    !goal.deletedAt &&
+    !goal.archivedAt &&
+    goal.status !== "cancelled"
+  );
   const assignmentUsers = Array.from(
     new Map([...assignableUsers, ...users].map((user) => [user.id, user])).values(),
   );
@@ -919,58 +932,15 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       user.role === "employee" &&
       user.departmentIds.includes(departmentId),
   );
-  const selectedExecutingDepartment = departments.find(
-    (department) => department.id === executingDepartmentId,
-  );
-  const externalSupervisors = useMemo(
-    () =>
-      users.filter(
-        (user) =>
-          user.isActive &&
-          user.role === "department_supervisor" &&
-          user.departmentIds.includes(executingDepartmentId ?? ""),
-      ),
-    [executingDepartmentId, users],
-  );
-  const externalSupervisorIds = externalSupervisors.map((user) => user.id).join(",");
-  const supervisorResolution = resolveDepartmentSupervisor(
-    selectedExecutingDepartment,
-    externalSupervisors,
-  );
-  const showExternalSupervisorPicker = supervisorResolution.state === "selection_required";
-
   useEffect(() => {
     if (!guidedAssignment || !currentUser) return;
     const nextAssignees = executionMode === "self"
       ? [currentUser.id]
       : executionMode === "employee" && employeeAssigneeId
         ? [employeeAssigneeId]
-        : executionMode === "supervisor" && responsibleSupervisorId
-          ? [responsibleSupervisorId]
-          : [];
+        : [];
     setValue("assigneeIds", nextAssignees, { shouldDirty: true, shouldValidate: true });
-  }, [currentUser, employeeAssigneeId, executionMode, guidedAssignment, responsibleSupervisorId, setValue]);
-
-  useEffect(() => {
-    if (!guidedAssignment || executionMode !== "supervisor") return;
-    if (supervisorResolution.state === "automatic") {
-      setValue("responsibleSupervisorId", supervisorResolution.supervisorId, {
-        shouldDirty: true,
-        shouldValidate: true,
-      });
-      return;
-    }
-    if (
-      responsibleSupervisorId &&
-      (supervisorResolution.state !== "selection_required" ||
-        !externalSupervisors.some((user) => user.id === responsibleSupervisorId))
-    ) {
-      setValue("responsibleSupervisorId", "", {
-        shouldDirty: true,
-        shouldValidate: true,
-      });
-    }
-  }, [executionMode, externalSupervisorIds, externalSupervisors, guidedAssignment, responsibleSupervisorId, setValue, supervisorResolution.state, supervisorResolution.supervisorId]);
+  }, [currentUser, employeeAssigneeId, executionMode, guidedAssignment, setValue]);
 
   useEffect(() => {
     if (guidedAssignment) return;
@@ -988,7 +958,11 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   }, [hasTimerEligibleAssignee, setValue, settings.taskTimerEnabled, timerEnabled]);
 
   if (taskId && !existing) return <MissingTask />;
-  if (existing && !canEditTask(currentUser, existing)) return <Card><CardContent className="py-16 text-center text-sm text-slate-500">ليس لديك صلاحية تعديل هذه المهمة.</CardContent></Card>;
+  if (
+    existing &&
+    !canEditTask(currentUser, existing) &&
+    !canActivateReturnedTask(currentUser, existing)
+  ) return <Card><CardContent className="py-16 text-center text-sm text-slate-500">ليس لديك صلاحية تعديل هذه المهمة.</CardContent></Card>;
 
   async function submit(values: TaskFormValues) {
     try {
@@ -1026,10 +1000,38 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
             : existing?.responsibleSupervisorId ?? null,
         executionMode: guidedAssignment ? values.executionMode : existing?.executionMode ?? "employee",
       };
-      if (existing) {
+      if (existing && returnedForInternalSetup) {
+        await activateReturnedTask(existing.id, {
+          title: values.title,
+          notes: values.notes ?? "",
+          plannedDate: values.plannedDate,
+          dueDate: values.dueDate,
+          priority: values.priority,
+          goalId: values.goalId || null,
+          assigneeIds: values.assigneeIds,
+          executionMode: values.executionMode === "self" ? "self" : "employee",
+          timerEnabled: payload.timerEnabled,
+          estimatedMinutes: payload.estimatedMinutes,
+        });
+        toast.success("تم تجهيز المهمة للتنفيذ داخل القسم");
+        router.push(`/tasks/${existing.id}`);
+      } else if (existing) {
         await updateTask(existing.id, payload);
         toast.success("تم تحديث المهمة بنجاح");
         router.push(`/tasks/${existing.id}`);
+      } else if (guidedAssignment && values.executionMode === "supervisor") {
+        const created = await submitCrossDepartmentTask({
+          title: values.title,
+          notes: values.notes ?? "",
+          plannedDate: values.plannedDate,
+          dueDate: values.dueDate,
+          departmentId: values.departmentId,
+          requestedExecutingDepartmentId: values.executingDepartmentId || "",
+          goalId: values.goalId || null,
+          priority: values.priority,
+        });
+        toast.success("أُرسلت المهمة إلى الإدارة للتوجيه");
+        router.push(`/tasks/${created.id}`);
       } else {
         const created = await createTask(payload);
         toast.success("تمت إضافة المهمة إلى الخطة الأسبوعية");
@@ -1050,7 +1052,9 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       <Breadcrumb className="mb-4" homeHref="/dashboard" items={[{ label: "المهام", href: "/tasks" }, { label: isEdit ? "تعديل المهمة" : "إضافة مهمة" }]} />
       <PageHeader
         title={isEdit ? "تعديل المهمة" : "إضافة مهمة جديدة"}
-        description="يمكن إسناد المهمة إلى موظف أو مشرف واحد أو أكثر حسب نطاق الإسناد الذي حدده مدير النظام."
+        description={returnedForInternalSetup
+          ? "أعادت الإدارة المهمة إلى قسمك. راجع السبب ثم حدد منفذها داخل القسم."
+          : "يمكن تنفيذ المهمة داخل القسم، أما مشاركة قسم آخر فتمر أولًا على الإدارة للتوجيه."}
         icon={isEdit ? Edit3 : Plus}
         actions={<Button variant="outline" leadingIcon={<ArrowRight className="h-4 w-4" />} onClick={() => router.back()}>رجوع</Button>}
       />
@@ -1087,13 +1091,18 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
               <FormField label="الحالة" required error={errors.status?.message}>
                 <Select {...register("status")} invalid={Boolean(errors.status)}>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue" && status !== "not_completed").map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}</Select>
               </FormField>
+              {returnedForInternalSetup && existing?.routingNote ? (
+                <div className="md:col-span-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm leading-7 text-amber-900">
+                  <strong>سبب إعادة الإدارة:</strong> {existing.routingNote}
+                </div>
+              ) : null}
               {guidedAssignment ? (
                 <div className="md:col-span-2 rounded-2xl border border-blue-100 bg-blue-50/35 p-4">
                   <FormField label="طريقة التنفيذ" required hint="حدد من سيتحمل تنفيذ المهمة؛ عند اختيار مشرف آخر يستطيع توزيعها على فريقه.">
                     <Select {...register("executionMode")}>
                       <option value="self">سأنفذها بنفسي</option>
                       <option value="employee">إسناد لموظف في فريقي</option>
-                      <option value="supervisor">إسناد لمشرف قسم آخر</option>
+                      {!returnedForInternalSetup ? <option value="supervisor">طلب مشاركة قسم آخر</option> : null}
                     </Select>
                   </FormField>
                   {executionMode === "employee" ? (
@@ -1112,22 +1121,9 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                           {departments.filter((department) => department.isActive && department.id !== departmentId).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
                         </Select>
                       </FormField>
-                      {!executingDepartmentId ? (
-                        <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-400">اختر القسم أولًا ليحدد النظام المشرف المستلم.</div>
-                      ) : externalSupervisors.length === 0 ? (
-                        <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-bold leading-6 text-red-600">لا يوجد مشرف فعال لهذا القسم. راجع إدارة المستخدمين قبل الإسناد.</div>
-                      ) : externalSupervisors.length === 1 ? (
-                        <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs leading-6 text-emerald-700"><span className="font-black">المشرف المستلم تلقائيًا:</span> {externalSupervisors[0].fullName}</div>
-                      ) : showExternalSupervisorPicker ? (
-                        <FormField label="المشرف المستلم" required error={errors.responsibleSupervisorId?.message}>
-                          <Select {...register("responsibleSupervisorId")} invalid={Boolean(errors.responsibleSupervisorId)}>
-                            <option value="">اختر المشرف</option>
-                            {externalSupervisors.map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
-                          </Select>
-                        </FormField>
-                      ) : (
-                        <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs font-bold leading-6 text-amber-700">يوجد أكثر من مشرف فعال، لكن القسم مضبوط على «مشرف واحد». عدّل نظام الإشراف من إدارة الأقسام.</div>
-                      )}
+                      <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs leading-6 text-amber-800">
+                        بعد الحفظ ستصل المهمة إلى الإدارة. القسم المطلوب لن يراها قبل أن تعتمد الإدارة وجهة التنفيذ وتحدد المشرف المستلم.
+                      </div>
                     </div>
                   ) : null}
                 </div>
@@ -1208,7 +1204,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
             <Card><CardContent className="p-5"><div className="flex items-start gap-3"><Clock3 className="mt-0.5 h-5 w-5 text-[#D99A1E]" /><div><p className="text-sm font-black text-[#123F5D]">حساب التأخير تلقائي</p><p className="mt-1 text-xs leading-5 text-slate-500">بعد تجاوز الاستحقاق تتحول المهمة إلى متأخرة، ويُحفظ عدد أيام التأخير حتى بعد إكمالها.</p></div></div></CardContent></Card>
           </div>
         </div>
-        <div className="mt-5 flex justify-end gap-2"><Button variant="outline" onClick={() => router.back()}>إلغاء</Button><Button type="submit" loading={isSubmitting} loadingText="جارٍ الحفظ..." leadingIcon={<Save className="h-4 w-4" />}>{isEdit ? "حفظ التعديلات" : "إضافة المهمة"}</Button></div>
+        <div className="mt-5 flex justify-end gap-2"><Button variant="outline" onClick={() => router.back()}>إلغاء</Button><Button type="submit" loading={isSubmitting} loadingText="جارٍ الحفظ..." leadingIcon={<Save className="h-4 w-4" />}>{returnedForInternalSetup ? "تجهيز للتنفيذ" : executionMode === "supervisor" && !isEdit ? "إرسال للإدارة" : isEdit ? "حفظ التعديلات" : "إضافة المهمة"}</Button></div>
       </form>
     </div>
   );
@@ -1218,12 +1214,14 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const router = useRouter();
   const {
     currentUser,
-    tasks,
+    allTasks,
     goals,
     departments,
     users,
     nonCompletionReports,
     taskActivityEvents,
+    taskApprovalEvents,
+    taskRoutingEvents,
     recordTaskFirstView,
     setTaskStatus,
     toggleTaskCompletion,
@@ -1232,16 +1230,17 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   } = useData();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const firstViewAttemptRef = useRef<string | null>(null);
-  const task = tasks.find((item) => item.id === taskId);
+  const task = allTasks.find((item) => item.id === taskId);
   const parentTask = task?.parentTaskId
-    ? tasks.find((item) => item.id === task.parentTaskId)
+    ? allTasks.find((item) => item.id === task.parentTaskId)
     : undefined;
-  const childTasks = tasks
+  const childTasks = allTasks
     .filter((item) => item.parentTaskId === taskId && !item.deletedAt && !item.archivedAt)
     .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   const canRecordFirstView = Boolean(
     task &&
       isTaskExecutor(currentUser) &&
+      task.approvalStatus === "approved" &&
       task.assigneeIds.includes(currentUser.id),
   );
   const hasRecordedFirstView = Boolean(
@@ -1270,9 +1269,11 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const goal = goals.find((item) => item.id === task.goalId);
   const assignees = task.assigneeIds.map((id) => users.find((user) => user.id === id)).filter(Boolean);
   const creator = users.find((user) => user.id === task.createdBy);
-  const editable = canEditTask(currentUser, task);
+  const editable = task.approvalStatus === "approved" && canEditTask(currentUser, task);
+  const canSetupReturnedTask = canActivateReturnedTask(currentUser, task);
   const isAssignedExecutor = isTaskExecutor(currentUser) && task.assigneeIds.includes(currentUser.id);
-  const canExecuteDirectly = isAssignedExecutor && task.detailTaskCount === 0;
+  const awaitingRouting = ["pending_management", "returned_internal"].includes(task.routingStatus);
+  const canExecuteDirectly = task.approvalStatus === "approved" && !awaitingRouting && isAssignedExecutor && task.detailTaskCount === 0;
   const canViewExecutionSummary = Boolean(
     editable ||
       currentUser?.role === "admin" ||
@@ -1284,6 +1285,18 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const taskReports = nonCompletionReports
     .filter((report) => report.taskId === task.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const approvalEvents = taskApprovalEvents
+    .filter((event) => event.taskId === task.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const awaitingApproval = task.approvalStatus !== "approved";
+  const routingEvents = taskRoutingEvents
+    .filter((event) => event.taskId === task.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const canEditReturnedSubmission = Boolean(
+    currentUser?.role === "employee" &&
+      task.createdBy === currentUser.id &&
+      task.approvalStatus === "changes_requested",
+  );
 
   async function changeStatus(status: TaskStatus) {
     try {
@@ -1302,8 +1315,43 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         title={task.title}
         description={task.notes || "لا توجد ملاحظات إضافية لهذه المهمة."}
         icon={ListChecks}
-        actions={editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : <Badge variant={isAssignedExecutor ? "blue" : "outline"}>{isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}
+        actions={canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}
       />
+
+      {awaitingApproval ? (
+        <Card className="mb-5 border-amber-200 bg-amber-50/30">
+          <CardHeader className="flex-row items-center justify-between"><div><CardTitle>حالة اعتماد المهمة</CardTitle><p className="mt-1 text-xs text-slate-500">لا تدخل المهمة في التنفيذ أو التقارير قبل اعتماد المشرف.</p></div><TaskApprovalBadge status={task.approvalStatus} /></CardHeader>
+          <CardContent>
+            {task.approvalNote ? <p className="rounded-xl bg-white p-4 text-sm leading-7 text-amber-900"><strong>ملاحظة المشرف:</strong> {task.approvalNote}</p> : null}
+            <div className="mt-4 space-y-3">
+              {approvalEvents.map((event) => {
+                const actor = users.find((user) => user.id === event.actorId);
+                return <div key={event.id} className="border-r-2 border-amber-200 pr-3"><p className="text-xs font-black text-[#123F5D]">{TASK_APPROVAL_EVENT_LABELS[event.eventType]}</p><p className="mt-1 text-[10px] text-slate-400">{actor?.fullName ?? "النظام"} • {formatArabicDate(event.createdAt, "d MMM yyyy، HH:mm")}</p>{event.note ? <p className="mt-1 text-xs text-slate-600">{event.note}</p> : null}</div>;
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {task.routingStatus !== "not_required" ? (
+        <Card className={`mb-5 ${task.routingStatus === "returned_internal" ? "border-amber-200 bg-amber-50/30" : task.routingStatus === "pending_management" ? "border-blue-200 bg-blue-50/30" : "border-violet-200 bg-violet-50/30"}`}>
+          <CardHeader className="flex-row items-center justify-between">
+            <div><CardTitle>مسار توجيه المهمة</CardTitle><p className="mt-1 text-xs text-slate-500">المهمة المشتركة لا تبدأ قبل قرار الإدارة.</p></div>
+            <Badge variant={task.routingStatus === "returned_internal" ? "amber" : task.routingStatus === "routed_external" ? "purple" : "blue"} dot>{TASK_ROUTING_STATUS_LABELS[task.routingStatus]}</Badge>
+          </CardHeader>
+          <CardContent>
+            {task.routingNote ? <p className="mb-4 rounded-xl bg-white p-4 text-sm leading-7 text-amber-900"><strong>سبب/ملاحظة الإدارة:</strong> {task.routingNote}</p> : null}
+            <div className="space-y-3">
+              {routingEvents.map((event) => {
+                const actor = users.find((user) => user.id === event.actorId);
+                const requested = departments.find((item) => item.id === event.requestedDepartmentId);
+                const decided = departments.find((item) => item.id === event.decidedDepartmentId);
+                return <div key={event.id} className="border-r-2 border-violet-200 pr-3"><p className="text-xs font-black text-[#123F5D]">{TASK_ROUTING_EVENT_LABELS[event.eventType]}</p><p className="mt-1 text-[10px] text-slate-400">{actor?.fullName ?? "النظام"} • {formatArabicDate(event.createdAt, "d MMM yyyy، HH:mm")}</p><p className="mt-1 text-xs text-slate-600">المطلوب: {requested?.name ?? "—"}{decided ? ` • القرار: ${decided.name}` : ""}</p>{event.note ? <p className="mt-1 text-xs text-amber-700">{event.note}</p> : null}</div>;
+              })}
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {parentTask ? (
         <Link href={`/tasks/${parentTask.id}`} className="mb-5 flex items-center gap-3 rounded-xl border border-blue-100 bg-blue-50/40 p-4 text-xs font-bold text-[#1B64B8]">
@@ -1315,7 +1363,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
 
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
         <div className="space-y-5">
-          <Card>
+          {!awaitingApproval && !awaitingRouting ? <Card>
             <CardHeader className="flex-row items-center justify-between"><div><CardTitle>حالة المهمة</CardTitle><p className="mt-1 text-xs text-slate-500">لا تحتاج المهمة إلى اعتماد بعد الإنجاز.</p></div><StatusBadge status={TASK_STATUS_LABELS[task.status]} /></CardHeader>
             <CardContent>
               {canExecuteDirectly ? (
@@ -1333,12 +1381,12 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
               ) : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
               {["completed", "not_completed"].includes(task.status) && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success("أعيدت المهمة إلى قيد التنفيذ وبقي سجل الإغلاق محفوظًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
             </CardContent>
-          </Card>
+          </Card> : null}
 
           {canExecuteDirectly ? <TaskTimerPanel task={task} /> : null}
-          {canViewExecutionSummary ? <TaskExecutionSummary task={task} /> : null}
-          {task.parentTaskId === null ? <TaskDelegationPanel task={task} detailTasks={childTasks} /> : null}
-          <TaskActivityTimeline task={task} />
+          {!awaitingApproval && !awaitingRouting && canViewExecutionSummary ? <TaskExecutionSummary task={task} /> : null}
+          {!awaitingApproval && !awaitingRouting && task.parentTaskId === null ? <TaskDelegationPanel task={task} detailTasks={childTasks} /> : null}
+          {!awaitingApproval && !awaitingRouting ? <TaskActivityTimeline task={task} /> : null}
 
           {taskReports.length ? (
             <Card className={task.status === "not_completed" ? "border-red-200 bg-red-50/30" : ""}>

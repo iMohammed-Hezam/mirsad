@@ -18,6 +18,37 @@ export type AppRole = "admin" | "management" | "department_supervisor" | "employ
 export type AssigneeVisibility = "department_only" | "all_active_users";
 export type DepartmentSupervisionModeRow = "single" | "multiple";
 export type GoalTypeRow = "annual" | "quarterly" | "monthly" | "weekly";
+export type GoalApprovalStatusRow =
+  | "draft"
+  | "pending"
+  | "approved"
+  | "changes_requested"
+  | "rejected";
+export type GoalApproverModeRow =
+  | "management"
+  | "specific_users"
+  | "management_and_specific";
+export type GoalApprovalEventTypeRow =
+  | "submitted"
+  | "approved"
+  | "changes_requested"
+  | "rejected"
+  | "withdrawn";
+export type AppNotificationTypeRow =
+  | "goal_approval_submitted"
+  | "goal_approval_resubmitted"
+  | "goal_approved"
+  | "goal_changes_requested"
+  | "goal_rejected"
+  | "task_approval_submitted"
+  | "task_approval_resubmitted"
+  | "task_approved"
+  | "task_changes_requested"
+  | "task_rejected"
+  | "task_routing_submitted"
+  | "task_routed_external"
+  | "task_returned_internal"
+  | "task_internal_activated";
 export type GoalStatusRow =
   | "in_progress"
   | "achieved"
@@ -26,6 +57,18 @@ export type GoalStatusRow =
   | "cancelled";
 export type TaskPriorityRow = "low" | "medium" | "high";
 export type TaskExecutionModeRow = "self" | "employee" | "supervisor";
+export type TaskApprovalStatusRow = "pending" | "approved" | "changes_requested" | "rejected";
+export type TaskApprovalEventTypeRow = "submitted" | "approved" | "changes_requested" | "rejected";
+export type TaskRoutingStatusRow =
+  | "not_required"
+  | "pending_management"
+  | "routed_external"
+  | "returned_internal";
+export type TaskRoutingEventTypeRow =
+  | "submitted"
+  | "routed_external"
+  | "returned_internal"
+  | "activated_internal";
 export type TaskActivityEventTypeRow =
   | "assigned"
   | "unassigned"
@@ -92,11 +135,46 @@ export type GoalRow = {
   start_date: string;
   end_date: string;
   status: GoalStatusRow;
+  approval_status: GoalApprovalStatusRow;
+  submitted_at: string | null;
+  submitted_by: string | null;
+  approved_at: string | null;
+  approved_by: string | null;
+  approval_note: string | null;
   archived_at: string | null;
   deleted_at: string | null;
   created_by: string;
   created_at: string;
   updated_at: string;
+}
+
+export type GoalApprovalEventRow = {
+  id: string;
+  goal_id: string;
+  event_type: GoalApprovalEventTypeRow;
+  actor_id: string;
+  note: string | null;
+  created_at: string;
+}
+
+export type GoalApproverRow = {
+  id: string;
+  profile_id: string;
+  created_by: string;
+  created_at: string;
+}
+
+export type AppNotificationRow = {
+  id: string;
+  notification_type: AppNotificationTypeRow;
+  recipient_id: string;
+  actor_id: string | null;
+  goal_id: string | null;
+  task_id: string | null;
+  title: string;
+  message: string;
+  read_at: string | null;
+  created_at: string;
 }
 
 export type TaskRow = {
@@ -108,6 +186,12 @@ export type TaskRow = {
   requesting_department_id: string;
   executing_department_id: string;
   responsible_supervisor_id: string | null;
+  requested_executing_department_id: string | null;
+  routing_status: TaskRoutingStatusRow;
+  routing_submitted_at: string | null;
+  routing_reviewed_at: string | null;
+  routing_reviewed_by: string | null;
+  routing_note: string | null;
   execution_mode: TaskExecutionModeRow;
   progress: number;
   detail_task_count: number;
@@ -117,6 +201,11 @@ export type TaskRow = {
   due_date: string;
   priority: TaskPriorityRow;
   status: TaskStatusRow;
+  approval_status: TaskApprovalStatusRow;
+  submitted_at: string | null;
+  reviewed_at: string | null;
+  reviewed_by: string | null;
+  approval_note: string | null;
   completed_at: string | null;
   timer_enabled: boolean;
   estimated_minutes: number | null;
@@ -126,6 +215,26 @@ export type TaskRow = {
   created_by: string;
   created_at: string;
   updated_at: string;
+}
+
+export type TaskApprovalEventRow = {
+  id: string;
+  task_id: string;
+  event_type: TaskApprovalEventTypeRow;
+  actor_id: string;
+  note: string | null;
+  created_at: string;
+}
+
+export type TaskRoutingEventRow = {
+  id: string;
+  task_id: string;
+  event_type: TaskRoutingEventTypeRow;
+  actor_id: string;
+  requested_department_id: string;
+  resolved_department_id: string | null;
+  note: string | null;
+  created_at: string;
 }
 
 export type TaskTimeEntryRow = {
@@ -191,6 +300,8 @@ export type SystemSettingsRow = {
   locale: string;
   week_starts_on: number;
   goal_limit_per_period: number;
+  goal_approval_enabled: boolean;
+  goal_approver_mode: GoalApproverModeRow;
   supervisor_assignee_visibility: AssigneeVisibility;
   task_timer_enabled: boolean;
   date_format: string;
@@ -236,6 +347,12 @@ export type GoalInsert = Omit<
   | "week_number"
   | "parent_goal_id"
   | "status"
+  | "approval_status"
+  | "submitted_at"
+  | "submitted_by"
+  | "approved_at"
+  | "approved_by"
+  | "approval_note"
   | "archived_at"
   | "deleted_at"
   | "created_by"
@@ -252,6 +369,12 @@ export type GoalInsert = Omit<
       | "week_number"
       | "parent_goal_id"
       | "status"
+      | "approval_status"
+      | "submitted_at"
+      | "submitted_by"
+      | "approved_at"
+      | "approved_by"
+      | "approval_note"
       | "archived_at"
       | "deleted_at"
       | "created_by"
@@ -260,6 +383,18 @@ export type GoalInsert = Omit<
     >
   >;
 export type GoalUpdate = Partial<GoalInsert>;
+
+export type GoalApprovalEventInsert = Omit<GoalApprovalEventRow, "id" | "created_at"> &
+  Partial<Pick<GoalApprovalEventRow, "id" | "created_at">>;
+export type GoalApprovalEventUpdate = Partial<GoalApprovalEventInsert>;
+
+export type GoalApproverInsert = Omit<GoalApproverRow, "id" | "created_by" | "created_at"> &
+  Partial<Pick<GoalApproverRow, "id" | "created_by" | "created_at">>;
+export type GoalApproverUpdate = Partial<GoalApproverInsert>;
+
+export type AppNotificationInsert = Omit<AppNotificationRow, "id" | "actor_id" | "read_at" | "created_at"> &
+  Partial<Pick<AppNotificationRow, "id" | "actor_id" | "read_at" | "created_at">>;
+export type AppNotificationUpdate = Partial<AppNotificationInsert>;
 
 export type TaskInsert = Omit<
   TaskRow,
@@ -270,12 +405,23 @@ export type TaskInsert = Omit<
   | "requesting_department_id"
   | "executing_department_id"
   | "responsible_supervisor_id"
+  | "requested_executing_department_id"
+  | "routing_status"
+  | "routing_submitted_at"
+  | "routing_reviewed_at"
+  | "routing_reviewed_by"
+  | "routing_note"
   | "execution_mode"
   | "progress"
   | "detail_task_count"
   | "completed_detail_task_count"
   | "priority"
   | "status"
+  | "approval_status"
+  | "submitted_at"
+  | "reviewed_at"
+  | "reviewed_by"
+  | "approval_note"
   | "completed_at"
   | "timer_enabled"
   | "estimated_minutes"
@@ -296,12 +442,23 @@ export type TaskInsert = Omit<
       | "requesting_department_id"
       | "executing_department_id"
       | "responsible_supervisor_id"
+      | "requested_executing_department_id"
+      | "routing_status"
+      | "routing_submitted_at"
+      | "routing_reviewed_at"
+      | "routing_reviewed_by"
+      | "routing_note"
       | "execution_mode"
       | "progress"
       | "detail_task_count"
       | "completed_detail_task_count"
       | "priority"
       | "status"
+      | "approval_status"
+      | "submitted_at"
+      | "reviewed_at"
+      | "reviewed_by"
+      | "approval_note"
       | "completed_at"
       | "timer_enabled"
       | "estimated_minutes"
@@ -314,6 +471,13 @@ export type TaskInsert = Omit<
     >
   >;
 export type TaskUpdate = Partial<TaskInsert>;
+export type TaskRoutingEventInsert = Omit<TaskRoutingEventRow, "id" | "created_at"> &
+  Partial<Pick<TaskRoutingEventRow, "id" | "created_at">>;
+export type TaskRoutingEventUpdate = Partial<TaskRoutingEventInsert>;
+
+export type TaskApprovalEventInsert = Omit<TaskApprovalEventRow, "id" | "created_at"> &
+  Partial<Pick<TaskApprovalEventRow, "id" | "created_at">>;
+export type TaskApprovalEventUpdate = Partial<TaskApprovalEventInsert>;
 
 export type TaskAssigneeInsert = Omit<TaskAssigneeRow, "id" | "created_at"> &
   Partial<Pick<TaskAssigneeRow, "id" | "created_at">>;
@@ -377,6 +541,9 @@ export type SystemSettingsInsert = Omit<
   | "week_starts_on"
   | "goal_limit_per_period"
   | "supervisor_assignee_visibility"
+  | "goal_approval_enabled"
+  | "goal_approver_mode"
+  | "task_timer_enabled"
   | "date_format"
   | "auto_archive_enabled"
   | "archive_after_days"
@@ -410,7 +577,28 @@ export interface Database {
       departments: TableDefinition<DepartmentRow, DepartmentInsert, DepartmentUpdate>;
       profiles: TableDefinition<ProfileRow, ProfileInsert, ProfileUpdate>;
       goals: TableDefinition<GoalRow, GoalInsert, GoalUpdate>;
+      goal_approval_events: TableDefinition<
+        GoalApprovalEventRow,
+        GoalApprovalEventInsert,
+        GoalApprovalEventUpdate
+      >;
+      goal_approvers: TableDefinition<GoalApproverRow, GoalApproverInsert, GoalApproverUpdate>;
+      notifications: TableDefinition<
+        AppNotificationRow,
+        AppNotificationInsert,
+        AppNotificationUpdate
+      >;
       tasks: TableDefinition<TaskRow, TaskInsert, TaskUpdate>;
+      task_approval_events: TableDefinition<
+        TaskApprovalEventRow,
+        TaskApprovalEventInsert,
+        TaskApprovalEventUpdate
+      >;
+      task_routing_events: TableDefinition<
+        TaskRoutingEventRow,
+        TaskRoutingEventInsert,
+        TaskRoutingEventUpdate
+      >;
       task_assignees: TableDefinition<
         TaskAssigneeRow,
         TaskAssigneeInsert,
@@ -502,15 +690,115 @@ export interface Database {
         Args: { p_task_id: string };
         Returns: TaskActivityEventRow[];
       };
+      submit_goal_for_approval: {
+        Args: { p_goal_id: string };
+        Returns: GoalRow[];
+      };
+      withdraw_goal_approval: {
+        Args: { p_goal_id: string };
+        Returns: GoalRow[];
+      };
+      review_goal_approval: {
+        Args: {
+          p_goal_id: string;
+          p_decision: GoalApprovalStatusRow;
+          p_note?: string;
+        };
+        Returns: GoalRow[];
+      };
+      submit_employee_task: {
+        Args: {
+          p_title: string;
+          p_notes: string;
+          p_department_id: string;
+          p_planned_date: string;
+          p_due_date: string;
+          p_priority: TaskPriorityRow;
+        };
+        Returns: TaskRow[];
+      };
+      resubmit_employee_task: {
+        Args: {
+          p_task_id: string;
+          p_title: string;
+          p_notes: string;
+          p_planned_date: string;
+          p_due_date: string;
+          p_priority: TaskPriorityRow;
+        };
+        Returns: TaskRow[];
+      };
+      review_employee_task: {
+        Args: {
+          p_task_id: string;
+          p_decision: TaskApprovalStatusRow;
+          p_note?: string;
+          p_title?: string;
+          p_notes?: string;
+          p_planned_date?: string;
+          p_due_date?: string;
+          p_priority?: TaskPriorityRow;
+          p_goal_id?: string | null;
+          p_assignee_ids?: string[];
+          p_timer_enabled?: boolean;
+          p_estimated_minutes?: number | null;
+        };
+        Returns: TaskRow[];
+      };
+      submit_cross_department_task: {
+        Args: {
+          p_title: string;
+          p_notes: string;
+          p_department_id: string;
+          p_requested_department_id: string;
+          p_goal_id?: string | null;
+          p_planned_date: string;
+          p_due_date: string;
+          p_priority: TaskPriorityRow;
+        };
+        Returns: TaskRow[];
+      };
+      review_cross_department_task: {
+        Args: {
+          p_task_id: string;
+          p_decision: "routed_external" | "returned_internal";
+          p_responsible_supervisor_id?: string | null;
+          p_note?: string;
+        };
+        Returns: TaskRow[];
+      };
+      activate_returned_task: {
+        Args: {
+          p_task_id: string;
+          p_title: string;
+          p_notes: string;
+          p_goal_id?: string | null;
+          p_planned_date: string;
+          p_due_date: string;
+          p_priority: TaskPriorityRow;
+          p_execution_mode: "self" | "employee";
+          p_assignee_ids: string[];
+          p_timer_enabled?: boolean;
+          p_estimated_minutes?: number | null;
+        };
+        Returns: TaskRow[];
+      };
     };
     Enums: {
       app_role: AppRole;
       assignee_visibility: AssigneeVisibility;
       goal_type: GoalTypeRow;
       goal_status: GoalStatusRow;
+      goal_approval_status: GoalApprovalStatusRow;
+      goal_approver_mode: GoalApproverModeRow;
+      goal_approval_event_type: GoalApprovalEventTypeRow;
       task_priority: TaskPriorityRow;
       task_status: TaskStatusRow;
       task_activity_event_type: TaskActivityEventTypeRow;
+      task_approval_status: TaskApprovalStatusRow;
+      task_approval_event_type: TaskApprovalEventTypeRow;
+      task_routing_status: TaskRoutingStatusRow;
+      task_routing_event_type: TaskRoutingEventTypeRow;
     };
     CompositeTypes: Record<never, never>;
   };
