@@ -10,6 +10,7 @@ import {
   Clock3,
   ListChecks,
   Play,
+  Plus,
   TimerReset,
   TriangleAlert,
 } from "lucide-react";
@@ -53,6 +54,7 @@ import {
   type Task,
   type TaskStatus,
 } from "@/types";
+import { EmployeeTaskRequestsPanel } from "@/features/tasks/task-approval";
 
 type TaskFilter = "all" | "today" | "upcoming" | "overdue" | "completed" | "not_completed";
 
@@ -460,7 +462,7 @@ function EmployeeTaskCard({ task }: { task: Task }) {
 }
 
 export function EmployeeDashboard() {
-  const { currentUser, tasks, departments } = useData();
+  const { currentUser, tasks, allTasks, departments } = useData();
   const today = toISODate(new Date());
   const active = tasks.filter((task) => !["completed", "not_completed", "cancelled"].includes(task.status));
   const dueToday = active.filter((task) => task.dueDate === today);
@@ -472,6 +474,9 @@ export function EmployeeDashboard() {
     .filter((department) => currentUser?.departmentIds.includes(department.id))
     .map((department) => department.name)
     .join("، ");
+  const pendingRequests = allTasks.filter(
+    (task) => task.createdBy === currentUser?.id && task.approvalStatus !== "approved",
+  );
 
   return (
     <div>
@@ -480,7 +485,7 @@ export function EmployeeDashboard() {
         title={`مرحبًا ${currentUser?.fullName.split(" ")[0] ?? "بك"}`}
         description={`هنا تظهر مهامك المسندة فقط${departmentNames ? ` ضمن ${departmentNames}` : ""}، ويمكنك تحديث حالة التنفيذ مباشرة.`}
         icon={BriefcaseBusiness}
-        actions={<Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href="/my-tasks"><ListChecks className="h-4 w-4" /> عرض كل مهامي</Link>}
+        actions={<><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href="/tasks/new"><Plus className="h-4 w-4" /> إضافة مهمة</Link><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href="/my-tasks"><ListChecks className="h-4 w-4" /> عرض كل مهامي</Link></>}
       />
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
@@ -489,6 +494,8 @@ export function EmployeeDashboard() {
         <StatCard label="مهام متأخرة" value={overdue.length} hint="تجاوزت موعدها" icon={TriangleAlert} tone="red" />
         <StatCard label="مهام مكتملة" value={completed.length} hint="إجمالي ما أنجزته" icon={CheckCircle2} tone="green" />
       </div>
+
+      <div className="mt-5"><EmployeeTaskRequestsPanel tasks={pendingRequests} /></div>
 
       <div className="mt-5 grid gap-5 xl:grid-cols-[1.1fr_.9fr]">
         <Card>
@@ -519,7 +526,7 @@ export function EmployeeDashboard() {
 }
 
 export function MyTasksPage() {
-  const { currentUser, tasks } = useData();
+  const { currentUser, tasks, allTasks } = useData();
   const [filter, setFilter] = useState<TaskFilter>("all");
   const today = toISODate(new Date());
   const weekEnd = toISODate(addDays(new Date(), 7));
@@ -548,6 +555,9 @@ export function MyTasksPage() {
     not_completed: assignedTasks.filter((task) => task.status === "not_completed").length,
   };
   const isSupervisor = currentUser?.role === "department_supervisor";
+  const pendingRequests = currentUser?.role === "employee"
+    ? allTasks.filter((task) => task.createdBy === currentUser.id && task.approvalStatus !== "approved")
+    : [];
 
   return (
     <div>
@@ -558,7 +568,9 @@ export function MyTasksPage() {
           ? "المهام المسندة إليك شخصيًا فقط، بما فيها المهام الواردة من أقسام أخرى. صلاحية الإدارة تبقى محصورة في قسمك."
           : "كل ما أُسند إليك، مع إمكانية بدء التنفيذ أو التعليق أو الإكمال فقط."}
         icon={ListChecks}
+        actions={!isSupervisor ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href="/tasks/new"><Plus className="h-4 w-4" /> إضافة مهمة</Link> : undefined}
       />
+      <EmployeeTaskRequestsPanel tasks={pendingRequests} />
       <div className="mb-5 flex flex-wrap gap-2">
         {FILTERS.map((item) => (
           <button key={item.id} type="button" onClick={() => setFilter(item.id)} className={`focus-ring rounded-xl px-4 py-2.5 text-xs font-bold transition ${filter === item.id ? "bg-[#123F5D] text-white shadow-sm" : "border border-slate-200 bg-white text-slate-500 hover:border-blue-200"}`}>

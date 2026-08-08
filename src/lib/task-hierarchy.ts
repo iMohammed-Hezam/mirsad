@@ -127,7 +127,9 @@ export function calculateSharedTaskMetrics(
       isPrimaryTask(task) &&
       task.deletedAt === null &&
       !task.archivedAt &&
-      task.status !== "cancelled",
+      task.status !== "cancelled" &&
+      task.approvalStatus === "approved" &&
+      ["not_required", "routed_external"].includes(task.routingStatus),
   );
   const completed = (items: readonly Task[]) =>
     items.filter((task) => task.status === "completed").length;

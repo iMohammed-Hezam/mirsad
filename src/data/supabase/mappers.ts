@@ -1,10 +1,14 @@
 import { getWeekDayFromDate } from "../../lib/calculations";
 import type {
+  AppNotification,
   Department,
   Goal,
+  GoalApprovalEvent,
   SystemSettings,
   Task,
   TaskActivityEvent,
+  TaskApprovalEvent,
+  TaskRoutingEvent,
   TaskPauseEntry,
   TaskNonCompletionReport,
   TaskTimeEntry,
@@ -12,7 +16,9 @@ import type {
   User,
 } from "../../types";
 import type {
+  AppNotificationRow,
   DepartmentRow,
+  GoalApprovalEventRow,
   GoalRow,
   Json,
   ProfileRow,
@@ -21,6 +27,8 @@ import type {
   TaskPauseEntryRow,
   TaskNonCompletionReportRow,
   TaskActivityEventRow,
+  TaskApprovalEventRow,
+  TaskRoutingEventRow,
   TaskTimeEntryRow,
   TaskStatusRow,
 } from "./database";
@@ -131,6 +139,12 @@ export function mapGoalRow(
     startDate: row.start_date,
     endDate: row.end_date,
     status: row.status,
+    approvalStatus: row.approval_status,
+    submittedAt: row.submitted_at,
+    submittedBy: row.submitted_by,
+    approvedAt: row.approved_at,
+    approvedBy: row.approved_by,
+    approvalNote: row.approval_note,
     taskCount: derived.taskCount ?? 0,
     completedTaskCount: derived.completedTaskCount ?? 0,
     progress: derived.progress ?? 0,
@@ -139,6 +153,32 @@ export function mapGoalRow(
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+export function mapGoalApprovalEventRow(row: GoalApprovalEventRow): GoalApprovalEvent {
+  return {
+    id: row.id,
+    goalId: row.goal_id,
+    eventType: row.event_type,
+    actorId: row.actor_id,
+    note: row.note,
+    createdAt: row.created_at,
+  };
+}
+
+export function mapAppNotificationRow(row: AppNotificationRow): AppNotification {
+  return {
+    id: row.id,
+    type: row.notification_type,
+    recipientId: row.recipient_id,
+    actorId: row.actor_id,
+    goalId: row.goal_id,
+    taskId: row.task_id,
+    title: row.title,
+    message: row.message,
+    readAt: row.read_at,
+    createdAt: row.created_at,
   };
 }
 
@@ -169,6 +209,12 @@ export function mapTaskRow(
     requestingDepartmentId: row.requesting_department_id ?? row.department_id,
     executingDepartmentId: row.executing_department_id ?? row.department_id,
     responsibleSupervisorId: row.responsible_supervisor_id ?? null,
+    requestedExecutingDepartmentId: row.requested_executing_department_id ?? null,
+    routingStatus: row.routing_status ?? "not_required",
+    routingSubmittedAt: row.routing_submitted_at ?? null,
+    routingReviewedAt: row.routing_reviewed_at ?? null,
+    routingReviewedBy: row.routing_reviewed_by ?? null,
+    routingNote: row.routing_note ?? null,
     executionMode: row.execution_mode ?? "employee",
     progress: row.progress ?? (row.status === "completed" ? 100 : 0),
     detailTaskCount: row.detail_task_count ?? 0,
@@ -177,6 +223,11 @@ export function mapTaskRow(
     assigneeIds: [...new Set(assigneeIds)],
     priority: row.priority,
     status: mapDatabaseTaskStatus(row.status),
+    approvalStatus: row.approval_status ?? "approved",
+    submittedAt: row.submitted_at ?? row.created_at,
+    reviewedAt: row.reviewed_at ?? row.created_at,
+    reviewedBy: row.reviewed_by ?? row.created_by,
+    approvalNote: row.approval_note ?? null,
     completedAt: row.completed_at,
     timerEnabled: row.timer_enabled,
     estimatedMinutes: row.estimated_minutes,
@@ -186,6 +237,30 @@ export function mapTaskRow(
     createdBy: row.created_by,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+export function mapTaskApprovalEventRow(row: TaskApprovalEventRow): TaskApprovalEvent {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    eventType: row.event_type,
+    actorId: row.actor_id,
+    note: row.note,
+    createdAt: row.created_at,
+  };
+}
+
+export function mapTaskRoutingEventRow(row: TaskRoutingEventRow): TaskRoutingEvent {
+  return {
+    id: row.id,
+    taskId: row.task_id,
+    eventType: row.event_type,
+    actorId: row.actor_id,
+    requestedDepartmentId: row.requested_department_id,
+    decidedDepartmentId: row.resolved_department_id,
+    note: row.note,
+    createdAt: row.created_at,
   };
 }
 
@@ -238,7 +313,10 @@ export function mapTaskTimeEntryRow(row: TaskTimeEntryRow): TaskTimeEntry {
   };
 }
 
-export function mapSystemSettingsRow(row: SystemSettingsRow): SystemSettings {
+export function mapSystemSettingsRow(
+  row: SystemSettingsRow,
+  goalApproverIds: readonly string[] = [],
+): SystemSettings {
   if (row.locale !== "ar") {
     throw new SupabaseMappingError(
       `اللغة ${row.locale} غير مدعومة في هذا الإصدار من التطبيق.`,
@@ -259,6 +337,9 @@ export function mapSystemSettingsRow(row: SystemSettingsRow): SystemSettings {
     locale: "ar",
     weekStartsOn: 6,
     goalLimitPerPeriod: row.goal_limit_per_period,
+    goalApprovalEnabled: row.goal_approval_enabled,
+    goalApproverMode: row.goal_approver_mode,
+    goalApproverIds: [...new Set(goalApproverIds)],
     supervisorAssigneeVisibility: row.supervisor_assignee_visibility,
     taskTimerEnabled: row.task_timer_enabled,
     dateFormat: row.date_format,

@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import type {
   AssigneePerformance,
+  ActivateReturnedTaskInput,
+  AppNotification,
   ConnectionStatus,
   CreateDepartmentInput,
   CreateGoalInput,
@@ -11,13 +13,19 @@ import type {
   Department,
   DepartmentPerformance,
   Goal,
+  GoalApprovalEvent,
+  GoalApprovalStatus,
   GoalMetrics,
   GoalStatus,
   GoalType,
   LoginCredentials,
   LoginResult,
   SystemSettings,
+  SubmitEmployeeTaskInput,
+  SubmitCrossDepartmentTaskInput,
   Task,
+  TaskApprovalEvent,
+  TaskRoutingEvent,
   TaskTimeEntry,
   TaskPauseEntry,
   TaskNonCompletionReport,
@@ -28,6 +36,8 @@ import type {
   UpdateGoalInput,
   UpdateSystemSettingsInput,
   UpdateTaskInput,
+  ReviewTaskApprovalInput,
+  ReviewTaskRoutingInput,
   UpdateUserInput,
   User,
   UserRole,
@@ -69,6 +79,11 @@ export interface DataContextValue {
   timePauses: TaskPauseEntry[];
   nonCompletionReports: TaskNonCompletionReport[];
   taskActivityEvents: TaskActivityEvent[];
+  taskApprovalEvents: TaskApprovalEvent[];
+  taskRoutingEvents: TaskRoutingEvent[];
+  goalApprovalEvents: GoalApprovalEvent[];
+  notifications: AppNotification[];
+  unreadNotificationCount: number;
   archivedGoals: Goal[];
   archivedTasks: Task[];
   /** ضمن صلاحية المستخدم وتشمل المؤرشف، وتفيد التقارير والأرشيف. */
@@ -109,6 +124,15 @@ export interface DataContextValue {
   archiveGoal: (id: string) => DataActionResult<Goal>;
   restoreGoal: (id: string) => DataActionResult<Goal>;
   cancelGoal: (id: string) => DataActionResult<Goal>;
+  submitGoalForApproval: (id: string) => DataActionResult<Goal>;
+  withdrawGoalApproval: (id: string) => DataActionResult<Goal>;
+  reviewGoalApproval: (
+    id: string,
+    decision: Extract<GoalApprovalStatus, "approved" | "changes_requested" | "rejected">,
+    note?: string,
+  ) => DataActionResult<Goal>;
+  markNotificationRead: (id: string) => DataActionResult<AppNotification>;
+  markAllNotificationsRead: () => DataActionResult<void>;
 
   createTask: (input: CreateTaskInput) => DataActionResult<Task>;
   addTask: (input: CreateTaskInput) => DataActionResult<Task>;
@@ -123,6 +147,26 @@ export interface DataContextValue {
   pauseTaskTimer: (taskId: string) => DataActionResult<TaskTimeEntry>;
   markTaskNotCompleted: (taskId: string, reason: string) => DataActionResult<Task>;
   recordTaskFirstView: (taskId: string) => DataActionResult<TaskActivityEvent>;
+  submitEmployeeTask: (input: SubmitEmployeeTaskInput) => DataActionResult<Task>;
+  resubmitEmployeeTask: (
+    id: string,
+    input: SubmitEmployeeTaskInput,
+  ) => DataActionResult<Task>;
+  reviewTaskApproval: (
+    id: string,
+    input: ReviewTaskApprovalInput,
+  ) => DataActionResult<Task>;
+  submitCrossDepartmentTask: (
+    input: SubmitCrossDepartmentTaskInput,
+  ) => DataActionResult<Task>;
+  reviewTaskRouting: (
+    id: string,
+    input: ReviewTaskRoutingInput,
+  ) => DataActionResult<Task>;
+  activateReturnedTask: (
+    id: string,
+    input: ActivateReturnedTaskInput,
+  ) => DataActionResult<Task>;
 
   createUser: (input: CreateUserInput) => DataActionResult<User>;
   addUser: (input: CreateUserInput) => DataActionResult<User>;

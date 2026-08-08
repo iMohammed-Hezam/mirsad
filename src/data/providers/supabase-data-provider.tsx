@@ -13,14 +13,20 @@ import {
 import {
   AuthorizationError,
   assertPermission,
+  canApproveGoals,
   canCreateGoalInDepartment,
   canCreateTaskInDepartment,
+  canEditOwnTaskSubmission,
   canEditArchivedData,
   canEditGoal,
   canEditTask,
-  canViewGoal,
+  canReviewTaskApproval,
+  canActivateReturnedTask,
+  canReviewTaskRouting,
+  canSubmitEmployeeTaskInDepartment,
+  canViewGoalWithApproval,
   filterAccessibleDepartments,
-  filterAccessibleGoals,
+  filterAccessibleGoalsWithApproval,
   filterAccessibleTasks,
   filterAccessibleUsers,
 } from "@/lib/permissions";
@@ -37,14 +43,20 @@ import type {
   CreateUserInput,
   DataStore,
   Goal,
+  GoalApprovalStatus,
   LoginCredentials,
   LoginResult,
   SystemSettings,
+  SubmitEmployeeTaskInput,
+  SubmitCrossDepartmentTaskInput,
+  ReviewTaskRoutingInput,
+  ActivateReturnedTaskInput,
   TaskStatus,
   UpdateDepartmentInput,
   UpdateGoalInput,
   UpdateSystemSettingsInput,
   UpdateTaskInput,
+  ReviewTaskApprovalInput,
   UpdateUserInput,
   User,
 } from "@/types";
@@ -252,21 +264,26 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 9,
+    schemaVersion: 13,
     users: [],
     departments: [],
     goals: [],
+    goalApprovalEvents: [],
+    notifications: [],
     tasks: [],
     timeEntries: [],
     timePauses: [],
     nonCompletionReports: [],
     taskActivityEvents: [],
+    taskApprovalEvents: [],
+    taskRoutingEvents: [],
     settings: publicBranding
       ? { ...fallbackSettings, ...publicBranding }
       : fallbackSettings,
   };
 
-  const allGoals = filterAccessibleGoals(currentUser, source.goals).filter(
+  const currentUserCanApproveGoals = canApproveGoals(currentUser, source.settings);
+  const allGoals = filterAccessibleGoalsWithApproval(currentUser, source.goals, source.settings).filter(
     (goal) => goal.deletedAt === null,
   );
   const allTasks = filterAccessibleTasks(currentUser, source.tasks).filter(
@@ -280,7 +297,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       : [],
   );
   const allDepartments = (
-    currentUser?.role === "department_supervisor"
+    currentUserCanApproveGoals
+      ? source.departments
+      : currentUser?.role === "department_supervisor"
       ? source.departments.filter(
           (department) =>
             department.isActive ||
@@ -325,15 +344,35 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         (event.actorId === null &&
           ["completed", "not_completed"].includes(event.eventType))),
   );
+  const taskApprovalEvents = source.taskApprovalEvents.filter((event) =>
+    accessibleTaskIds.has(event.taskId),
+  );
+  const taskRoutingEvents = source.taskRoutingEvents.filter((event) =>
+    accessibleTaskIds.has(event.taskId),
+  );
+  const accessibleGoalIds = new Set(allGoals.map((goal) => goal.id));
+  const goalApprovalEvents = source.goalApprovalEvents.filter((event) =>
+    accessibleGoalIds.has(event.goalId),
+  );
+  const notifications = source.notifications
+    .filter((notification) => notification.recipientId === currentUser?.id)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const unreadNotificationCount = notifications.filter((notification) => !notification.readAt).length;
   const relatedTaskUserIds = getTaskRelatedUserIds(allTasks);
-  const allUsers =
-    currentUser?.role === "employee"
+  const relatedGoalApprovalUserIds = new Set([
+    ...goalApprovalEvents.map((event) => event.actorId),
+    ...notifications.flatMap((notification) => notification.actorId ? [notification.actorId] : []),
+  ]);
+  const allUsers = currentUserCanApproveGoals
+    ? source.users
+    : currentUser?.role === "employee"
       ? source.users.filter(
-          (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id),
+          (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id) || relatedGoalApprovalUserIds.has(user.id),
         )
       : currentUser?.role === "department_supervisor"
         ? source.users.filter((user) =>
             relatedTaskUserIds.has(user.id) ||
+            relatedGoalApprovalUserIds.has(user.id) ||
             filterAccessibleUsers(
               currentUser,
               [user],
@@ -348,7 +387,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const users = allUsers;
   const departments = allDepartments;
   const goals = allGoals.filter((goal) => !goal.archivedAt && goal.status !== "archived");
-  const tasks = allTasks.filter((task) => !task.archivedAt);
+  const tasks = allTasks.filter(
+    (task) =>
+      task.approvalStatus === "approved" &&
+      ["not_required", "routed_external"].includes(task.routingStatus) &&
+      !task.archivedAt,
+  );
   const archivedGoals = allGoals.filter(
     (goal) => Boolean(goal.archivedAt) || goal.status === "archived",
   );
@@ -389,6 +433,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         goal.id !== excludeId &&
         goal.deletedAt === null &&
         goal.status !== "cancelled" &&
+        !["draft", "rejected"].includes(goal.approvalStatus) &&
         goal.departmentId === candidate.departmentId &&
         goal.type === candidate.type &&
         periodKey(goal) === periodKey(candidate),
@@ -449,7 +494,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   function getUsersForDepartment(departmentId: string): User[] {
     const actor = requireActor();
-    if (actor.role === "department_supervisor" && actor.departmentId !== departmentId) {
+    if (
+      actor.role === "department_supervisor" &&
+      !actor.departmentIds.includes(departmentId)
+    ) {
       throw new AuthorizationError();
     }
     return allUsers.filter(
@@ -474,7 +522,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   function getGoalMetrics(goalId: string) {
     const actor = requireActor();
     const goal = allGoals.find((candidate) => candidate.id === goalId);
-    if (!goal || !canViewGoal(actor, goal)) throw new DataProviderError("الهدف غير موجود");
+    if (!goal || !canViewGoalWithApproval(actor, goal, source.settings)) throw new DataProviderError("الهدف غير موجود");
     return calculateGoalMetrics(goal, allTasks);
   }
 
@@ -500,7 +548,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function createGoal(input: CreateGoalInput): Promise<Goal> {
     const actor = requireActor();
     if (!canCreateGoalInDepartment(actor, input.departmentId)) throw new AuthorizationError();
-    assertGoalLimit({ departmentId: input.departmentId, ...normalizedGoalPeriod(input) });
+    if (!source.settings.goalApprovalEnabled) {
+      assertGoalLimit({ departmentId: input.departmentId, ...normalizedGoalPeriod(input) });
+    }
     return mutate(() => requireAdapter().createGoal(input));
   }
 
@@ -554,6 +604,43 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const existing = allGoals.find((goal) => goal.id === id);
     if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
     return mutate(() => requireAdapter().cancelGoal(id));
+  }
+
+  async function submitGoalForApproval(id: string): Promise<Goal> {
+    const actor = requireActor();
+    const existing = allGoals.find((goal) => goal.id === id);
+    if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().submitGoalForApproval(id));
+  }
+
+  async function withdrawGoalApproval(id: string): Promise<Goal> {
+    const actor = requireActor();
+    const existing = allGoals.find((goal) => goal.id === id);
+    if (!existing || existing.approvalStatus !== "pending") throw new AuthorizationError();
+    if (actor.role !== "admin" && existing.createdBy !== actor.id) throw new AuthorizationError();
+    return mutate(() => requireAdapter().withdrawGoalApproval(id));
+  }
+
+  async function reviewGoalApproval(
+    id: string,
+    decision: Extract<GoalApprovalStatus, "approved" | "changes_requested" | "rejected">,
+    note = "",
+  ): Promise<Goal> {
+    const actor = requireActor();
+    if (!canApproveGoals(actor, source.settings)) throw new AuthorizationError();
+    return mutate(() => requireAdapter().reviewGoalApproval(id, decision, note));
+  }
+
+  async function markNotificationRead(id: string) {
+    const actor = requireActor();
+    const notification = notifications.find((item) => item.id === id);
+    if (!notification || notification.recipientId !== actor.id) throw new AuthorizationError();
+    return mutate(() => requireAdapter().markNotificationRead(id));
+  }
+
+  async function markAllNotificationsRead(): Promise<void> {
+    requireActor();
+    await mutate(() => requireAdapter().markAllNotificationsRead());
   }
 
   async function createTask(input: CreateTaskInput) {
@@ -614,7 +701,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function setTaskStatus(id: string, status: TaskStatus) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === id);
-    if (!existing) throw new AuthorizationError();
+    if (!existing || existing.approvalStatus !== "approved") throw new AuthorizationError();
     const assignedExecutor = isTaskExecutor(actor) && existing.assigneeIds.includes(actor.id);
     if (assignedExecutor) {
       if (!canTaskExecutorUpdateStatus(actor, existing, status)) {
@@ -636,7 +723,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function startTaskTimer(taskId: string) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === taskId);
-    if (!existing || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
+    if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
     return mutate(() => requireAdapter().startTaskTimer(taskId));
@@ -645,7 +732,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function pauseTaskTimer(taskId: string) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === taskId);
-    if (!existing || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
+    if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
     return mutate(() => requireAdapter().pauseTaskTimer(taskId));
@@ -656,6 +743,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const existing = allTasks.find((task) => task.id === taskId);
     if (
       !existing ||
+      existing.approvalStatus !== "approved" ||
       !isTaskExecutor(actor) ||
       !existing.assigneeIds.includes(actor.id)
     ) {
@@ -667,7 +755,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function recordTaskFirstView(taskId: string) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === taskId);
-    if (!existing || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
+    if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
     const recorded = taskActivityEvents.find(
@@ -678,6 +766,58 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
     if (recorded) return recorded;
     return mutate(() => requireAdapter().recordTaskFirstView(taskId));
+  }
+
+  async function submitEmployeeTask(input: SubmitEmployeeTaskInput) {
+    const actor = requireActor();
+    if (!canSubmitEmployeeTaskInDepartment(actor, input.departmentId)) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().submitEmployeeTask(input));
+  }
+
+  async function resubmitEmployeeTask(id: string, input: SubmitEmployeeTaskInput) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canEditOwnTaskSubmission(actor, existing)) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().resubmitEmployeeTask(id, input));
+  }
+
+  async function reviewTaskApproval(id: string, input: ReviewTaskApprovalInput) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canReviewTaskApproval(actor, existing)) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().reviewTaskApproval(id, input));
+  }
+
+  async function submitCrossDepartmentTask(input: SubmitCrossDepartmentTaskInput) {
+    const actor = requireActor();
+    if (actor.role !== "department_supervisor" || actor.departmentId !== input.departmentId) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().submitCrossDepartmentTask(input));
+  }
+
+  async function reviewTaskRouting(id: string, input: ReviewTaskRoutingInput) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canReviewTaskRouting(actor, existing)) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().reviewTaskRouting(id, input));
+  }
+
+  async function activateReturnedTask(id: string, input: ActivateReturnedTaskInput) {
+    const actor = requireActor();
+    const existing = allTasks.find((task) => task.id === id);
+    if (!existing || !canActivateReturnedTask(actor, existing)) {
+      throw new AuthorizationError();
+    }
+    return mutate(() => requireAdapter().activateReturnedTask(id, input));
   }
 
   async function createUser(input: CreateUserInput) {
@@ -754,6 +894,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     timePauses,
     nonCompletionReports,
     taskActivityEvents,
+    taskApprovalEvents,
+    taskRoutingEvents,
+    goalApprovalEvents,
+    notifications,
+    unreadNotificationCount,
     archivedGoals,
     archivedTasks,
     allUsers,
@@ -788,6 +933,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     archiveGoal,
     restoreGoal,
     cancelGoal,
+    submitGoalForApproval,
+    withdrawGoalApproval,
+    reviewGoalApproval,
+    markNotificationRead,
+    markAllNotificationsRead,
     createTask,
     addTask: createTask,
     updateTask,
@@ -801,6 +951,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     pauseTaskTimer,
     markTaskNotCompleted,
     recordTaskFirstView,
+    submitEmployeeTask,
+    resubmitEmployeeTask,
+    reviewTaskApproval,
+    submitCrossDepartmentTask,
+    reviewTaskRouting,
+    activateReturnedTask,
     createUser,
     addUser: createUser,
     updateUser,

@@ -61,6 +61,12 @@ const goal: GoalRow = {
   start_date: "2026-07-01",
   end_date: "2026-07-31",
   status: "in_progress",
+  approval_status: "approved",
+  submitted_at: now,
+  submitted_by: profile.id,
+  approved_at: now,
+  approved_by: profile.id,
+  approval_note: null,
   archived_at: null,
   deleted_at: null,
   created_by: profile.id,
@@ -76,6 +82,12 @@ const task: TaskRow = {
   requesting_department_id: department.id,
   executing_department_id: department.id,
   responsible_supervisor_id: profile.id,
+  requested_executing_department_id: null,
+  routing_status: "not_required",
+  routing_submitted_at: null,
+  routing_reviewed_at: null,
+  routing_reviewed_by: null,
+  routing_note: null,
   execution_mode: "employee",
   progress: 0,
   detail_task_count: 0,
@@ -85,6 +97,11 @@ const task: TaskRow = {
   due_date: "2026-07-15",
   priority: "high",
   status: "paused",
+  approval_status: "approved",
+  submitted_at: now,
+  reviewed_at: now,
+  reviewed_by: profile.id,
+  approval_note: null,
   completed_at: null,
   timer_enabled: false,
   estimated_minutes: null,
@@ -127,6 +144,8 @@ const settings: SystemSettingsRow = {
   week_starts_on: 6,
   goal_limit_per_period: 15,
   supervisor_assignee_visibility: "department_only",
+  goal_approval_enabled: true,
+  goal_approver_mode: "management",
   task_timer_enabled: false,
   date_format: "yyyy/MM/dd",
   auto_archive_enabled: false,
@@ -150,6 +169,11 @@ function readClient() {
     task_time_pauses: [],
     task_non_completion_reports: [],
     task_activity_events: [activityEvent],
+    task_approval_events: [],
+    task_routing_events: [],
+    goal_approval_events: [],
+    goal_approvers: [],
+    notifications: [],
     system_settings: [settings],
   };
   const rpcCalls: string[] = [];
@@ -212,9 +236,11 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
   assert.deepEqual(snapshot.users.map((item) => item.id), [profile.id]);
   assert.deepEqual(snapshot.users[0].departmentIds, [department.id]);
   assert.deepEqual(snapshot.goals.map((item) => item.id), [goal.id]);
+  assert.deepEqual(snapshot.notifications, []);
   assert.deepEqual(snapshot.tasks[0].assigneeIds, [profile.id]);
   assert.equal(snapshot.tasks[0].status, "on_hold");
   assert.deepEqual(snapshot.taskActivityEvents.map((item) => item.id), [activityEvent.id]);
+  assert.deepEqual(snapshot.taskRoutingEvents, []);
   assert.equal(snapshot.currentUser.id, profile.id);
 });
 

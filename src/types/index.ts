@@ -22,6 +22,49 @@ export type AssigneeVisibility = (typeof ASSIGNEE_VISIBILITIES)[number];
 export const GOAL_TYPES = ["annual", "quarterly", "monthly", "weekly"] as const;
 export type GoalType = (typeof GOAL_TYPES)[number];
 
+export const GOAL_APPROVAL_STATUSES = [
+  "draft",
+  "pending",
+  "approved",
+  "changes_requested",
+  "rejected",
+] as const;
+export type GoalApprovalStatus = (typeof GOAL_APPROVAL_STATUSES)[number];
+
+export const GOAL_APPROVER_MODES = [
+  "management",
+  "specific_users",
+  "management_and_specific",
+] as const;
+export type GoalApproverMode = (typeof GOAL_APPROVER_MODES)[number];
+
+export const GOAL_APPROVAL_EVENT_TYPES = [
+  "submitted",
+  "approved",
+  "changes_requested",
+  "rejected",
+  "withdrawn",
+] as const;
+export type GoalApprovalEventType = (typeof GOAL_APPROVAL_EVENT_TYPES)[number];
+
+export const APP_NOTIFICATION_TYPES = [
+  "goal_approval_submitted",
+  "goal_approval_resubmitted",
+  "goal_approved",
+  "goal_changes_requested",
+  "goal_rejected",
+  "task_approval_submitted",
+  "task_approval_resubmitted",
+  "task_approved",
+  "task_changes_requested",
+  "task_rejected",
+  "task_routing_submitted",
+  "task_routed_external",
+  "task_returned_internal",
+  "task_internal_activated",
+] as const;
+export type AppNotificationType = (typeof APP_NOTIFICATION_TYPES)[number];
+
 export const GOAL_STATUSES = [
   "in_progress",
   "achieved",
@@ -47,6 +90,38 @@ export type TaskPriority = (typeof TASK_PRIORITIES)[number];
 
 export const TASK_EXECUTION_MODES = ["self", "employee", "supervisor"] as const;
 export type TaskExecutionMode = (typeof TASK_EXECUTION_MODES)[number];
+
+export const TASK_APPROVAL_STATUSES = [
+  "pending",
+  "approved",
+  "changes_requested",
+  "rejected",
+] as const;
+export type TaskApprovalStatus = (typeof TASK_APPROVAL_STATUSES)[number];
+
+export const TASK_APPROVAL_EVENT_TYPES = [
+  "submitted",
+  "approved",
+  "changes_requested",
+  "rejected",
+] as const;
+export type TaskApprovalEventType = (typeof TASK_APPROVAL_EVENT_TYPES)[number];
+
+export const TASK_ROUTING_STATUSES = [
+  "not_required",
+  "pending_management",
+  "routed_external",
+  "returned_internal",
+] as const;
+export type TaskRoutingStatus = (typeof TASK_ROUTING_STATUSES)[number];
+
+export const TASK_ROUTING_EVENT_TYPES = [
+  "submitted",
+  "routed_external",
+  "returned_internal",
+  "activated_internal",
+] as const;
+export type TaskRoutingEventType = (typeof TASK_ROUTING_EVENT_TYPES)[number];
 
 export const TASK_ACTIVITY_EVENT_TYPES = [
   "assigned",
@@ -128,6 +203,14 @@ export interface Goal {
   startDate: string;
   endDate: string;
   status: GoalStatus;
+  /** مستقلة عن حالة التنفيذ حتى لا تختلط المراجعة بنسبة الإنجاز. */
+  approvalStatus: GoalApprovalStatus;
+  submittedAt: string | null;
+  submittedBy: string | null;
+  approvedAt: string | null;
+  approvedBy: string | null;
+  /** آخر ملاحظة مراجعة ظاهرة للمشرف. */
+  approvalNote: string | null;
   /** حقول مشتقة، يعيد مزوّد البيانات حسابها بعد كل تغيير في المهام. */
   taskCount: number;
   completedTaskCount: number;
@@ -137,6 +220,28 @@ export interface Goal {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface GoalApprovalEvent {
+  id: string;
+  goalId: string;
+  eventType: GoalApprovalEventType;
+  actorId: string;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface AppNotification {
+  id: string;
+  type: AppNotificationType;
+  recipientId: string;
+  actorId: string | null;
+  goalId: string | null;
+  taskId: string | null;
+  title: string;
+  message: string;
+  readAt: string | null;
+  createdAt: string;
 }
 
 export interface Task {
@@ -155,6 +260,14 @@ export interface Task {
   executingDepartmentId: string;
   /** المشرف الذي يدير التنفيذ عند الإسناد بين الأقسام. */
   responsibleSupervisorId: string | null;
+  /** القسم الذي طلب المشرف توجيه المهمة إليه قبل قرار الإدارة. */
+  requestedExecutingDepartmentId: string | null;
+  /** دورة توجيه الإدارة للمهام المشتركة بين الأقسام. */
+  routingStatus: TaskRoutingStatus;
+  routingSubmittedAt: string | null;
+  routingReviewedAt: string | null;
+  routingReviewedBy: string | null;
+  routingNote: string | null;
   /** طريقة التنفيذ التي اختارها منشئ المهمة الرئيسية. */
   executionMode: TaskExecutionMode;
   /** تقدم المهمة الرئيسية المشتق من المهام التفصيلية. */
@@ -165,6 +278,12 @@ export interface Task {
   assigneeIds: string[];
   priority: TaskPriority;
   status: TaskStatus;
+  /** مستقلة عن حالة التنفيذ؛ مهام المشرفين الحالية معتمدة مباشرة. */
+  approvalStatus: TaskApprovalStatus;
+  submittedAt: string | null;
+  reviewedAt: string | null;
+  reviewedBy: string | null;
+  approvalNote: string | null;
   completedAt: string | null;
   /** يفعله المشرف للمهمة التي تحتاج قياس وقت. */
   timerEnabled: boolean;
@@ -177,6 +296,26 @@ export interface Task {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TaskApprovalEvent {
+  id: string;
+  taskId: string;
+  eventType: TaskApprovalEventType;
+  actorId: string;
+  note: string | null;
+  createdAt: string;
+}
+
+export interface TaskRoutingEvent {
+  id: string;
+  taskId: string;
+  eventType: TaskRoutingEventType;
+  actorId: string;
+  requestedDepartmentId: string;
+  decidedDepartmentId: string | null;
+  note: string | null;
+  createdAt: string;
 }
 
 export interface TaskTimeEntry {
@@ -240,6 +379,10 @@ export interface SystemSettings {
   locale: "ar";
   weekStartsOn: 6;
   goalLimitPerPeriod: number;
+  goalApprovalEnabled: boolean;
+  goalApproverMode: GoalApproverMode;
+  /** المستخدمون المخولون صراحة، إضافةً إلى مدير النظام. */
+  goalApproverIds: string[];
   supervisorAssigneeVisibility: AssigneeVisibility;
   /** المفتاح الرئيسي للمؤقت على مستوى النظام. */
   taskTimerEnabled: boolean;
@@ -266,7 +409,11 @@ export interface DataStore {
   users: User[];
   departments: Department[];
   goals: Goal[];
+  goalApprovalEvents: GoalApprovalEvent[];
+  notifications: AppNotification[];
   tasks: Task[];
+  taskApprovalEvents: TaskApprovalEvent[];
+  taskRoutingEvents: TaskRoutingEvent[];
   timeEntries: TaskTimeEntry[];
   timePauses: TaskPauseEntry[];
   nonCompletionReports: TaskNonCompletionReport[];
@@ -339,6 +486,63 @@ export type CreateTaskInput = Pick<
       | "executionMode"
     >
   >;
+
+export type SubmitEmployeeTaskInput = Pick<
+  Task,
+  "title" | "plannedDate" | "dueDate" | "departmentId" | "priority"
+> &
+  Partial<Pick<Task, "notes">>;
+
+export type SubmitCrossDepartmentTaskInput = Pick<
+  Task,
+  | "title"
+  | "plannedDate"
+  | "dueDate"
+  | "departmentId"
+  | "priority"
+> &
+  Partial<Pick<Task, "notes" | "goalId">> & {
+    requestedExecutingDepartmentId: string;
+  };
+
+export type ReviewTaskRoutingInput = {
+  decision: Extract<TaskRoutingStatus, "routed_external" | "returned_internal">;
+  note?: string;
+  responsibleSupervisorId?: string | null;
+};
+
+export type ActivateReturnedTaskInput = Pick<
+  Task,
+  | "title"
+  | "plannedDate"
+  | "dueDate"
+  | "priority"
+  | "assigneeIds"
+  | "timerEnabled"
+  | "estimatedMinutes"
+> &
+  Partial<Pick<Task, "notes" | "goalId">> & {
+    executionMode: Extract<TaskExecutionMode, "self" | "employee">;
+  };
+
+export type ReviewTaskApprovalInput = {
+  decision: Extract<TaskApprovalStatus, "approved" | "changes_requested" | "rejected">;
+  note?: string;
+  updates?: Partial<
+    Pick<
+      Task,
+      | "title"
+      | "notes"
+      | "plannedDate"
+      | "dueDate"
+      | "priority"
+      | "goalId"
+      | "assigneeIds"
+      | "timerEnabled"
+      | "estimatedMinutes"
+    >
+  >;
+};
 
 export type UpdateTaskInput = Partial<
   Omit<
@@ -477,6 +681,22 @@ export const GOAL_STATUS_LABELS: Record<GoalStatus, string> = {
   cancelled: "ملغي",
 };
 
+export const GOAL_APPROVAL_STATUS_LABELS: Record<GoalApprovalStatus, string> = {
+  draft: "مسودة",
+  pending: "بانتظار الاعتماد",
+  approved: "معتمد",
+  changes_requested: "معاد للتعديل",
+  rejected: "مرفوض",
+};
+
+export const GOAL_APPROVAL_EVENT_LABELS: Record<GoalApprovalEventType, string> = {
+  submitted: "أُرسل للاعتماد",
+  approved: "تم اعتماد الهدف",
+  changes_requested: "أُعيد الهدف للتعديل",
+  rejected: "رُفض الهدف",
+  withdrawn: "سُحب طلب الاعتماد",
+};
+
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   not_started: "لم تبدأ",
   in_progress: "قيد التنفيذ",
@@ -491,6 +711,34 @@ export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
   low: "منخفضة",
   medium: "متوسطة",
   high: "عالية",
+};
+
+export const TASK_APPROVAL_STATUS_LABELS: Record<TaskApprovalStatus, string> = {
+  pending: "بانتظار اعتماد المشرف",
+  approved: "معتمدة",
+  changes_requested: "معادة للتعديل",
+  rejected: "مرفوضة",
+};
+
+export const TASK_APPROVAL_EVENT_LABELS: Record<TaskApprovalEventType, string> = {
+  submitted: "أُرسلت لاعتماد المشرف",
+  approved: "تم اعتماد المهمة",
+  changes_requested: "أُعيدت المهمة للتعديل",
+  rejected: "رُفضت المهمة",
+};
+
+export const TASK_ROUTING_STATUS_LABELS: Record<TaskRoutingStatus, string> = {
+  not_required: "داخل القسم",
+  pending_management: "بانتظار توجيه الإدارة",
+  routed_external: "موجهة للقسم المطلوب",
+  returned_internal: "معادة للقسم المنشئ",
+};
+
+export const TASK_ROUTING_EVENT_LABELS: Record<TaskRoutingEventType, string> = {
+  submitted: "أُرسلت لتوجيه الإدارة",
+  routed_external: "وُجهت إلى القسم المطلوب",
+  returned_internal: "أُعيدت إلى القسم المنشئ",
+  activated_internal: "جُهزت للتنفيذ داخل القسم",
 };
 
 export const TASK_ACTIVITY_EVENT_LABELS: Record<TaskActivityEventType, string> = {

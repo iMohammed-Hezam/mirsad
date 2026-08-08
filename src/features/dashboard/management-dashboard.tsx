@@ -13,6 +13,7 @@ import {
   Clock3,
   Filter,
   Goal as GoalIcon,
+  Hourglass,
   Medal,
   PauseCircle,
   RefreshCcw,
@@ -21,6 +22,7 @@ import {
   TriangleAlert,
   UserRoundCheck,
   Share2,
+  Route,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import Link from "next/link";
@@ -171,7 +173,7 @@ function computeAssigneeRows(
 }
 
 export function ManagementDashboard() {
-  const { goals, tasks, departments, users, nonCompletionReports } = useData();
+  const { goals, tasks, allTasks, departments, users, nonCompletionReports } = useData();
   const currentYear = new Date().getFullYear();
   const [filters, setFilters] = useState<Filters>({
     year: String(currentYear),
@@ -203,7 +205,7 @@ export function ManagementDashboard() {
   const visibleGoals = useMemo(
     () =>
       goals.filter((goal) => {
-        if (goal.deletedAt || goal.archivedAt) return false;
+        if (goal.deletedAt || goal.archivedAt || goal.approvalStatus !== "approved") return false;
         if (filters.year !== "all" && goal.year !== Number(filters.year)) return false;
         if (filters.quarter !== "all" && goal.quarter !== Number(filters.quarter)) return false;
         if (filters.month !== "all" && goal.month !== Number(filters.month)) return false;
@@ -233,6 +235,20 @@ export function ManagementDashboard() {
         return true;
       }),
     [filters, tasks],
+  );
+
+  const pendingApprovalGoals = goals.filter((goal) => {
+    if (goal.deletedAt || goal.archivedAt || goal.approvalStatus !== "pending") return false;
+    if (filters.year !== "all" && goal.year !== Number(filters.year)) return false;
+    if (filters.quarter !== "all" && goal.quarter !== Number(filters.quarter)) return false;
+    if (filters.month !== "all" && goal.month !== Number(filters.month)) return false;
+    if (filters.week !== "all" && goal.weekNumber !== Number(filters.week)) return false;
+    if (filters.department !== "all" && goal.departmentId !== filters.department) return false;
+    if (filters.owner !== "all" && goal.ownerId !== filters.owner) return false;
+    return true;
+  });
+  const pendingRoutingTasks = allTasks.filter(
+    (task) => !task.deletedAt && task.routingStatus === "pending_management",
   );
 
   const goalTotal = visibleGoals.filter((goal) => goal.status !== "cancelled").length;
@@ -417,11 +433,12 @@ export function ManagementDashboard() {
           <Target className="h-4.5 w-4.5 text-[#2F80ED]" />
           <h2 id="goal-kpis" className="text-sm font-black text-[#123F5D]">مؤشرات الأهداف</h2>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-6">
           <StatCard href={goalListHref()} label="إجمالي الأهداف" value={goalTotal} icon={GoalIcon} tone="navy" />
           <StatCard href={goalListHref({ status: "achieved" })} label="أهداف محققة" value={achievedGoals} icon={BadgeCheck} tone="green" />
           <StatCard href={goalListHref({ status: "not_achieved" })} label="غير محققة" value={visibleGoals.filter((goal) => goal.status === "not_achieved").length} icon={CircleAlert} tone="red" />
           <StatCard href={goalListHref({ status: "in_progress" })} label="قيد التنفيذ" value={visibleGoals.filter((goal) => goal.status === "in_progress").length} icon={CircleDashed} tone="blue" />
+          <StatCard href="/goal-approvals" label="بانتظار الاعتماد" value={pendingApprovalGoals.length} icon={Hourglass} tone="amber" />
           <StatCard href={goalListHref({ status: "achieved" })} label="نسبة تحقيق الأهداف" value={`${percent(achievedGoals, goalTotal)}٪`} icon={Target} tone="green" trend={6} />
         </div>
       </section>
@@ -442,6 +459,7 @@ export function ManagementDashboard() {
           <StatCard href={taskListHref({ status: "completed" })} label="نسبة إنجاز المهام" value={`${percent(taskCompleted.length, primaryTaskActive.length)}٪`} icon={UserRoundCheck} tone="green" trend={4} />
           <StatCard href={taskListHref({ status: "completed" })} label="متوسط مدة الإنجاز" value={`${averageDuration} يوم`} icon={Timer} tone="blue" />
           <StatCard href={taskListHref({ status: "completed", timing: "on_time" })} label="الإنجاز في الموعد" value={`${percent(onTimeCompleted.length, taskCompleted.length)}٪`} icon={CalendarCheck2} tone="green" trend={2} />
+          <StatCard href="/task-routing" label="بانتظار التوجيه" value={pendingRoutingTasks.length} icon={Route} tone="amber" />
         </div>
       </section>
 

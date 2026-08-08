@@ -9,11 +9,14 @@ import {
   ClipboardList,
   Flag,
   Goal as GoalIcon,
+  Hourglass,
   LayoutDashboard,
+  RotateCcw,
   Sparkles,
   Share2,
   Send,
   Inbox,
+  Route,
   Target,
   UsersRound,
 } from "lucide-react";
@@ -43,7 +46,7 @@ function priorityVariant(priority: Task["priority"]) {
 }
 
 export function DepartmentDashboard() {
-  const { currentUser, departments, goals, tasks, users, nonCompletionReports } = useData();
+  const { currentUser, departments, goals, tasks, allTasks, users, nonCompletionReports } = useData();
   const canSwitchDepartment = currentUser?.role !== "department_supervisor";
   const defaultDepartment = currentUser?.departmentId ?? departments.find((department) => department.isActive)?.id ?? "";
   const [selectedDepartment, setSelectedDepartment] = useState(defaultDepartment);
@@ -53,8 +56,28 @@ export function DepartmentDashboard() {
   const weekDays = getWeekDays(new Date());
   const weekStart = toISODate(weekDays[0]);
   const weekEnd = toISODate(weekDays[6]);
+  const pendingDepartmentGoals = useMemo(
+    () => goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.approvalStatus === "pending"),
+    [departmentId, goals],
+  );
+  const changesRequestedGoals = useMemo(
+    () => goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.approvalStatus === "changes_requested"),
+    [departmentId, goals],
+  );
+  const pendingRoutingTasks = allTasks.filter(
+    (task) =>
+      !task.deletedAt &&
+      task.requestingDepartmentId === departmentId &&
+      task.routingStatus === "pending_management",
+  );
+  const returnedRoutingTasks = allTasks.filter(
+    (task) =>
+      !task.deletedAt &&
+      task.requestingDepartmentId === departmentId &&
+      task.routingStatus === "returned_internal",
+  );
   const departmentGoals = useMemo(
-    () => goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled"),
+    () => goals.filter((goal) => goal.departmentId === departmentId && !goal.deletedAt && !goal.archivedAt && goal.status !== "cancelled" && goal.approvalStatus === "approved"),
     [departmentId, goals],
   );
   const departmentTasks = useMemo(
@@ -133,9 +156,11 @@ export function DepartmentDashboard() {
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
         <StatCard href={departmentGoalHref()} label="أهداف القسم" value={departmentGoals.length} icon={GoalIcon} tone="navy" />
         <StatCard href={departmentGoalHref("achieved")} label="نسبة تحقيق الأهداف" value={`${percent(achieved, departmentGoals.length)}٪`} icon={Target} tone="green" />
+        <StatCard href={buildFilteredListHref("/goals", { department: departmentId, approval: "pending" })} label="بانتظار الاعتماد" value={pendingDepartmentGoals.length} icon={Hourglass} tone="amber" />
+        <StatCard href={buildFilteredListHref("/goals", { department: departmentId, approval: "changes_requested" })} label="أهداف تحتاج تعديل" value={changesRequestedGoals.length} icon={RotateCcw} tone="amber" />
         <StatCard href={departmentTaskHref({ dateFrom: weekStart, dateTo: weekEnd })} label="مهام الأسبوع" value={weekTasks.length} icon={ClipboardList} tone="blue" />
         <StatCard href={departmentTaskHref({ status: "overdue" })} label="مهام متأخرة" value={overdue.length} icon={AlertTriangle} tone="red" />
         <StatCard href={departmentTaskHref({ status: "not_completed" })} label="لم تُنجز" value={notCompleted.length} icon={CircleX} tone="red" />
@@ -154,6 +179,26 @@ export function DepartmentDashboard() {
           <StatCard label="مشتركة مكتملة" value={sharedMetrics.sharedCompleted} icon={Share2} tone="green" />
         </div>
       </section>
+
+      {pendingRoutingTasks.length || returnedRoutingTasks.length ? (
+        <section className="mt-6">
+          <Card className="border-amber-100">
+            <CardHeader className="flex-row items-center justify-between">
+              <div><CardTitle>طلبات مشاركة الأقسام</CardTitle><p className="mt-1 text-xs text-slate-500">متابعة ما أرسلته للإدارة وما أعيد إلى قسمك للتجهيز.</p></div>
+              <Route className="h-5 w-5 text-[#D99A1E]" />
+            </CardHeader>
+            <CardContent className="grid gap-3 sm:grid-cols-2">
+              {[...returnedRoutingTasks, ...pendingRoutingTasks].map((task) => (
+                <Link key={task.id} href={`/tasks/${task.id}`} className="rounded-xl border border-slate-100 p-4 transition hover:border-amber-200">
+                  <div className="flex items-start justify-between gap-2"><p className="text-xs font-black text-[#123F5D]">{task.title}</p><Badge variant={task.routingStatus === "returned_internal" ? "amber" : "blue"}>{task.routingStatus === "returned_internal" ? "أعيدت للقسم" : "بانتظار الإدارة"}</Badge></div>
+                  {task.routingNote ? <p className="mt-2 line-clamp-2 text-xs leading-6 text-amber-700">{task.routingNote}</p> : null}
+                  <p className="mt-2 text-[10px] font-bold text-[#2F80ED]">فتح التفاصيل ←</p>
+                </Link>
+              ))}
+            </CardContent>
+          </Card>
+        </section>
+      ) : null}
 
       <LiveExecutionPanel tasks={departmentTasks} />
 

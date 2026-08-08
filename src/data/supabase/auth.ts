@@ -11,6 +11,7 @@ import {
   getDataMode,
   getSupabaseBrowserClient,
 } from "./client";
+import { shouldRefreshSessionInBackground } from "@/lib/auth-session";
 
 const PROFILE_COLUMNS =
   "id, full_name, email, username, role, department_id, job_title, avatar_url, task_timer_enabled, is_active, last_login_at, created_at, updated_at";
@@ -249,11 +250,16 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
     error: null,
   });
   const loadSequence = useRef(0);
+  const validatedUserId = useRef<string | null>(null);
 
   const applySession = useCallback(
-    async (session: Session | null): Promise<User | null> => {
+    async (
+      session: Session | null,
+      options: { background?: boolean } = {},
+    ): Promise<User | null> => {
       const sequence = ++loadSequence.current;
       if (!session) {
+        validatedUserId.current = null;
         setState({
           isEnabled,
           isLoading: false,
@@ -264,17 +270,26 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
         return null;
       }
 
-      setState((current) => ({
-        ...current,
-        isLoading: true,
-        session,
-        error: null,
-      }));
+      setState((current) =>
+        options.background
+          ? {
+              ...current,
+              session,
+              error: null,
+            }
+          : {
+              ...current,
+              isLoading: true,
+              session,
+              error: null,
+            },
+      );
 
       try {
         const client = requireSupabaseClient();
         const user = await fetchActiveSupabaseProfile(client, session.user.id);
         if (sequence !== loadSequence.current) return user;
+        validatedUserId.current = user.id;
         setState({
           isEnabled,
           isLoading: false,
@@ -285,6 +300,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
         return user;
       } catch (error) {
         if (sequence !== loadSequence.current) return null;
+        validatedUserId.current = null;
         const message =
           error instanceof Error ? error.message : "تعذر التحقق من جلسة المستخدم";
         setState({
@@ -340,11 +356,18 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
     });
 
     const { data } = client.auth.onAuthStateChange(
-      (_event: AuthChangeEvent, session: Session | null) => {
+      (event: AuthChangeEvent, session: Session | null) => {
+        const background = shouldRefreshSessionInBackground(
+          event,
+          session?.user.id ?? null,
+          validatedUserId.current,
+        );
         // Supabase advises keeping auth callbacks synchronous. Defer profile
         // queries until the callback has returned to avoid auth-lock deadlocks.
+        // Repeated focus/token events keep the current UI mounted so an open
+        // form is not destroyed while the profile is revalidated.
         window.setTimeout(() => {
-          if (active) void applySession(session);
+          if (active) void applySession(session, { background });
         }, 0);
       },
     );
@@ -361,6 +384,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
       setState((current) => ({ ...current, isLoading: true, error: null }));
       try {
         const result = await signInToSupabase(email, password);
+        validatedUserId.current = result.user.id;
         setState({
           isEnabled: true,
           isLoading: false,
@@ -370,6 +394,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
         });
         return result;
       } catch (error) {
+        validatedUserId.current = null;
         const message = error instanceof Error ? error.message : "تعذر تسجيل الدخول";
         setState((current) => ({
           ...current,
@@ -387,6 +412,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
   const signOut = useCallback(async (): Promise<void> => {
     await signOutFromSupabase();
     loadSequence.current += 1;
+    validatedUserId.current = null;
     setState({
       isEnabled,
       isLoading: false,
