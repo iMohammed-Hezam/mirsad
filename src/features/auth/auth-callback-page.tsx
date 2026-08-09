@@ -115,6 +115,7 @@ function isPersistedInvitationSession(session: Session | null): session is Sessi
 export function AuthCallbackPage() {
   const router = useRouter();
   const { settings } = useData();
+  const systemName = settings.systemName?.trim() || "مُنجز";
   const initialized = useRef(false);
   const [stage, setStage] = useState<CallbackStage>("loading");
   const [errorMessage, setErrorMessage] = useState("");
@@ -131,6 +132,10 @@ export function AuthCallbackPage() {
     resolver: zodResolver(passwordSchema),
     defaultValues: { password: "", confirmPassword: "" },
   });
+
+  useEffect(() => {
+    document.title = `تفعيل الحساب | ${systemName}`;
+  }, [systemName]);
 
   useEffect(() => {
     if (initialized.current) return;

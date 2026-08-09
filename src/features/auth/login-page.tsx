@@ -67,6 +67,7 @@ const demoAccounts = [
 export function LoginPage() {
   const router = useRouter();
   const { login, currentUser, isAuthenticated, isLoading, settings, dataMode } = useData();
+  const systemName = settings.systemName?.trim() || "مُنجز";
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const {
@@ -78,6 +79,10 @@ export function LoginPage() {
     resolver: zodResolver(schema),
     defaultValues: { email: "", password: "" },
   });
+
+  useEffect(() => {
+    document.title = `تسجيل الدخول | ${systemName}`;
+  }, [systemName]);
 
   useEffect(() => {
     if (!isLoading && isAuthenticated && currentUser) {

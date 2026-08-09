@@ -176,7 +176,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const userMenuRef = useRef<HTMLDivElement>(null);
 
   const pageKey = pathname.split("/").filter(Boolean).at(-1) ?? "dashboard";
-  const pageTitle = titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "مِرصد";
+  const pageTitle = titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
+  const systemName = settings.systemName?.trim() || "مُنجز";
+
+  useEffect(() => {
+    document.title = `${pageTitle} | ${systemName}`;
+  }, [pageTitle, systemName]);
 
   const supervisorDepartment = useMemo(
     () => departments.find((department) => department.id === currentUser?.departmentId),
