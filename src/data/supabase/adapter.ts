@@ -394,6 +394,14 @@ export class SupabaseDataAdapter {
     const currentUser = await this.getCurrentProfile();
     if (!currentUser) throw new SupabaseAuthenticationError();
 
+    // تقرير الموارد البشرية مقيد في قاعدة البيانات بدوري HR ومدير المنصة.
+    // لا نطلبه لبقية الأدوار حتى لا يؤدي رفض RPC واحد إلى إلغاء تحميل
+    // المستخدمين والأقسام المسموح بها لمسؤول النظام أو مساحة العمل.
+    const hrPerformanceRequest =
+      currentUser.role === "hr" || currentUser.role === "super_admin"
+        ? this.client.rpc("get_hr_performance_summary")
+        : Promise.resolve({ data: [], error: null });
+
     const [
       departmentsResult,
       profilesResult,
@@ -432,7 +440,7 @@ export class SupabaseDataAdapter {
         this.client.from("task_approval_events").select("*").order("created_at"),
         this.client.from("task_routing_events").select("*").order("created_at"),
         this.client.from("support_access_sessions").select("*").order("started_at"),
-        this.client.rpc("get_hr_performance_summary"),
+        hrPerformanceRequest,
         this.client
           .from("system_settings")
           .select("*")

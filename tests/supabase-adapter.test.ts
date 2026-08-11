@@ -232,7 +232,7 @@ function readClient() {
 }
 
 test("loadSnapshot maps each Promise result to the correct collection", async () => {
-  const { client } = readClient();
+  const { client, rpcCalls } = readClient();
   const snapshot = await createSupabaseDataAdapter(client).loadSnapshot();
 
   assert.deepEqual(snapshot.departments.map((item) => item.id), [department.id]);
@@ -245,6 +245,18 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
   assert.deepEqual(snapshot.taskActivityEvents.map((item) => item.id), [activityEvent.id]);
   assert.deepEqual(snapshot.taskRoutingEvents, []);
   assert.equal(snapshot.currentUser.id, profile.id);
+  assert.equal(rpcCalls.includes("get_hr_performance_summary"), false);
+});
+
+test("HR alone requests its protected performance summary while loading", async () => {
+  const { client, rpcCalls } = readClient();
+  profile.role = "hr";
+  try {
+    await createSupabaseDataAdapter(client).loadSnapshot();
+    assert.equal(rpcCalls.includes("get_hr_performance_summary"), true);
+  } finally {
+    profile.role = "admin";
+  }
 });
 
 test("task status mapper supports databases before and after the enum rename", () => {
