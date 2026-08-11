@@ -14,7 +14,11 @@ import {
 } from "../src/lib/task-routing";
 
 const seed = createSeedData(new Date("2026-08-08T12:00:00+03:00"));
-const admin = seed.users.find((user) => user.role === "admin")!;
+const superAdmin = {
+  ...seed.users.find((user) => user.role === "super_admin")!,
+  supportAccessActive: true,
+};
+const userAdmin = seed.users.find((user) => user.role === "admin")!;
 const management = seed.users.find((user) => user.role === "management")!;
 const supervisor = seed.users.find((user) => user.role === "department_supervisor")!;
 const baseTask = seed.tasks.find((task) => task.departmentId === supervisor.departmentId)!;
@@ -39,7 +43,8 @@ const pendingTask = {
 };
 
 test("الإدارة فقط تراجع طلب توجيه المهمة المشتركة", () => {
-  assert.equal(canReviewTaskRouting(admin, pendingTask), true);
+  assert.equal(canReviewTaskRouting(superAdmin, pendingTask), true);
+  assert.equal(canReviewTaskRouting(userAdmin, pendingTask), false);
   assert.equal(canReviewTaskRouting(management, pendingTask), true);
   assert.equal(canReviewTaskRouting(supervisor, pendingTask), false);
 });
@@ -53,7 +58,7 @@ test("الإعادة مع السبب تتيح التجهيز لمشرف القس
     routingNote: "تنفذ داخل القسم المنشئ",
   };
   assert.equal(canActivateReturnedTask(supervisor, returned), true);
-  assert.equal(canActivateReturnedTask(admin, returned), false);
+  assert.equal(canActivateReturnedTask(superAdmin, returned), false);
   assert.equal(canActivateReturnedTask(management, returned), false);
 });
 
@@ -66,8 +71,9 @@ test("المهمة المعلقة للتوجيه لا تدخل مؤشرات ال
 
 test("إشعارات التوجيه تصل للإدارة ثم للمنشئ والمشرف المستلم", () => {
   const managementRecipients = getTaskRoutingManagementRecipientIds(seed.users, supervisor.id);
-  assert.ok(managementRecipients.includes(admin.id));
   assert.ok(managementRecipients.includes(management.id));
+  assert.ok(!managementRecipients.includes(superAdmin.id));
+  assert.ok(!managementRecipients.includes(userAdmin.id));
 
   const submitted = buildTaskRoutingNotificationDrafts({
     type: "task_routing_submitted",

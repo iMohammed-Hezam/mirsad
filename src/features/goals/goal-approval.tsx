@@ -133,7 +133,7 @@ export function GoalApprovalsPage() {
             const department = departments.find((item) => item.id === goal.departmentId);
             const owner = users.find((item) => item.id === goal.ownerId);
             const creator = users.find((item) => item.id === goal.createdBy);
-            const selfSubmitted = currentUser?.role !== "admin" && currentUser?.id === goal.createdBy;
+            const selfSubmitted = currentUser?.role !== "super_admin" && currentUser?.id === goal.createdBy;
             return (
               <Card key={goal.id} className="border-amber-100">
                 <CardContent className="p-5">

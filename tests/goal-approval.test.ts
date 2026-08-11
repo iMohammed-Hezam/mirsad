@@ -7,20 +7,25 @@ import { calculateGoalDashboardMetrics } from "../src/lib/calculations";
 import { canApproveGoals, canEditGoal } from "../src/lib/permissions";
 
 const seed = createSeedData(new Date("2026-08-08T12:00:00+03:00"));
-const admin = seed.users.find((user) => user.role === "admin")!;
+const superAdmin = {
+  ...seed.users.find((user) => user.role === "super_admin")!,
+  supportAccessActive: true,
+};
+const userAdmin = seed.users.find((user) => user.role === "admin")!;
 const management = seed.users.find((user) => user.role === "management")!;
 const supervisor = seed.users.find((user) => user.role === "department_supervisor")!;
 const employee = seed.users.find((user) => user.role === "employee")!;
 const approvedGoal = seed.goals[0];
 
-test("مدير النظام يحتفظ بصلاحية الاعتماد ويمكن تفويض الإدارة أو شخص محدد", () => {
+test("مدير المنصة يتدخل أثناء الدعم فقط ويمكن تفويض الإدارة أو شخص محدد", () => {
   const managementSettings = {
     ...seed.settings,
     goalApprovalEnabled: true,
     goalApproverMode: "management" as const,
     goalApproverIds: [],
   };
-  assert.equal(canApproveGoals(admin, managementSettings), true);
+  assert.equal(canApproveGoals(superAdmin, managementSettings), true);
+  assert.equal(canApproveGoals(userAdmin, managementSettings), false);
   assert.equal(canApproveGoals(management, managementSettings), true);
   assert.equal(canApproveGoals(supervisor, managementSettings), false);
 
@@ -29,7 +34,7 @@ test("مدير النظام يحتفظ بصلاحية الاعتماد ويمك�
     goalApproverMode: "specific_users" as const,
     goalApproverIds: [employee.id],
   };
-  assert.equal(canApproveGoals(admin, specificSettings), true);
+  assert.equal(canApproveGoals(superAdmin, specificSettings), true);
   assert.equal(canApproveGoals(management, specificSettings), false);
   assert.equal(canApproveGoals(employee, specificSettings), true);
 });
@@ -45,7 +50,7 @@ test("الهدف غير المعتمد لا يدخل مؤشرات الإنجاز
   const metrics = calculateGoalDashboardMetrics([approvedGoal, pendingGoal]);
   assert.equal(metrics.total, 1);
   assert.equal(canEditGoal(supervisor, pendingGoal), false);
-  assert.equal(canEditGoal(admin, pendingGoal), true);
+  assert.equal(canEditGoal(superAdmin, pendingGoal), true);
 });
 
 test("Migration الاعتماد تفرض RLS وRPC ومنع ربط المهمة بهدف غير معتمد", () => {
@@ -73,5 +78,5 @@ test("واجهة النظام تعرض صفحة الاعتماد وإعداد ج
   assert.match(approvalPage, /طلبات اعتماد الأهداف/);
   assert.match(approvalPage, /إعادة للتعديل/);
   assert.match(settingsPage, /من يعتمد الأهداف/);
-  assert.match(settingsPage, /مدير النظام.*يحتفظ دائمًا/);
+  assert.match(settingsPage, /مدير المنصة.*جلسة دعم/);
 });

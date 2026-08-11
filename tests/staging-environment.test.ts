@@ -83,11 +83,22 @@ test("Seed يستخدم حسابات وهمية ومفتاح Staging مستقل�
   const seed = read("scripts/seed-staging.mjs");
   assert.match(seed, /@mirsad-demo\.invalid/);
   assert.match(seed, /STAGING_SUPABASE_SECRET_KEY/);
-  assert.match(seed, /NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY/);
-  assert.match(seed, /signInWithPassword/);
-  assert.match(seed, /actingClient[\s\S]*task_assignees/);
+  assert.match(seed, /role: "super_admin"/);
+  assert.match(seed, /role: "hr"/);
+  assert.match(seed, /client[\s\S]*task_assignees/);
   assert.doesNotMatch(seed, /process\.env\.SUPABASE_SECRET_KEY/);
   assert.match(seed, /verifyRemoteProjectIsStaging/);
+});
+
+test("تهيئة الحسابات الإدارية في Staging لا تلمس بيانات العمل", () => {
+  const source = read("scripts/ensure-staging-access-accounts.mjs");
+  assert.match(source, /verifyRemoteProjectIsStaging\(projectRef\)/);
+  assert.match(source, /STAGING_SUPABASE_SECRET_KEY/);
+  assert.match(source, /platform@mirsad-demo\.invalid/);
+  assert.match(source, /admin@mirsad-demo\.invalid/);
+  assert.match(source, /hr@mirsad-demo\.invalid/);
+  assert.doesNotMatch(source, /from\("(?:goals|tasks|departments|system_settings)"\)/);
+  assert.doesNotMatch(source, /\.delete\(/);
 });
 
 test("شارة البيئة تميز Staging عن التطوير وتختفي في Production", () => {

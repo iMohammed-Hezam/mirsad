@@ -32,7 +32,10 @@ test("المشرف المختص ومدير النظام فقط يستطيعان 
     assigneeIds: [employee.id],
     approvalStatus: "pending" as const,
   };
-  const admin = seed.users.find((user) => user.role === "admin")!;
+  const admin = {
+    ...seed.users.find((user) => user.role === "super_admin")!,
+    supportAccessActive: true,
+  };
   assert.equal(canReviewTaskApproval(supervisor, pending), true);
   assert.equal(canReviewTaskApproval(admin, pending), true);
   assert.equal(canReviewTaskApproval(employee, pending), false);

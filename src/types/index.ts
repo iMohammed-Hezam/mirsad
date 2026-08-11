@@ -6,7 +6,9 @@
  */
 
 export const USER_ROLES = [
+  "super_admin",
   "admin",
+  "hr",
   "management",
   "department_supervisor",
   "employee",
@@ -186,6 +188,17 @@ export interface User {
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** حالة جلسة مؤقتة لا تُخزّن في ملف المستخدم، وتُستخدم لفصل دعم المنصة عن مساحة العمل. */
+  supportAccessActive?: boolean;
+}
+
+export interface SupportAccessSession {
+  id: string;
+  superAdminId: string;
+  reason: string;
+  startedAt: string;
+  expiresAt: string;
+  endedAt: string | null;
 }
 
 export interface Goal {
@@ -418,6 +431,7 @@ export interface DataStore {
   timePauses: TaskPauseEntry[];
   nonCompletionReports: TaskNonCompletionReport[];
   taskActivityEvents: TaskActivityEvent[];
+  supportAccessSessions: SupportAccessSession[];
   settings: SystemSettings;
 }
 
@@ -660,7 +674,9 @@ export interface AssigneePerformance {
 }
 
 export const ROLE_LABELS: Record<UserRole, string> = {
-  admin: "مدير النظام",
+  super_admin: "مدير المنصة",
+  admin: "مسؤول المستخدمين",
+  hr: "الموارد البشرية",
   management: "الإدارة العامة",
   department_supervisor: "مشرف القسم",
   employee: "موظف",

@@ -23,6 +23,10 @@ import {
   canReviewTaskApproval,
   canActivateReturnedTask,
   canReviewTaskRouting,
+  canManageUser,
+  canManageUserRole,
+  canUpdateStaffProfile,
+  isGoalLimitOnlyUpdate,
   canSubmitEmployeeTaskInDepartment,
   canViewGoalWithApproval,
   filterAccessibleDepartments,
@@ -237,8 +241,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const currentUser = useMemo(() => {
     if (!auth.user) return null;
     return (
-      snapshot?.users.find((user) => user.id === auth.user?.id && user.isActive) ??
       (snapshot?.currentUser.id === auth.user.id ? snapshot.currentUser : null) ??
+      snapshot?.users.find((user) => user.id === auth.user?.id && user.isActive) ??
       auth.user
     );
   }, [auth.user, snapshot]);
@@ -264,7 +268,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 13,
+    schemaVersion: 14,
     users: [],
     departments: [],
     goals: [],
@@ -277,10 +281,21 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     taskActivityEvents: [],
     taskApprovalEvents: [],
     taskRoutingEvents: [],
+    supportAccessSessions: [],
     settings: publicBranding
       ? { ...fallbackSettings, ...publicBranding }
       : fallbackSettings,
   };
+  const activeSupportSession = currentUser?.role === "super_admin"
+    ? source.supportAccessSessions
+        .filter(
+          (session) =>
+            currentUser.supportAccessActive &&
+            session.superAdminId === currentUser.id &&
+            session.endedAt === null,
+        )
+        .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null
+    : null;
 
   const currentUserCanApproveGoals = canApproveGoals(currentUser, source.settings);
   const allGoals = filterAccessibleGoalsWithApproval(currentUser, source.goals, source.settings).filter(
@@ -311,7 +326,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const accessibleTaskIds = new Set(allTasks.map((task) => task.id));
   const canReadAllTaskExecution = (taskId: string) => {
     if (!currentUser) return false;
-    if (currentUser.role === "admin" || currentUser.role === "management") return true;
+    if (
+      (currentUser.role === "super_admin" && currentUser.supportAccessActive) ||
+      currentUser.role === "management"
+    ) return true;
     const task = allTasks.find((candidate) => candidate.id === taskId);
     return Boolean(
       currentUser.role === "department_supervisor" &&
@@ -542,7 +560,23 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }
 
   function getAssigneePerformance(filters: DataFilters = {}) {
+    if (currentUser?.role === "hr") return snapshot?.hrPerformance ?? [];
     return calculateAssigneePerformance(users, applyTaskFilters(allTasks, filters));
+  }
+
+  async function startSupportAccess(reason: string, durationMinutes = 60) {
+    const actor = requireActor();
+    if (actor.role !== "super_admin") throw new AuthorizationError("وضع الدعم متاح لمدير المنصة فقط");
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 10) throw new ValidationError("اكتب سببًا واضحًا لا يقل عن 10 أحرف");
+    if (durationMinutes < 15 || durationMinutes > 120) throw new ValidationError("مدة الدعم يجب أن تكون بين 15 و120 دقيقة");
+    return mutate(() => requireAdapter().startSupportAccess(normalizedReason, durationMinutes));
+  }
+
+  async function endSupportAccess() {
+    const actor = requireActor();
+    if (actor.role !== "super_admin") throw new AuthorizationError("وضع الدعم متاح لمدير المنصة فقط");
+    return mutate(() => requireAdapter().endSupportAccess());
   }
 
   async function createGoal(input: CreateGoalInput): Promise<Goal> {
@@ -617,7 +651,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const actor = requireActor();
     const existing = allGoals.find((goal) => goal.id === id);
     if (!existing || existing.approvalStatus !== "pending") throw new AuthorizationError();
-    if (actor.role !== "admin" && existing.createdBy !== actor.id) throw new AuthorizationError();
+    if (actor.role !== "super_admin" && existing.createdBy !== actor.id) throw new AuthorizationError();
     return mutate(() => requireAdapter().withdrawGoalApproval(id));
   }
 
@@ -821,17 +855,33 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }
 
   async function createUser(input: CreateUserInput) {
-    assertPermission(requireActor(), "users:manage");
+    const actor = requireActor();
+    assertPermission(actor, "users:manage");
+    if (!canManageUserRole(actor, input.role)) {
+      throw new AuthorizationError("لا يمكنك إنشاء حساب بهذا الدور");
+    }
     return mutate(() => requireAdapter().createUser(input));
   }
 
   async function updateUser(id: string, input: UpdateUserInput) {
-    assertPermission(requireActor(), "users:manage");
+    const actor = requireActor();
+    const existing = source.users.find((user) => user.id === id);
+    if (!existing) throw new DataProviderError("المستخدم غير موجود");
+    const hrUpdate = canUpdateStaffProfile(actor, existing);
+    if (!canManageUser(actor, existing) && !hrUpdate) throw new AuthorizationError();
+    if (hrUpdate && Object.keys(input).some((key) => !["fullName", "jobTitle", "departmentId", "departmentIds"].includes(key))) {
+      throw new AuthorizationError("الموارد البشرية تعدّل البيانات الوظيفية فقط");
+    }
+    if (!hrUpdate && input.role && !canManageUserRole(actor, input.role)) {
+      throw new AuthorizationError("لا يمكنك منح هذا الدور");
+    }
     return mutate(() => requireAdapter().updateUser(id, input));
   }
 
   async function setUserActive(id: string, isActive: boolean) {
-    assertPermission(requireActor(), "users:manage");
+    const actor = requireActor();
+    const existing = source.users.find((user) => user.id === id);
+    if (!existing || !canManageUser(actor, existing)) throw new AuthorizationError();
     return mutate(() => requireAdapter().setUserActive(id, isActive));
   }
 
@@ -856,7 +906,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }
 
   async function updateSettings(input: UpdateSystemSettingsInput) {
-    assertPermission(requireActor(), "settings:manage");
+    assertPermission(
+      requireActor(),
+      isGoalLimitOnlyUpdate(input) ? "goal_limits:manage" : "settings:manage",
+    );
     return mutate(async () => {
       const updated = await requireAdapter().updateSettings(input);
       setPublicBranding({
@@ -906,6 +959,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     allGoals,
     allTasks,
     settings: source.settings,
+    activeSupportSession,
+    supportAccessSessions: currentUser?.role === "super_admin" ? source.supportAccessSessions : [],
     login,
     loginAsDemo,
     logout,
@@ -916,6 +971,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       setOperationError(null);
       auth.clearError();
     },
+    startSupportAccess,
+    endSupportAccess,
     getGoalById,
     getTaskById,
     getUserById,

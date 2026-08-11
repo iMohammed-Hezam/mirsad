@@ -35,7 +35,7 @@ const invitationSchema = z
         "اسم المستخدم يحتوي على رموز غير مسموحة.",
       )
       .optional(),
-    role: z.enum(["admin", "management", "department_supervisor", "employee"]),
+    role: z.enum(["super_admin", "admin", "hr", "management", "department_supervisor", "employee"]),
     departmentId: z.uuid("معرف القسم غير صحيح.").nullable().optional(),
     departmentIds: z
       .array(z.uuid("أحد معرفات الأقسام غير صحيح."))
@@ -153,7 +153,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (
       profileError ||
       !callerProfile ||
-      callerProfile.role !== "admin" ||
+      !["super_admin", "admin"].includes(callerProfile.role) ||
       !callerProfile.is_active
     ) {
       return NextResponse.json(
@@ -165,6 +165,15 @@ export async function POST(request: Request): Promise<NextResponse> {
     const adminClient = createSupabaseAdminClient();
 
     const input = parsed.data;
+    if (
+      callerProfile.role === "admin" &&
+      !["management", "department_supervisor", "employee"].includes(input.role)
+    ) {
+      return NextResponse.json(
+        { error: "مسؤول المستخدمين لا يستطيع إنشاء حسابات إدارية حساسة." },
+        { status: 403 },
+      );
+    }
     const normalizedEmail = input.email.trim().toLowerCase();
     const departmentId = isDepartmentScopedRole(input.role)
       ? input.departmentId!

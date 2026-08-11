@@ -95,8 +95,8 @@ test("المستخدم المعطل والأدوار الإدارية لا تظ�
   assert.deepEqual(candidates.map((candidate) => candidate.id), [sharedEmployee.id]);
 });
 
-test("مدير النظام يستطيع الإسناد إلى أي موظف أو مشرف نشط", () => {
-  const admin = user({ id: "admin", role: "admin", departmentId: null, departmentIds: [] });
+test("مدير المنصة يستطيع الإسناد أثناء جلسة دعم نشطة فقط", () => {
+  const admin = user({ id: "admin", role: "super_admin", departmentId: null, departmentIds: [], supportAccessActive: true });
   assert.equal(
     canAssignUserToTask(admin, technologyEmployee, "marketing", "department_only"),
     true,

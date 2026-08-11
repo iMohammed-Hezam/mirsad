@@ -14,7 +14,7 @@ export function canAssignUserToTask(
   if (!actor?.isActive || !candidate.isActive || !isTaskAssignableUser(candidate)) {
     return false;
   }
-  if (actor.role === "admin") return true;
+  if (actor.role === "super_admin" && actor.supportAccessActive) return true;
   if (actor.role !== "department_supervisor") return false;
   // يظل مشرفو الأقسام ظاهرين لبعضهم للإسناد بين الأقسام، بينما يطبق
   // إعداد الرؤية العام على الموظفين فقط.

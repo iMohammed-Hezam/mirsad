@@ -23,6 +23,7 @@
     "db:staging:status": "node scripts/supabase-staging.mjs status",
     "db:staging:check": "node scripts/supabase-staging.mjs check",
     "db:staging:push": "node scripts/supabase-staging.mjs push",
+    "db:staging:access-accounts": "node scripts/ensure-staging-access-accounts.mjs",
     "db:staging:seed": "node scripts/seed-staging.mjs"
   },
   "dependencies": {

@@ -12,8 +12,10 @@ import {
   isDepartmentScopedRole,
   normalizeUserDepartmentIds,
 } from "../../lib/user-departments";
+import { isGoalLimitOnlyUpdate } from "../../lib/permissions";
 import type {
   AppNotification,
+  AssigneePerformance,
   CreateDepartmentInput,
   CreateGoalInput,
   CreateTaskInput,
@@ -26,6 +28,7 @@ import type {
   SystemSettings,
   SubmitEmployeeTaskInput,
   SubmitCrossDepartmentTaskInput,
+  SupportAccessSession,
   ReviewTaskRoutingInput,
   ActivateReturnedTaskInput,
   Task,
@@ -53,6 +56,7 @@ import type {
   ProfileDepartmentRow,
   ProfileUpdate,
   SystemSettingsUpdate,
+  SupportAccessSessionRow,
   TaskAssigneeInsert,
   TaskActivityEventRow,
   TaskInsert,
@@ -81,6 +85,7 @@ export type MirsadSupabaseClient = SupabaseClient<Database>;
 
 export interface SupabaseDataSnapshot extends DataStore {
   currentUser: User;
+  hrPerformance: AssigneePerformance[];
 }
 
 export interface PublicBranding {
@@ -97,6 +102,17 @@ export interface SupabaseAdapterOptions {
   inviteEndpoint?: string;
   fetcher?: SupabaseAdapterFetch;
   now?: () => Date;
+}
+
+function mapSupportAccessSession(row: SupportAccessSessionRow): SupportAccessSession {
+  return {
+    id: row.id,
+    superAdminId: row.super_admin_id,
+    reason: row.reason,
+    startedAt: row.started_at,
+    expiresAt: row.expires_at,
+    endedAt: row.ended_at,
+  };
 }
 
 export class SupabaseAdapterError extends Error {
@@ -359,7 +375,19 @@ export class SupabaseDataAdapter {
       throw new SupabaseAuthenticationError("الحساب غير فعال أو لم تتم تهيئته بعد.");
     }
     const memberships = membershipData("load-current-profile-departments", membershipsResult);
-    return mapProfileRow(response.data, memberships.map((row) => row.department_id));
+    const profile = mapProfileRow(response.data, memberships.map((row) => row.department_id));
+    if (profile.role !== "super_admin") return profile;
+    const supportResult = await this.client
+      .from("support_access_sessions")
+      .select("*")
+      .eq("super_admin_id", profile.id)
+      .is("ended_at", null)
+      .gt("expires_at", this.nowIso())
+      .order("started_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (supportResult.error) throw adapterError("load-active-support-session", supportResult.error);
+    return { ...profile, supportAccessActive: Boolean(supportResult.data) };
   }
 
   async loadSnapshot(): Promise<SupabaseDataSnapshot> {
@@ -382,6 +410,8 @@ export class SupabaseDataAdapter {
       taskActivityEventsResult,
       taskApprovalEventsResult,
       taskRoutingEventsResult,
+      supportAccessSessionsResult,
+      hrPerformanceResult,
       settingsResult,
       currentDateResult,
     ] =
@@ -401,6 +431,8 @@ export class SupabaseDataAdapter {
         this.client.from("task_activity_events").select("*").order("occurred_at"),
         this.client.from("task_approval_events").select("*").order("created_at"),
         this.client.from("task_routing_events").select("*").order("created_at"),
+        this.client.from("support_access_sessions").select("*").order("started_at"),
+        this.client.rpc("get_hr_performance_summary"),
         this.client
           .from("system_settings")
           .select("*")
@@ -440,6 +472,14 @@ export class SupabaseDataAdapter {
       "load-task-routing-events",
       taskRoutingEventsResult,
     );
+    const supportAccessSessionRows = requireData(
+      "load-support-access-sessions",
+      supportAccessSessionsResult,
+    );
+    const hrPerformanceRows = requireData(
+      "load-hr-performance-summary",
+      hrPerformanceResult,
+    );
     const settingsRow = requireData("load-settings", settingsResult);
     const applicationNow = dateAtLocalNoon(
       requireData("load-application-date", currentDateResult),
@@ -476,8 +516,21 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 13,
+      schemaVersion: 14,
       currentUser,
+      hrPerformance: hrPerformanceRows.map((row) => ({
+        userId: row.user_id,
+        userName: row.user_name,
+        assignedTasks: Number(row.assigned_tasks),
+        completedTasks: Number(row.completed_tasks),
+        overdueTasks: Number(row.overdue_tasks),
+        inProgressTasks: Number(row.in_progress_tasks),
+        completionRate: Number(row.completion_rate),
+        onTimeRate: Number(row.on_time_rate),
+        averageCompletionDays: Number(row.average_completion_days),
+        score: Number(row.score),
+        rating: row.rating,
+      })),
       users,
       departments: departmentRows.map(mapDepartmentRow),
       goals: recalculated.goals,
@@ -490,6 +543,7 @@ export class SupabaseDataAdapter {
       taskActivityEvents: taskActivityEventRows.map(mapTaskActivityEventRow),
       taskApprovalEvents: taskApprovalEventRows.map(mapTaskApprovalEventRow),
       taskRoutingEvents: taskRoutingEventRows.map(mapTaskRoutingEventRow),
+      supportAccessSessions: supportAccessSessionRows.map(mapSupportAccessSession),
       settings: mapSystemSettingsRow(
         settingsRow,
         goalApproverRows.map((row) => row.profile_id),
@@ -1559,6 +1613,13 @@ export class SupabaseDataAdapter {
   }
 
   async updateSettings(input: UpdateSystemSettingsInput): Promise<SystemSettings> {
+    if (isGoalLimitOnlyUpdate(input)) {
+      const response = await this.client.rpc("update_goal_limit_per_period", {
+        p_goal_limit: input.goalLimitPerPeriod,
+      });
+      requireData("update-goal-limit", response);
+      return this.getSettings();
+    }
     const currentResult = await this.client
       .from("system_settings")
       .select("*")
@@ -1647,11 +1708,11 @@ export class SupabaseDataAdapter {
 
   async refreshDerivedStatuses(): Promise<{ goals: number; tasks: number }> {
     // These RPCs intentionally mutate rows across departments and the database
-    // permits them only for Admin/service-role callers. Other roles already
+    // permits them only for Super Admin/service-role callers. Other roles already
     // receive the same effective statuses from recalculateStoreMetrics, so do
     // not turn a normal snapshot refresh into a permission error for them.
     const profile = await this.getCurrentProfile();
-    if (!profile || profile.role !== "admin") return { goals: 0, tasks: 0 };
+    if (!profile || profile.role !== "super_admin") return { goals: 0, tasks: 0 };
 
     // Refresh tasks first because their lifecycle trigger may update linked
     // goals. Running both mutations concurrently could leave the final goal
@@ -1662,6 +1723,25 @@ export class SupabaseDataAdapter {
       goals: requireData("refresh-goal-statuses", goalsResult),
       tasks: requireData("refresh-overdue-tasks", tasksResult),
     };
+  }
+
+  async startSupportAccess(reason: string, durationMinutes = 60): Promise<SupportAccessSession> {
+    const response = await this.client.rpc("start_support_access", {
+      p_reason: reason,
+      p_duration_minutes: durationMinutes,
+    });
+    const rows = requireData("start-support-access", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseAdapterError("start-support-access", "تعذر إنشاء جلسة الدعم.");
+    return mapSupportAccessSession(row);
+  }
+
+  async endSupportAccess(): Promise<SupportAccessSession> {
+    const response = await this.client.rpc("end_support_access");
+    const rows = requireData("end-support-access", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseAdapterError("end-support-access", "لا توجد جلسة دعم نشطة.");
+    return mapSupportAccessSession(row);
   }
 }
 

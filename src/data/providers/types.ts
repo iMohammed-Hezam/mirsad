@@ -23,6 +23,7 @@ import type {
   SystemSettings,
   SubmitEmployeeTaskInput,
   SubmitCrossDepartmentTaskInput,
+  SupportAccessSession,
   Task,
   TaskApprovalEvent,
   TaskRoutingEvent,
@@ -92,6 +93,8 @@ export interface DataContextValue {
   allGoals: Goal[];
   allTasks: Task[];
   settings: SystemSettings;
+  activeSupportSession: SupportAccessSession | null;
+  supportAccessSessions: SupportAccessSession[];
 
   /** يدعم login({email,password}) وكذلك login(email,password) لسهولة ربط النماذج. */
   login: (
@@ -102,6 +105,8 @@ export interface DataContextValue {
   logout: () => DataActionResult<void>;
   resetDemoData: () => DataActionResult<void>;
   clearError: () => void;
+  startSupportAccess: (reason: string, durationMinutes?: number) => DataActionResult<SupportAccessSession>;
+  endSupportAccess: () => DataActionResult<SupportAccessSession>;
 
   getGoalById: (id: string) => Goal | undefined;
   getTaskById: (id: string) => Task | undefined;

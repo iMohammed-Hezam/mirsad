@@ -17,10 +17,12 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 13;
+const SCHEMA_VERSION = 14;
 
 export const DEMO_PASSWORDS = {
+  superAdmin: "Platform123!",
   admin: "Admin123!",
+  hr: "HrDemo123!",
   management: "Manage123!",
   supervisor: "Dept123!",
   employee: "Employee123!",
@@ -28,12 +30,28 @@ export const DEMO_PASSWORDS = {
 
 export const demoAccounts: DemoAccount[] = [
   {
-    label: "مدير النظام",
-    description: "صلاحية كاملة لإدارة النظام والمستخدمين والأقسام",
+    label: "مدير المنصة",
+    description: "إدارة المنصة ووضع الدعم المراقب",
+    email: "platform@mirsad.local",
+    password: DEMO_PASSWORDS.superAdmin,
+    role: "super_admin",
+    userId: "usr-admin",
+  },
+  {
+    label: "مسؤول المستخدمين",
+    description: "إضافة الحسابات ودعوتها وتعطيلها فقط",
     email: "admin@mirsad.local",
     password: DEMO_PASSWORDS.admin,
     role: "admin",
-    userId: "usr-admin",
+    userId: "usr-user-admin",
+  },
+  {
+    label: "الموارد البشرية",
+    description: "بيانات الموظفين وملخص الأداء دون محتوى المهام",
+    email: "hr@mirsad.local",
+    password: DEMO_PASSWORDS.hr,
+    role: "hr",
+    userId: "usr-hr",
   },
   {
     label: "الإدارة العامة",
@@ -310,12 +328,44 @@ function createUsers(createdAt: string): User[] {
     {
       id: "usr-admin",
       fullName: "مها الراشد",
+      email: "platform@mirsad.local",
+      username: "platform.admin",
+      role: "super_admin",
+      departmentId: null,
+      departmentIds: [],
+      jobTitle: "مديرة المنصة",
+      avatarUrl: null,
+      taskTimerEnabled: false,
+      isActive: true,
+      lastLoginAt: null,
+      createdAt,
+      updatedAt: createdAt,
+    },
+    {
+      id: "usr-user-admin",
+      fullName: "عمر المنصور",
       email: "admin@mirsad.local",
       username: "admin",
       role: "admin",
       departmentId: null,
       departmentIds: [],
-      jobTitle: "مديرة النظام",
+      jobTitle: "مسؤول حسابات المستخدمين",
+      avatarUrl: null,
+      taskTimerEnabled: false,
+      isActive: true,
+      lastLoginAt: null,
+      createdAt,
+      updatedAt: createdAt,
+    },
+    {
+      id: "usr-hr",
+      fullName: "هند العتيبي",
+      email: "hr@mirsad.local",
+      username: "hr",
+      role: "hr",
+      departmentId: null,
+      departmentIds: [],
+      jobTitle: "أخصائية موارد بشرية",
       avatarUrl: null,
       taskTimerEnabled: false,
       isActive: true,
@@ -881,6 +931,7 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
     timePauses: [],
     nonCompletionReports: [],
     taskActivityEvents: [],
+    supportAccessSessions: [],
     settings: {
       id: "settings-primary",
       systemName: "مِرصد",

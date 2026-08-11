@@ -174,6 +174,7 @@ function readClient() {
     goal_approval_events: [],
     goal_approvers: [],
     notifications: [],
+    support_access_sessions: [],
     system_settings: [settings],
   };
   const rpcCalls: string[] = [];
@@ -217,7 +218,9 @@ function readClient() {
           ? "2026-07-14"
           : name === "get_public_branding"
             ? [{ system_name: "مِرصد", company_name: "الشركة" }]
-            : name === "record_task_first_view"
+            : name === "get_hr_performance_summary"
+              ? []
+              : name === "record_task_first_view"
               ? [{ ...activityEvent, event_type: "first_viewed" }]
             : name === "soft_delete_goal" || name === "soft_delete_task"
               ? true

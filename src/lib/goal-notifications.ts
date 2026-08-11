@@ -32,7 +32,6 @@ export function getGoalApproverRecipientIds(
   return users
     .filter((user) => {
       if (!user.isActive || user.id === actorId) return false;
-      if (user.role === "admin") return true;
       const managementAllowed =
         ["management", "management_and_specific"].includes(settings.goalApproverMode) &&
         user.role === "management";

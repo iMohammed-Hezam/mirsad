@@ -95,7 +95,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (
       callerProfileError ||
       !callerProfile ||
-      callerProfile.role !== "admin" ||
+      !["super_admin", "admin"].includes(callerProfile.role) ||
       !callerProfile.is_active
     ) {
       return NextResponse.json(
@@ -115,7 +115,7 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const { data: target, error: targetError } = await adminClient
       .from("profiles")
-      .select("id,is_active")
+      .select("id,is_active,role")
       .eq("id", parsed.data.userId)
       .maybeSingle();
 
@@ -129,6 +129,15 @@ export async function POST(request: Request): Promise<NextResponse> {
       return NextResponse.json(
         { error: "فعّل حساب المستخدم قبل تعيين كلمة مرور مؤقتة." },
         { status: 422 },
+      );
+    }
+    if (
+      callerProfile.role === "admin" &&
+      !["management", "department_supervisor", "employee"].includes(target.role)
+    ) {
+      return NextResponse.json(
+        { error: "لا يمكنك إدارة بيانات دخول هذا الحساب الإداري." },
+        { status: 403 },
       );
     }
 
