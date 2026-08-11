@@ -24,3 +24,23 @@ export function normalizeUserDepartmentIds(
     ),
   ];
 }
+
+const NON_DEPARTMENT_ORGANIZATION_LABELS: Partial<Record<UserRole, string>> = {
+  super_admin: "إدارة المنصة",
+  admin: "إدارة النظام",
+  hr: "الموارد البشرية",
+  management: "الإدارة العامة",
+};
+
+/**
+ * يعرض الجهة الحقيقية للحساب دون افتراض أن كل مستخدم بلا قسم يتبع
+ * الإدارة العامة. الأدوار التشغيلية بلا قسم تظهر كحالة تحتاج تصحيحًا.
+ */
+export function getUserOrganizationLabel(
+  role: UserRole,
+  departmentNames: readonly string[] = [],
+): string {
+  const names = [...new Set(departmentNames.map((name) => name.trim()).filter(Boolean))];
+  if (names.length > 0) return names.join("، ");
+  return NON_DEPARTMENT_ORGANIZATION_LABELS[role] ?? "غير محدد";
+}

@@ -58,6 +58,7 @@ import {
 } from "@/components/ui";
 import { formatArabicDate } from "@/lib/date-utils";
 import {
+  getUserOrganizationLabel,
   isDepartmentScopedRole,
   normalizeUserDepartmentIds,
 } from "@/lib/user-departments";
@@ -500,7 +501,7 @@ export function UsersAdminPage() {
     { accessorKey: "role", header: "الدور", cell: ({ row }) => <Badge variant={row.original.role === "super_admin" ? "navy" : row.original.role === "admin" ? "blue" : row.original.role === "hr" ? "purple" : row.original.role === "management" ? "blue" : "green"}>{ROLE_LABELS[row.original.role]}</Badge> },
     {
       accessorKey: "departmentId",
-      header: "الأقسام",
+      header: "الجهة / الأقسام",
       cell: ({ row }) => {
         const userDepartments = normalizeUserDepartmentIds(
           row.original.role,
@@ -509,7 +510,13 @@ export function UsersAdminPage() {
         )
           .map((departmentId) => allDepartments.find((department) => department.id === departmentId))
           .filter((department): department is Department => Boolean(department));
-        if (userDepartments.length === 0) return <span className="text-slate-500">الإدارة العامة</span>;
+        if (userDepartments.length === 0) {
+          return (
+            <span className="text-slate-500">
+              {getUserOrganizationLabel(row.original.role)}
+            </span>
+          );
+        }
         return (
           <div className="flex min-w-48 flex-wrap gap-1.5">
             {userDepartments.map((department) => (
