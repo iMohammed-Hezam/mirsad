@@ -89,3 +89,20 @@ test("Migration الأدوار الجديدة تحتوي دعمًا مؤقتًا
     /task\.title|task\.notes/,
   );
 });
+
+test("مزامنة Supabase Auth تسمح بآخر دخول فقط ولا تتجاوز حقول الصلاحيات", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202608110002_auth_profile_sync_guard.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+
+  assert.match(migration, /auth\.uid\(\) is null/);
+  assert.match(migration, /pg_trigger_depth\(\) > 1/);
+  assert.match(migration, /new\.role is not distinct from old\.role/);
+  assert.match(migration, /new\.department_id is not distinct from old\.department_id/);
+  assert.match(migration, /new\.is_active is not distinct from old\.is_active/);
+  assert.match(migration, /new\.task_timer_enabled is not distinct from old\.task_timer_enabled/);
+});
