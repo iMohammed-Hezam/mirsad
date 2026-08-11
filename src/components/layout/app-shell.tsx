@@ -25,6 +25,7 @@ import {
   Target,
   UserRound,
   Users,
+  BriefcaseBusiness,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -33,7 +34,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useData } from "@/data/providers/data-provider";
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
 import { cn, initials } from "@/lib/utils";
-import { canAccessRoute, canApproveGoals } from "@/lib/permissions";
+import { canAccessRoute, canApproveGoals, getDefaultRouteForUser } from "@/lib/permissions";
+import { ROLE_LABELS } from "@/types";
 
 type NavItem = {
   label: string;
@@ -61,6 +63,24 @@ const adminNav: NavItem[] = [
   { label: "إعداد النظام", href: "/admin/setup", icon: ShieldCheck },
   { label: "حالة قاعدة البيانات", href: "/admin/database", icon: Database },
   { label: "التكاملات", href: "/admin/integrations", icon: Cable },
+];
+
+const platformNav: NavItem[] = [
+  { label: "إدارة المنصة", href: "/platform", icon: ShieldCheck, exact: true },
+  { label: "إدارة المستخدمين", href: "/admin/users", icon: Users },
+  { label: "الموارد البشرية", href: "/hr", icon: BriefcaseBusiness },
+];
+
+const userAdminNav: NavItem[] = [
+  { label: "إدارة المستخدمين", href: "/admin/users", icon: Users, exact: true },
+  { label: "الأقسام والهيكل", href: "/admin/departments", icon: Building2 },
+  { label: "حدود الأهداف", href: "/admin/goal-limits", icon: SlidersHorizontal },
+  { label: "الملف الشخصي", href: "/profile", icon: UserRound },
+];
+
+const hrNav: NavItem[] = [
+  { label: "الموارد البشرية", href: "/hr", icon: BriefcaseBusiness, exact: true },
+  { label: "الملف الشخصي", href: "/profile", icon: UserRound },
 ];
 
 const employeeNav: NavItem[] = [
@@ -116,6 +136,8 @@ const titleMap: Record<string, string> = {
   setup: "إعداد وتشغيل النظام",
   database: "حالة الاتصال",
   integrations: "التكاملات المستقبلية",
+  platform: "إدارة المنصة",
+  hr: "الموارد البشرية",
 };
 
 function notificationTone(type: string) {
@@ -167,6 +189,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     unreadNotificationCount,
     markNotificationRead,
     markAllNotificationsRead,
+    activeSupportSession,
   } = useData();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
@@ -195,17 +218,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       return;
     }
     if (!canAccessRoute(currentUser, pathname)) {
-      router.replace(
-        currentUser.role === "employee"
-          ? "/employee"
-          : currentUser.role === "department_supervisor"
-            ? "/department"
-            : "/dashboard",
-      );
-      return;
-    }
-    if (pathname.startsWith("/admin") && currentUser.role !== "admin") {
-      router.replace(currentUser.role === "department_supervisor" ? "/department" : "/dashboard");
+      router.replace(getDefaultRouteForUser(currentUser));
       return;
     }
     if (currentUser.role === "department_supervisor" && pathname === "/dashboard") {
@@ -261,16 +274,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     );
   }
 
-  const roleLabel =
-    currentUser.role === "admin"
-      ? "مدير النظام"
-      : currentUser.role === "management"
-        ? "الإدارة العامة"
-        : currentUser.role === "department_supervisor"
-          ? `مشرف ${supervisorDepartment?.name ?? "القسم"}`
-          : "موظف";
-  const roleMainNav =
-    currentUser.role === "employee"
+  const roleLabel = currentUser.role === "department_supervisor"
+    ? `مشرف ${supervisorDepartment?.name ?? "القسم"}`
+    : ROLE_LABELS[currentUser.role];
+  const roleMainNav = currentUser.role === "super_admin"
+    ? activeSupportSession ? mainNav : []
+    : currentUser.role === "admin"
+      ? userAdminNav
+      : currentUser.role === "hr"
+        ? hrNav
+        : currentUser.role === "employee"
       ? employeeNav
       : currentUser.role === "department_supervisor"
       ? mainNav
@@ -285,10 +298,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const visibleMainNav = canApproveGoals(currentUser, settings)
     ? roleMainNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
     : roleMainNav;
-  const navigationWithTaskApprovals = currentUser.role === "admin" || currentUser.role === "department_supervisor"
+  const navigationWithTaskApprovals = (currentUser.role === "super_admin" && Boolean(activeSupportSession)) || currentUser.role === "department_supervisor"
     ? visibleMainNav.flatMap((item, index) => index === 0 ? [item, taskApprovalNav] : [item])
     : visibleMainNav;
-  const navigation = currentUser.role === "admin" || currentUser.role === "management"
+  const navigation = (currentUser.role === "super_admin" && Boolean(activeSupportSession)) || currentUser.role === "management"
     ? navigationWithTaskApprovals.flatMap((item, index) => index === 0 ? [item, taskRoutingNav] : [item])
     : navigationWithTaskApprovals;
 
@@ -318,17 +331,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <div>
           {!sidebarCompact ? <p className="mb-2 px-3 text-[9px] font-bold tracking-wider text-white/30">مساحة العمل</p> : null}
           <div className="space-y-1">
+            {currentUser.role === "super_admin" ? platformNav.map((item) => (
+              <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
+            )) : null}
             {navigation.map((item) => (
               <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
             ))}
           </div>
         </div>
 
-        {currentUser.role === "admin" ? (
+        {currentUser.role === "super_admin" ? (
           <div>
             {!sidebarCompact ? <p className="mb-2 px-3 text-[9px] font-bold tracking-wider text-white/30">إدارة النظام</p> : null}
             <div className="space-y-1">
-              {adminNav.map((item) => (
+              {adminNav.filter((item) => item.href !== "/admin/users").map((item) => (
                 <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
               ))}
             </div>
@@ -385,6 +401,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="mr-auto flex items-center gap-2 sm:gap-3">
+            {activeSupportSession ? (
+              <Link
+                className="hidden items-center gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-[10px] font-black text-amber-800 ring-1 ring-amber-200 sm:inline-flex"
+                href="/platform"
+                title={`سبب الدخول: ${activeSupportSession.reason}`}
+              >
+                <ShieldCheck className="h-3.5 w-3.5" /> وضع الدعم نشط
+              </Link>
+            ) : null}
             <span className="hidden rounded-lg bg-slate-50 px-3 py-2 text-[10px] font-bold text-slate-500 xl:inline-flex">
               {formatArabicDate(new Date(), "EEEE، d MMMM")}
             </span>

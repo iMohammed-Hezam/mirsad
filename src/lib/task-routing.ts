@@ -27,7 +27,7 @@ export function getTaskRoutingManagementRecipientIds(
       (user) =>
         user.isActive &&
         user.id !== actorId &&
-        (user.role === "admin" || user.role === "management"),
+        user.role === "management",
     )
     .map((user) => user.id);
 }

@@ -63,15 +63,30 @@ async function main() {
   );
   if (!departments?.length) throw new Error("لا توجد أقسام بعد تطبيق migrations على Staging.");
 
-  const demoAdminEmail = "admin@mirsad-demo.invalid";
   const accounts = [
     {
-      email: demoAdminEmail,
-      fullName: "مديرة النظام التجريبية",
+      email: "platform@mirsad-demo.invalid",
+      fullName: "مدير المنصة التجريبية",
+      username: "platform.demo",
+      role: "super_admin",
+      departmentSlug: null,
+      jobTitle: "مدير منصة Demo",
+    },
+    {
+      email: "admin@mirsad-demo.invalid",
+      fullName: "مسؤول المستخدمين التجريبي",
       username: "admin.demo",
       role: "admin",
       departmentSlug: null,
-      jobTitle: "مديرة نظام Demo",
+      jobTitle: "مسؤول مستخدمين Demo",
+    },
+    {
+      email: "hr@mirsad-demo.invalid",
+      fullName: "مسؤولة الموارد البشرية التجريبية",
+      username: "hr.demo",
+      role: "hr",
+      departmentSlug: null,
+      jobTitle: "موارد بشرية Demo",
     },
     {
       email: "management@mirsad-demo.invalid",
@@ -181,7 +196,7 @@ async function main() {
     "تعذر ضبط إعدادات Demo",
   );
 
-  const adminId = profileByKey.get("admin");
+  const superAdminId = profileByKey.get("super_admin");
   const now = new Date();
   const year = now.getUTCFullYear();
   const month = now.getUTCMonth() + 1;
@@ -230,7 +245,7 @@ async function main() {
         status: "in_progress",
         archived_at: null,
         deleted_at: null,
-        created_by: adminId,
+        created_by: superAdminId,
       },
       {
         id: monthlyId,
@@ -249,7 +264,7 @@ async function main() {
         status: "in_progress",
         archived_at: null,
         deleted_at: null,
-        created_by: adminId,
+        created_by: superAdminId,
       },
       {
         id: weeklyId,
@@ -268,7 +283,7 @@ async function main() {
         status: "in_progress",
         archived_at: null,
         deleted_at: null,
-        created_by: adminId,
+        created_by: superAdminId,
       },
     );
 
@@ -298,7 +313,7 @@ async function main() {
         completion_delay_days: 0,
         archived_at: null,
         deleted_at: null,
-        created_by: adminId,
+        created_by: superAdminId,
       });
       assignees.push({
         id: deterministicUuid(`assignee:${department.slug}:${index}`),
@@ -312,9 +327,9 @@ async function main() {
     Object.assign(goal, {
       approval_status: "approved",
       submitted_at: now.toISOString(),
-      submitted_by: adminId,
+      submitted_by: superAdminId,
       approved_at: now.toISOString(),
-      approved_by: adminId,
+      approved_by: superAdminId,
       approval_note: "بيانات Demo معتمدة تلقائيًا عند التهيئة",
     });
   }
@@ -327,25 +342,12 @@ async function main() {
     await client.from("tasks").upsert(tasks, { onConflict: "id" }),
     "تعذر إنشاء مهام Demo",
   );
-  const actingClient = createClient(
-    supabaseUrl,
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
-    { auth: { autoRefreshToken: false, detectSessionInUrl: false, persistSession: false } },
-  );
   await requireData(
-    await actingClient.auth.signInWithPassword({ email: demoAdminEmail, password }),
-    "تعذر بدء جلسة مدير Demo لإسناد المهام",
+    await client
+      .from("task_assignees")
+      .upsert(assignees, { onConflict: "task_id,profile_id" }),
+    "تعذر إسناد مهام Demo",
   );
-  try {
-    await requireData(
-      await actingClient
-        .from("task_assignees")
-        .upsert(assignees, { onConflict: "task_id,profile_id" }),
-      "تعذر إسناد مهام Demo",
-    );
-  } finally {
-    await actingClient.auth.signOut();
-  }
 
   console.log(
     `اكتملت تهيئة Staging بأمان: ${accounts.length} حسابًا، ${goals.length} هدفًا، ${tasks.length} مهمة.`,

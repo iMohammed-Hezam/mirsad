@@ -17,7 +17,9 @@ const PROFILE_COLUMNS =
   "id, full_name, email, username, role, department_id, job_title, avatar_url, task_timer_enabled, is_active, last_login_at, created_at, updated_at";
 
 const USER_ROLES = new Set<UserRole>([
+  "super_admin",
   "admin",
+  "hr",
   "management",
   "department_supervisor",
   "employee",

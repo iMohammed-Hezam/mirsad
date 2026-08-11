@@ -32,6 +32,10 @@ import {
   canActivateReturnedTask,
   canReviewTaskApproval,
   canReviewTaskRouting,
+  canManageUser,
+  canManageUserRole,
+  canUpdateStaffProfile,
+  isGoalLimitOnlyUpdate,
   canSubmitEmployeeTaskInDepartment,
   canViewGoal,
   filterAccessibleDepartments,
@@ -75,6 +79,7 @@ import type {
   SystemSettings,
   SubmitEmployeeTaskInput,
   SubmitCrossDepartmentTaskInput,
+  SupportAccessSession,
   Task,
   TaskActivityEvent,
   TaskApprovalEvent,
@@ -135,7 +140,7 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7 || candidate.schemaVersion === 8 || candidate.schemaVersion === 9 || candidate.schemaVersion === 10 || candidate.schemaVersion === 11 || candidate.schemaVersion === 12 || candidate.schemaVersion === 13) &&
+    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7 || candidate.schemaVersion === 8 || candidate.schemaVersion === 9 || candidate.schemaVersion === 10 || candidate.schemaVersion === 11 || candidate.schemaVersion === 12 || candidate.schemaVersion === 13 || candidate.schemaVersion === 14) &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -145,6 +150,7 @@ function isDataStore(value: unknown): value is DataStore {
 }
 
 function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
+  const isLegacyAccessModel = store.schemaVersion < 14;
   const normalizedGoals = store.goals.map((goal) => {
     const approvalStatus = goal.approvalStatus ?? "approved";
     const legacyApproved = goal.approvalStatus === undefined;
@@ -201,12 +207,28 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   const recalculated = recalculateStoreMetrics(normalizedGoals, normalizedTasks, now);
   const users = store.users.map((user) => ({
     ...user,
+    ...(isLegacyAccessModel && user.id === "usr-admin"
+      ? {
+          email: "platform@mirsad.local",
+          username: "platform.admin",
+          role: "super_admin" as const,
+          jobTitle: "مدير المنصة",
+        }
+      : {}),
     departmentIds: [...new Set(user.departmentIds ?? (user.departmentId ? [user.departmentId] : []))],
     taskTimerEnabled: user.taskTimerEnabled ?? false,
   }));
+  if (isLegacyAccessModel) {
+    const accessUsers = createSeedData(now).users.filter((user) =>
+      ["usr-user-admin", "usr-hr"].includes(user.id),
+    );
+    for (const user of accessUsers) {
+      if (!users.some((candidate) => candidate.id === user.id)) users.push(user);
+    }
+  }
   return {
     ...store,
-    schemaVersion: 13,
+    schemaVersion: 14,
     departments: store.departments.map((department) => ({
       ...department,
       supervisionMode: department.supervisionMode ?? "single",
@@ -222,6 +244,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
     timePauses: store.timePauses ?? [],
     nonCompletionReports: store.nonCompletionReports ?? [],
     taskActivityEvents: backfillTaskActivityEvents(store),
+    supportAccessSessions: store.supportAccessSessions ?? [],
     goalApprovalEvents: store.goalApprovalEvents ?? [],
     taskApprovalEvents: store.taskApprovalEvents ?? [],
     taskRoutingEvents: store.taskRoutingEvents ?? [],
@@ -335,6 +358,22 @@ function createTaskRoutingNotifications(
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function findActiveSupportSession(
+  sessions: readonly SupportAccessSession[],
+  superAdminId: string | null | undefined,
+  now = new Date(),
+): SupportAccessSession | null {
+  if (!superAdminId) return null;
+  return sessions
+    .filter(
+      (session) =>
+        session.superAdminId === superAdminId &&
+        session.endedAt === null &&
+        new Date(session.expiresAt).getTime() > now.getTime(),
+    )
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null;
 }
 
 function backfillTaskActivityEvents(store: DataStore): TaskActivityEvent[] {
@@ -734,8 +773,19 @@ export function DataProvider({
     }
   }, [isHydrated, storageKey, store]);
 
-  const currentUser =
+  const baseCurrentUser =
     store.users.find((user) => user.id === sessionUserId && user.isActive) ?? null;
+  const activeSupportSession = findActiveSupportSession(
+    store.supportAccessSessions,
+    baseCurrentUser?.role === "super_admin" ? baseCurrentUser.id : null,
+  );
+  const currentUser = baseCurrentUser
+    ? {
+        ...baseCurrentUser,
+        supportAccessActive:
+          baseCurrentUser.role === "super_admin" && Boolean(activeSupportSession),
+      }
+    : null;
 
   function mutate(operation: (current: DataStore) => DataStore): DataStore {
     try {
@@ -755,7 +805,12 @@ export function DataProvider({
       (user) => user.id === sessionUserIdRef.current && user.isActive,
     );
     if (!actor) throw new AuthorizationError("يرجى تسجيل الدخول أولًا");
-    return actor;
+    return {
+      ...actor,
+      supportAccessActive:
+        actor.role === "super_admin" &&
+        Boolean(findActiveSupportSession(storeRef.current.supportAccessSessions, actor.id)),
+    };
   }
 
   function persistSession(userId: string | null): void {
@@ -830,6 +885,59 @@ export function DataProvider({
     }
   }
 
+  function startSupportAccess(reason: string, durationMinutes = 60): SupportAccessSession {
+    const actor = requireCurrentUser();
+    if (actor.role !== "super_admin") {
+      throw new AuthorizationError("وضع الدعم متاح لمدير المنصة فقط");
+    }
+    const normalizedReason = reason.trim();
+    if (normalizedReason.length < 10) {
+      throw new ValidationError("اكتب سببًا واضحًا لا يقل عن 10 أحرف");
+    }
+    if (normalizedReason.length > 500) {
+      throw new ValidationError("سبب الدخول أطول من الحد المسموح");
+    }
+    if (!Number.isInteger(durationMinutes) || durationMinutes < 15 || durationMinutes > 120) {
+      throw new ValidationError("مدة الدعم يجب أن تكون بين 15 و120 دقيقة");
+    }
+    if (findActiveSupportSession(storeRef.current.supportAccessSessions, actor.id)) {
+      throw new ValidationError("وضع الدعم مفعل بالفعل");
+    }
+    const startedAt = nowIso();
+    const session: SupportAccessSession = {
+      id: createId("support"),
+      superAdminId: actor.id,
+      reason: normalizedReason,
+      startedAt,
+      expiresAt: new Date(
+        new Date(startedAt).getTime() + durationMinutes * 60_000,
+      ).toISOString(),
+      endedAt: null,
+    };
+    const next = mutate((current) => ({
+      ...current,
+      supportAccessSessions: [...current.supportAccessSessions, session],
+    }));
+    return next.supportAccessSessions.find((candidate) => candidate.id === session.id) as SupportAccessSession;
+  }
+
+  function endSupportAccess(): SupportAccessSession {
+    const actor = requireCurrentUser();
+    if (actor.role !== "super_admin") {
+      throw new AuthorizationError("وضع الدعم متاح لمدير المنصة فقط");
+    }
+    const active = findActiveSupportSession(storeRef.current.supportAccessSessions, actor.id);
+    if (!active) throw new ValidationError("لا توجد جلسة دعم نشطة");
+    const endedAt = nowIso();
+    const next = mutate((current) => ({
+      ...current,
+      supportAccessSessions: current.supportAccessSessions.map((session) =>
+        session.id === active.id ? { ...session, endedAt } : session,
+      ),
+    }));
+    return next.supportAccessSessions.find((candidate) => candidate.id === active.id) as SupportAccessSession;
+  }
+
   const currentUserCanApproveGoals = canApproveGoals(currentUser, store.settings);
   const accessibleGoals = filterAccessibleGoalsWithApproval(currentUser, store.goals, store.settings).filter(
     (goal) => goal.deletedAt === null,
@@ -898,7 +1006,10 @@ export function DataProvider({
   const accessibleTaskIds = new Set(accessibleTasks.map((task) => task.id));
   const canReadAllTaskExecution = (taskId: string) => {
     if (!currentUser) return false;
-    if (currentUser.role === "admin" || currentUser.role === "management") return true;
+    if (
+      (currentUser.role === "super_admin" && currentUser.supportAccessActive) ||
+      currentUser.role === "management"
+    ) return true;
     const task = accessibleTasks.find((candidate) => candidate.id === taskId);
     return Boolean(
       currentUser.role === "department_supervisor" &&
@@ -1023,6 +1134,14 @@ export function DataProvider({
   }
 
   function getAssigneePerformance(filters: DataFilters = {}) {
+    if (currentUser?.role === "hr") {
+      return calculateAssigneePerformance(
+        storeRef.current.users.filter((user) =>
+          ["management", "department_supervisor", "employee"].includes(user.role),
+        ),
+        applyTaskFilters(storeRef.current.tasks, filters),
+      );
+    }
     return calculateAssigneePerformance(
       users,
       applyTaskFilters(allTasks, filters),
@@ -1076,7 +1195,10 @@ export function DataProvider({
       }
     }
 
-    if (!canCreateGoalInDepartment(actor, candidate.departmentId) && actor.role !== "admin") {
+    if (
+      !canCreateGoalInDepartment(actor, candidate.departmentId) &&
+      !(actor.role === "super_admin" && actor.supportAccessActive)
+    ) {
       throw new AuthorizationError();
     }
   }
@@ -1165,7 +1287,7 @@ export function DataProvider({
     ];
     const requiresReapproval =
       storeRef.current.settings.goalApprovalEnabled &&
-      actor.role !== "admin" &&
+      !(actor.role === "super_admin" && actor.supportAccessActive) &&
       existing.approvalStatus === "approved" &&
       substantiveFields.some((field) => normalized[field] !== existing[field]);
     const updated: Goal = {
@@ -1328,7 +1450,7 @@ export function DataProvider({
     if (!existing || existing.approvalStatus !== "pending") {
       throw new ValidationError("الهدف ليس بانتظار الاعتماد");
     }
-    if (actor.role !== "admin" && existing.createdBy !== actor.id) throw new AuthorizationError();
+    if (!(actor.role === "super_admin" && actor.supportAccessActive) && existing.createdBy !== actor.id) throw new AuthorizationError();
     const timestamp = nowIso();
     const next = mutate((current) => ({
       ...current,
@@ -1359,7 +1481,7 @@ export function DataProvider({
     if (!existing || existing.approvalStatus !== "pending") {
       throw new ValidationError("الهدف ليس بانتظار الاعتماد");
     }
-    if (actor.role !== "admin" && existing.createdBy === actor.id) {
+    if (!(actor.role === "super_admin" && actor.supportAccessActive) && existing.createdBy === actor.id) {
       throw new AuthorizationError("لا يمكنك اعتماد هدف أنشأته بنفسك");
     }
     const normalizedNote = note.trim();
@@ -1458,7 +1580,7 @@ export function DataProvider({
     if (
       !canCreateDetail &&
       !canCreateTaskInDepartment(actor, candidate.departmentId) &&
-      actor.role !== "admin"
+      !(actor.role === "super_admin" && actor.supportAccessActive)
     ) {
       throw new AuthorizationError();
     }
@@ -1807,7 +1929,10 @@ export function DataProvider({
       if (!goal) throw new ValidationError("الهدف المرتبط غير متاح أو غير معتمد");
     }
     const managementExists = storeRef.current.users.some(
-      (user) => user.isActive && (user.role === "admin" || user.role === "management"),
+      (user) =>
+        user.isActive &&
+        (user.role === "management" ||
+          (user.role === "super_admin" && user.supportAccessActive)),
     );
     if (!managementExists) {
       throw new ValidationError("لا توجد جهة إدارة فعالة لتوجيه المهمة");
@@ -2549,6 +2674,9 @@ export function DataProvider({
   function createUser(input: CreateUserInput): User {
     const actor = requireCurrentUser();
     assertPermission(actor, "users:manage");
+    if (!canManageUserRole(actor, input.role)) {
+      throw new AuthorizationError("لا يمكنك إنشاء حساب بهذا الدور");
+    }
     if (!input.fullName.trim()) throw new ValidationError("اسم المستخدم مطلوب");
     validateUser(input);
     const timestamp = nowIso();
@@ -2581,10 +2709,24 @@ export function DataProvider({
 
   function updateUser(id: string, input: UpdateUserInput): User {
     const actor = requireCurrentUser();
-    assertPermission(actor, "users:manage");
     const existing = storeRef.current.users.find((user) => user.id === id);
     if (!existing) throw new DataProviderError("المستخدم غير موجود");
+    const hrUpdate = canUpdateStaffProfile(actor, existing);
+    if (!canManageUser(actor, existing) && !hrUpdate) {
+      throw new AuthorizationError("ليس لديك صلاحية تعديل هذا المستخدم");
+    }
+    if (hrUpdate) {
+      const disallowedFields = Object.keys(input).filter(
+        (key) => !["fullName", "jobTitle", "departmentId", "departmentIds"].includes(key),
+      );
+      if (disallowedFields.length > 0) {
+        throw new AuthorizationError("الموارد البشرية تعدّل البيانات الوظيفية فقط");
+      }
+    }
     const role = input.role ?? existing.role;
+    if (!hrUpdate && !canManageUserRole(actor, role)) {
+      throw new AuthorizationError("لا يمكنك منح هذا الدور");
+    }
     const updated: User = {
       ...existing,
       ...input,
@@ -2611,6 +2753,15 @@ export function DataProvider({
     validateUser(updated, existing.id);
     if (updated.id === actor.id && !updated.isActive) {
       throw new ValidationError("لا يمكنك تعطيل حسابك الحالي");
+    }
+    if (
+      existing.role === "super_admin" &&
+      (updated.role !== "super_admin" || !updated.isActive) &&
+      storeRef.current.users.filter(
+        (user) => user.role === "super_admin" && user.isActive && user.id !== existing.id,
+      ).length === 0
+    ) {
+      throw new ValidationError("يجب أن يبقى مدير منصة نشط واحد على الأقل");
     }
     const next = mutate((current) => ({
       ...current,
@@ -2741,7 +2892,10 @@ export function DataProvider({
 
   function updateSettings(input: UpdateSystemSettingsInput): SystemSettings {
     const actor = requireCurrentUser();
-    assertPermission(actor, "settings:manage");
+    assertPermission(
+      actor,
+      isGoalLimitOnlyUpdate(input) ? "goal_limits:manage" : "settings:manage",
+    );
     const current = storeRef.current.settings;
     const updated: SystemSettings = {
       ...current,
@@ -2856,11 +3010,16 @@ export function DataProvider({
     allGoals,
     allTasks,
     settings: store.settings,
+    activeSupportSession,
+    supportAccessSessions:
+      currentUser?.role === "super_admin" ? store.supportAccessSessions : [],
     login,
     loginAsDemo,
     logout,
     resetDemoData,
     clearError: () => setError(null),
+    startSupportAccess,
+    endSupportAccess,
     getGoalById,
     getTaskById,
     getUserById,

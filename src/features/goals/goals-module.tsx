@@ -558,7 +558,7 @@ export function GoalFormPage({ goalId }: { goalId?: string }) {
               <FormField className="md:col-span-2" label="الهدف الأعلى المرتبط" hint="اختياري — يمكن أن يكون الهدف مستقلًا.">
                 <Select {...register("parentGoalId")}><option value="">هدف مستقل</option>{parentGoals.map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}</Select>
               </FormField>
-              {isEdit && (currentUser?.role === "admin" || existing?.approvalStatus === "approved") ? (
+              {isEdit && (currentUser?.role === "super_admin" || existing?.approvalStatus === "approved") ? (
                 <FormField className="md:col-span-2" label="الحالة">
                   <Select {...register("status")}>{(Object.keys(GOAL_STATUS_LABELS) as GoalStatus[]).filter((status) => status !== "archived").map((status) => <option key={status} value={status}>{GOAL_STATUS_LABELS[status]}</option>)}</Select>
                 </FormField>
@@ -681,7 +681,7 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
                 </div>
                 <div className="flex shrink-0 flex-wrap gap-2">
                   {["draft", "changes_requested"].includes(goal.approvalStatus) && editable ? <Button size="sm" leadingIcon={<Send className="h-3.5 w-3.5" />} onClick={sendForApproval}>إرسال للاعتماد</Button> : null}
-                  {goal.approvalStatus === "pending" && (currentUser?.role === "admin" || currentUser?.id === goal.createdBy) ? <Button size="sm" variant="outline" onClick={withdrawApproval}>سحب الطلب</Button> : null}
+                  {goal.approvalStatus === "pending" && (currentUser?.role === "super_admin" || currentUser?.id === goal.createdBy) ? <Button size="sm" variant="outline" onClick={withdrawApproval}>سحب الطلب</Button> : null}
                   {goal.approvalStatus === "pending" && approver ? <Link className="focus-ring inline-flex h-8 items-center rounded-lg bg-[#123F5D] px-3 text-xs font-bold text-white" href="/goal-approvals">اتخاذ قرار</Link> : null}
                 </div>
               </div>

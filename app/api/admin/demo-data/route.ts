@@ -100,9 +100,9 @@ export async function POST(request: Request): Promise<NextResponse> {
       .select("role,is_active")
       .eq("id", user.id)
       .maybeSingle();
-    if (profileError || !profile || profile.role !== "admin" || !profile.is_active) {
+    if (profileError || !profile || profile.role !== "super_admin" || !profile.is_active) {
       return NextResponse.json(
-        { error: "هذه العملية متاحة لمدير النظام فقط." },
+        { error: "هذه العملية متاحة لمدير المنصة فقط." },
         { status: 403 },
       );
     }

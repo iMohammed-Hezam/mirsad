@@ -25,9 +25,13 @@ import {
 } from "@/features/admin/admin-pages";
 import { Card, CardContent } from "@/components/ui";
 import { useData } from "@/data/providers/data-provider";
+import { HrWorkspacePage, PlatformAccessPage } from "@/features/platform/access-pages";
 
 export function PlatformRouter({ segments }: { segments: string[] }) {
   const [section = "dashboard", second, third] = segments;
+
+  if (section === "platform") return <PlatformAccessPage />;
+  if (section === "hr") return <HrWorkspacePage />;
 
   if (section === "dashboard") return <ManagementDashboard />;
   if (section === "department") return <DepartmentDashboard />;

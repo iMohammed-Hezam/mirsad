@@ -13,6 +13,7 @@ import {
   ShieldCheck,
   Target,
   UserRoundCheck,
+  BriefcaseBusiness,
   Users,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -21,6 +22,7 @@ import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { useData } from "@/data/providers/data-provider";
+import { getDefaultRouteForUser } from "@/lib/permissions";
 
 const schema = z.object({
   email: z.string().min(1, "أدخل البريد الإلكتروني").email("صيغة البريد الإلكتروني غير صحيحة"),
@@ -31,12 +33,28 @@ type LoginValues = z.infer<typeof schema>;
 
 const demoAccounts = [
   {
-    title: "مدير النظام",
-    subtitle: "صلاحية كاملة",
-    email: "admin@mirsad.local",
-    password: "Admin123!",
+    title: "مدير المنصة",
+    subtitle: "إدارة المنصة والدعم",
+    email: "platform@mirsad.local",
+    password: "Platform123!",
     icon: ShieldCheck,
     tone: "bg-[#EAF3FF] text-[#2F80ED]",
+  },
+  {
+    title: "مسؤول المستخدمين",
+    subtitle: "الحسابات والدعوات",
+    email: "admin@mirsad.local",
+    password: "Admin123!",
+    icon: Users,
+    tone: "bg-sky-50 text-sky-700",
+  },
+  {
+    title: "الموارد البشرية",
+    subtitle: "البيانات الوظيفية",
+    email: "hr@mirsad.local",
+    password: "HrDemo123!",
+    icon: BriefcaseBusiness,
+    tone: "bg-fuchsia-50 text-fuchsia-700",
   },
   {
     title: "الإدارة العامة",
@@ -86,13 +104,7 @@ export function LoginPage() {
 
   useEffect(() => {
     if (!isLoading && isAuthenticated && currentUser) {
-      router.replace(
-        currentUser.role === "employee"
-          ? "/employee"
-          : currentUser.role === "department_supervisor"
-            ? "/department"
-            : "/dashboard",
-      );
+      router.replace(getDefaultRouteForUser(currentUser));
     }
   }, [currentUser, isAuthenticated, isLoading, router]);
 
@@ -244,7 +256,7 @@ export function LoginPage() {
                   <span className="h-px flex-1 bg-slate-200" />
                 </div>
 
-                <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
+                <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
                   {demoAccounts.map((account) => {
                     const Icon = account.icon;
                     return (

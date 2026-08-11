@@ -14,7 +14,7 @@ export type Json =
   | { [key: string]: Json | undefined }
   | Json[];
 
-export type AppRole = "admin" | "management" | "department_supervisor" | "employee";
+export type AppRole = "super_admin" | "admin" | "hr" | "management" | "department_supervisor" | "employee";
 export type AssigneeVisibility = "department_only" | "all_active_users";
 export type DepartmentSupervisionModeRow = "single" | "multiple";
 export type GoalTypeRow = "annual" | "quarterly" | "monthly" | "weekly";
@@ -118,6 +118,15 @@ export type ProfileRow = {
   last_login_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export type SupportAccessSessionRow = {
+  id: string;
+  super_admin_id: string;
+  reason: string;
+  started_at: string;
+  expires_at: string;
+  ended_at: string | null;
 }
 
 export type GoalRow = {
@@ -530,6 +539,13 @@ export type ProfileDepartmentInsert = Omit<ProfileDepartmentRow, "id" | "created
   Partial<Pick<ProfileDepartmentRow, "id" | "created_at">>;
 export type ProfileDepartmentUpdate = Partial<ProfileDepartmentInsert>;
 
+export type SupportAccessSessionInsert = Omit<
+  SupportAccessSessionRow,
+  "id" | "super_admin_id" | "started_at" | "ended_at"
+> &
+  Partial<Pick<SupportAccessSessionRow, "id" | "super_admin_id" | "started_at" | "ended_at">>;
+export type SupportAccessSessionUpdate = Partial<SupportAccessSessionInsert>;
+
 export type SystemSettingsInsert = Omit<
   SystemSettingsRow,
   | "id"
@@ -629,6 +645,11 @@ export interface Database {
         ProfileDepartmentInsert,
         ProfileDepartmentUpdate
       >;
+      support_access_sessions: TableDefinition<
+        SupportAccessSessionRow,
+        SupportAccessSessionInsert,
+        SupportAccessSessionUpdate
+      >;
       system_settings: TableDefinition<
         SystemSettingsRow,
         SystemSettingsInsert,
@@ -645,6 +666,26 @@ export interface Database {
       get_public_branding: {
         Args: Record<PropertyKey, never>;
         Returns: { system_name: string; company_name: string }[];
+      };
+      get_hr_performance_summary: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          user_id: string;
+          user_name: string;
+          assigned_tasks: number;
+          completed_tasks: number;
+          overdue_tasks: number;
+          in_progress_tasks: number;
+          completion_rate: number;
+          on_time_rate: number;
+          average_completion_days: number;
+          score: number;
+          rating: "excellent" | "very_good" | "good" | "needs_attention";
+        }[];
+      };
+      update_goal_limit_per_period: {
+        Args: { p_goal_limit: number };
+        Returns: SystemSettingsRow[];
       };
       get_goal_progress: {
         Args: { p_goal_id: string };
@@ -689,6 +730,14 @@ export interface Database {
       record_task_first_view: {
         Args: { p_task_id: string };
         Returns: TaskActivityEventRow[];
+      };
+      start_support_access: {
+        Args: { p_reason: string; p_duration_minutes?: number };
+        Returns: SupportAccessSessionRow[];
+      };
+      end_support_access: {
+        Args: Record<PropertyKey, never>;
+        Returns: SupportAccessSessionRow[];
       };
       submit_goal_for_approval: {
         Args: { p_goal_id: string };

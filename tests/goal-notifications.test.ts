@@ -10,18 +10,20 @@ import {
 
 const seed = createSeedData(new Date("2026-08-08T12:00:00+03:00"));
 const admin = seed.users.find((user) => user.role === "admin")!;
+const superAdmin = seed.users.find((user) => user.role === "super_admin")!;
 const management = seed.users.find((user) => user.role === "management")!;
 const supervisor = seed.users.find((user) => user.role === "department_supervisor")!;
 const goal = { ...seed.goals[0], createdBy: supervisor.id, ownerId: supervisor.id };
 
-test("إرسال الهدف ينبه مدير النظام والإدارة حسب الإعداد ولا ينبه المرسل", () => {
+test("إرسال الهدف ينبه جهة الاعتماد فقط ولا يكشفه لإدارة المنصة أو المستخدمين", () => {
   const settings = {
     ...seed.settings,
     goalApproverMode: "management" as const,
     goalApproverIds: [],
   };
   const recipients = getGoalApproverRecipientIds(seed.users, settings, supervisor.id);
-  assert.equal(recipients.includes(admin.id), true);
+  assert.equal(recipients.includes(admin.id), false);
+  assert.equal(recipients.includes(superAdmin.id), false);
   assert.equal(recipients.includes(management.id), true);
   assert.equal(recipients.includes(supervisor.id), false);
 });

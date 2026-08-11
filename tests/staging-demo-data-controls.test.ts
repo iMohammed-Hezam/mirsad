@@ -25,16 +25,14 @@ test("مسار الخادم يرفض غير Staging ويتحقق من جلسة �
   assert.match(route, /STAGING_SUPABASE_PROJECT_REF/);
   assert.match(route, /hostname === `\$\{projectRef\}\.supabase\.co`/);
   assert.match(route, /authClient\.auth\.getUser\(accessToken\)/);
-  assert.match(route, /profile\.role !== "admin"/);
+  assert.match(route, /profile\.role !== "super_admin"/);
   assert.match(route, /admin_clear_staging_demo_activity/);
 });
 
 test("دالة المسح تحفظ المستخدمين والأقسام والإعدادات وتعمل بوسم Staging", () => {
-  const migration = read(
-    "supabase/migrations/202608060001_staging_demo_data_controls.sql",
-  );
+  const migration = read("supabase/migrations/202608110001_platform_access_roles.sql");
 
-  assert.match(migration, /current_profile_role\(\) <> 'admin'/);
+  assert.match(migration, /if not public\.is_super_admin\(\)/);
   assert.match(migration, /settings\.version = 'staging-demo'/);
   assert.match(migration, /CLEAR_STAGING_DEMO_ACTIVITY/);
   assert.match(migration, /delete from public\.tasks/);

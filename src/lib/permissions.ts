@@ -1,8 +1,10 @@
-import type { Department, Goal, SystemSettings, Task, User, UserRole } from "../types";
+import type { Department, Goal, SystemSettings, Task, UpdateSystemSettingsInput, User, UserRole } from "../types";
 import { isTaskAssignableUser } from "./task-assignees";
 import type { AssigneeVisibility } from "../types";
 
 export const PERMISSIONS = [
+  "platform:view",
+  "platform:support",
   "dashboard:view_all",
   "dashboard:view_department",
   "goals:view",
@@ -18,15 +20,30 @@ export const PERMISSIONS = [
   "reports:export",
   "archive:view",
   "archive:update",
+  "users:view",
   "users:manage",
+  "staff:view_performance",
+  "staff:update_profile",
   "departments:manage",
+  "goal_limits:manage",
   "settings:manage",
   "integrations:manage",
 ] as const;
 
 export type Permission = (typeof PERMISSIONS)[number];
 
-const ADMIN_PERMISSIONS = [...PERMISSIONS] as const;
+const SUPER_ADMIN_PERMISSIONS = [...PERMISSIONS] as const;
+const ADMIN_PERMISSIONS = [
+  "users:view",
+  "users:manage",
+  "departments:manage",
+  "goal_limits:manage",
+] as const satisfies readonly Permission[];
+const HR_PERMISSIONS = [
+  "users:view",
+  "staff:view_performance",
+  "staff:update_profile",
+] as const satisfies readonly Permission[];
 const MANAGEMENT_PERMISSIONS = [
   "dashboard:view_all",
   "dashboard:view_department",
@@ -59,21 +76,50 @@ const EMPLOYEE_PERMISSIONS = [
 ] as const satisfies readonly Permission[];
 
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
+  super_admin: SUPER_ADMIN_PERMISSIONS,
   admin: ADMIN_PERMISSIONS,
+  hr: HR_PERMISSIONS,
   management: MANAGEMENT_PERMISSIONS,
   department_supervisor: SUPERVISOR_PERMISSIONS,
   employee: EMPLOYEE_PERMISSIONS,
 };
 
-export const ADMIN_ONLY_ROUTES = [
-  "/admin",
+export const PLATFORM_ONLY_ROUTES = ["/platform"] as const;
+
+export const USER_ADMIN_ROUTES = [
   "/admin/users",
+  "/admin/departments",
+  "/admin/goal-limits",
+] as const;
+
+export const SUPER_ADMIN_ONLY_ROUTES = [
+  "/admin",
   "/admin/departments",
   "/admin/settings",
   "/admin/setup",
   "/admin/connection",
   "/admin/integrations",
 ] as const;
+
+export const HR_ONLY_ROUTES = ["/hr"] as const;
+
+const WORKSPACE_PERMISSIONS = new Set<Permission>([
+  "dashboard:view_all",
+  "dashboard:view_department",
+  "goals:view",
+  "goals:create",
+  "goals:update",
+  "goals:delete",
+  "tasks:view",
+  "tasks:create",
+  "tasks:update",
+  "tasks:delete",
+  "calendar:view",
+  "reports:view",
+  "reports:export",
+  "archive:view",
+  "archive:update",
+]);
 
 export class AuthorizationError extends Error {
   constructor(message = "ليس لديك صلاحية لتنفيذ هذا الإجراء") {
@@ -86,7 +132,59 @@ export function hasPermission(
   user: User | null | undefined,
   permission: Permission,
 ): boolean {
-  return Boolean(user?.isActive && ROLE_PERMISSIONS[user.role].includes(permission));
+  if (!user?.isActive || !ROLE_PERMISSIONS[user.role].includes(permission)) return false;
+  if (
+    user.role === "super_admin" &&
+    WORKSPACE_PERMISSIONS.has(permission) &&
+    !user.supportAccessActive
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isUserAdministrator(user: User | null | undefined): boolean {
+  return Boolean(user?.isActive && (user.role === "super_admin" || user.role === "admin"));
+}
+
+export function isGoalLimitOnlyUpdate(
+  input: UpdateSystemSettingsInput,
+): input is UpdateSystemSettingsInput & { goalLimitPerPeriod: number } {
+  const keys = Object.keys(input);
+  return (
+    keys.length === 1 &&
+    keys[0] === "goalLimitPerPeriod" &&
+    typeof input.goalLimitPerPeriod === "number"
+  );
+}
+
+export function canManageUserRole(
+  actor: User | null | undefined,
+  role: UserRole,
+): boolean {
+  if (!actor?.isActive) return false;
+  if (actor.role === "super_admin") return true;
+  return actor.role === "admin" && ["management", "department_supervisor", "employee"].includes(role);
+}
+
+export function canManageUser(
+  actor: User | null | undefined,
+  target: User,
+): boolean {
+  if (!actor?.isActive || !target) return false;
+  if (actor.role === "super_admin") return true;
+  return actor.role === "admin" && canManageUserRole(actor, target.role);
+}
+
+export function canUpdateStaffProfile(
+  actor: User | null | undefined,
+  target: User,
+): boolean {
+  return Boolean(
+    actor?.isActive &&
+      actor.role === "hr" &&
+      ["management", "department_supervisor", "employee"].includes(target.role),
+  );
 }
 
 export function assertPermission(
@@ -103,7 +201,7 @@ export function canAccessDepartment(
   departmentId: string,
 ): boolean {
   if (!user?.isActive) return false;
-  if (user.role === "admin" || user.role === "management") return true;
+  if ((user.role === "super_admin" && user.supportAccessActive) || user.role === "management") return true;
   return user.departmentId === departmentId;
 }
 
@@ -127,7 +225,7 @@ export function canAccessGoalDepartment(
   departmentId: string,
 ): boolean {
   if (!user?.isActive) return false;
-  if (user.role === "admin" || user.role === "management") return true;
+  if ((user.role === "super_admin" && user.supportAccessActive) || user.role === "management") return true;
   return getSupervisorDepartmentIds(user).includes(departmentId);
 }
 
@@ -140,7 +238,7 @@ export function canApproveGoals(
   settings: Pick<SystemSettings, "goalApprovalEnabled" | "goalApproverMode" | "goalApproverIds">,
 ): boolean {
   if (!user?.isActive || !settings.goalApprovalEnabled) return false;
-  if (user.role === "admin") return true;
+  if (user.role === "super_admin" && user.supportAccessActive) return true;
   const selected = settings.goalApproverIds.includes(user.id);
   if (settings.goalApproverMode === "specific_users") return selected;
   if (settings.goalApproverMode === "management_and_specific") {
@@ -159,7 +257,7 @@ export function canViewGoalWithApproval(
 
 export function canEditGoal(user: User | null | undefined, goal: Goal): boolean {
   if (!user?.isActive || goal.deletedAt !== null) return false;
-  if (user.role === "admin") return true;
+  if (user.role === "super_admin" && user.supportAccessActive) return true;
   return (
     user.role === "department_supervisor" &&
     getSupervisorDepartmentIds(user).includes(goal.departmentId) &&
@@ -202,7 +300,7 @@ export function canViewTask(user: User | null | undefined, task: Task): boolean 
 export function canEditTask(user: User | null | undefined, task: Task): boolean {
   if (!user?.isActive || task.deletedAt !== null) return false;
   if (task.approvalStatus !== "approved") return false;
-  if (user.role === "admin") return true;
+  if (user.role === "super_admin" && user.supportAccessActive) return true;
   if (task.routingStatus !== "not_required") return false;
   return (
     user.role === "department_supervisor" &&
@@ -217,7 +315,7 @@ export function canReviewTaskRouting(
 ): boolean {
   return Boolean(
     user?.isActive &&
-      (user.role === "admin" || user.role === "management") &&
+      ((user.role === "super_admin" && user.supportAccessActive) || user.role === "management") &&
       task.routingStatus === "pending_management" &&
       task.deletedAt === null,
   );
@@ -264,7 +362,7 @@ export function canReviewTaskApproval(
   if (!user?.isActive || task.deletedAt !== null || task.approvalStatus !== "pending") {
     return false;
   }
-  if (user.role === "admin") return true;
+  if (user.role === "super_admin" && user.supportAccessActive) return true;
   return (
     user.role === "department_supervisor" &&
     user.departmentIds.includes(task.departmentId)
@@ -352,6 +450,21 @@ export function filterAccessibleUsers(
 /** مساعد للـ middleware أو التخطيط؛ لا يغني عن فحص الخادم في وضع Supabase. */
 export function canAccessRoute(user: User | null | undefined, pathname: string): boolean {
   if (!user?.isActive) return false;
+  if (PLATFORM_ONLY_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
+    return user.role === "super_admin";
+  }
+  if (USER_ADMIN_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
+    return isUserAdministrator(user);
+  }
+  if (SUPER_ADMIN_ONLY_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
+    return user.role === "super_admin";
+  }
+  if (HR_ONLY_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
+    return user.role === "super_admin" || user.role === "hr";
+  }
+  if (user.role === "super_admin" && !user.supportAccessActive) return pathname === "/profile";
+  if (user.role === "admin") return pathname === "/profile";
+  if (user.role === "hr") return pathname === "/profile";
   if (user.role === "employee") {
     if (["/employee", "/my-tasks", "/calendar", "/profile"].includes(pathname)) {
       return true;
@@ -361,8 +474,15 @@ export function canAccessRoute(user: User | null | undefined, pathname: string):
     if (/^\/goals\/[^/]+$/.test(pathname)) return true;
     return /^\/tasks\/[^/]+$/.test(pathname);
   }
-  if (ADMIN_ONLY_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
-    return user.role === "admin";
-  }
   return true;
+}
+
+export function getDefaultRouteForUser(user: User | null | undefined): string {
+  if (!user?.isActive) return "/login";
+  if (user.role === "super_admin") return "/platform";
+  if (user.role === "admin") return "/admin/users";
+  if (user.role === "hr") return "/hr";
+  if (user.role === "employee") return "/employee";
+  if (user.role === "department_supervisor") return "/department";
+  return "/dashboard";
 }
