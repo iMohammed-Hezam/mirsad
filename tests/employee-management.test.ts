@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
+  getUserOrganizationLabel,
   isDepartmentScopedRole,
   normalizeUserDepartmentIds,
 } from "../src/lib/user-departments";
@@ -27,6 +28,15 @@ test("الأدوار العامة لا تحتفظ بعضويات أقسام", ()
     normalizeUserDepartmentIds("management", "marketing", ["technology"]),
     [],
   );
+});
+
+test("الجهة المعروضة تميز أدوار المنصة عن الإدارة العامة والقسم الفعلي", () => {
+  assert.equal(getUserOrganizationLabel("super_admin"), "إدارة المنصة");
+  assert.equal(getUserOrganizationLabel("admin"), "إدارة النظام");
+  assert.equal(getUserOrganizationLabel("hr"), "الموارد البشرية");
+  assert.equal(getUserOrganizationLabel("management"), "الإدارة العامة");
+  assert.equal(getUserOrganizationLabel("employee", ["التسويق", "التقني"]), "التسويق، التقني");
+  assert.equal(getUserOrganizationLabel("department_supervisor"), "غير محدد");
 });
 
 test("دعوة المستخدم تحفظ جميع الأقسام بعد التحقق منها على الخادم", () => {

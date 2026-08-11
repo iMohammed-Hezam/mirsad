@@ -33,7 +33,10 @@ import {
   Textarea,
 } from "@/components/ui";
 import { formatArabicDate } from "@/lib/date-utils";
-import { normalizeUserDepartmentIds } from "@/lib/user-departments";
+import {
+  getUserOrganizationLabel,
+  normalizeUserDepartmentIds,
+} from "@/lib/user-departments";
 import { ROLE_LABELS, type User } from "@/types";
 
 const STAFF_ROLES = ["management", "department_supervisor", "employee"] as const;
@@ -206,11 +209,11 @@ export function HrWorkspacePage() {
         <CardHeader><CardTitle>السجل الوظيفي وملخص الأداء</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto">
           <table className="w-full min-w-[980px] text-right text-xs">
-            <thead className="text-slate-400"><tr><th className="pb-3">الموظف</th><th className="pb-3">الدور</th><th className="pb-3">المسمى</th><th className="pb-3">الأقسام</th><th className="pb-3">الإنجاز</th><th className="pb-3">في الموعد</th><th className="pb-3">التقييم</th><th className="pb-3">الإجراء</th></tr></thead>
+            <thead className="text-slate-400"><tr><th className="pb-3">الموظف</th><th className="pb-3">الدور</th><th className="pb-3">المسمى</th><th className="pb-3">الجهة / الأقسام</th><th className="pb-3">الإنجاز</th><th className="pb-3">في الموعد</th><th className="pb-3">التقييم</th><th className="pb-3">الإجراء</th></tr></thead>
             <tbody>{staff.map((user) => {
               const item = performanceByUser.get(user.id);
               const departments = normalizeUserDepartmentIds(user.role, user.departmentId, user.departmentIds).map((id) => allDepartments.find((department) => department.id === id)?.name).filter(Boolean);
-              return <tr key={user.id} className="border-t border-slate-100"><td className="py-3"><p className="font-black text-[#123F5D]">{user.fullName}</p><p className="mt-0.5 text-[9px] text-slate-400" dir="ltr">{user.email}</p></td><td className="py-3"><Badge variant="neutral">{ROLE_LABELS[user.role]}</Badge></td><td className="py-3">{user.jobTitle || "—"}</td><td className="max-w-56 py-3">{departments.join("، ") || "الإدارة العامة"}</td><td className="py-3 font-bold text-[#123F5D]">{Math.round(item?.completionRate ?? 0)}%</td><td className="py-3">{Math.round(item?.onTimeRate ?? 0)}%</td><td className="py-3"><Badge variant={(item?.score ?? 0) >= 80 ? "green" : (item?.score ?? 0) >= 60 ? "amber" : "red"}>{Math.round(item?.score ?? 0)}%</Badge></td><td className="py-3"><Button size="sm" variant="outline" leadingIcon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setSelected(user)}>البيانات الوظيفية</Button></td></tr>;
+              return <tr key={user.id} className="border-t border-slate-100"><td className="py-3"><p className="font-black text-[#123F5D]">{user.fullName}</p><p className="mt-0.5 text-[9px] text-slate-400" dir="ltr">{user.email}</p></td><td className="py-3"><Badge variant="neutral">{ROLE_LABELS[user.role]}</Badge></td><td className="py-3">{user.jobTitle || "—"}</td><td className="max-w-56 py-3">{getUserOrganizationLabel(user.role, departments as string[])}</td><td className="py-3 font-bold text-[#123F5D]">{Math.round(item?.completionRate ?? 0)}%</td><td className="py-3">{Math.round(item?.onTimeRate ?? 0)}%</td><td className="py-3"><Badge variant={(item?.score ?? 0) >= 80 ? "green" : (item?.score ?? 0) >= 60 ? "amber" : "red"}>{Math.round(item?.score ?? 0)}%</Badge></td><td className="py-3"><Button size="sm" variant="outline" leadingIcon={<Pencil className="h-3.5 w-3.5" />} onClick={() => setSelected(user)}>البيانات الوظيفية</Button></td></tr>;
             })}</tbody>
           </table>
         </CardContent>

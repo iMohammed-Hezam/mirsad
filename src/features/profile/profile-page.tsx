@@ -30,6 +30,10 @@ import {
 } from "@/components/ui";
 import { getSupabaseBrowserClient } from "@/data/supabase/client";
 import { formatArabicDate } from "@/lib/date-utils";
+import {
+  getUserOrganizationLabel,
+  normalizeUserDepartmentIds,
+} from "@/lib/user-departments";
 import { initials } from "@/lib/utils";
 import { ROLE_LABELS } from "@/types";
 
@@ -83,7 +87,16 @@ export function ProfilePage() {
   });
 
   if (!currentUser) return null;
-  const department = departments.find((item) => item.id === currentUser.departmentId);
+  const organizationLabel = getUserOrganizationLabel(
+    currentUser.role,
+    normalizeUserDepartmentIds(
+      currentUser.role,
+      currentUser.departmentId,
+      currentUser.departmentIds,
+    )
+      .map((departmentId) => departments.find((item) => item.id === departmentId)?.name)
+      .filter((name): name is string => Boolean(name)),
+  );
 
   async function changePassword(values: PasswordFormValues) {
     try {
@@ -123,7 +136,7 @@ export function ProfilePage() {
             <CardContent className="grid gap-4 sm:grid-cols-2">
               {[
                 [Mail, "البريد الإلكتروني", currentUser.email],
-                [Building2, "القسم", department?.name ?? "الإدارة العامة"],
+                [Building2, "الجهة / القسم", organizationLabel],
                 [ShieldCheck, "الدور والصلاحية", ROLE_LABELS[currentUser.role]],
                 [CalendarDays, "تاريخ إضافة الحساب", formatArabicDate(currentUser.createdAt, "d MMMM yyyy")],
                 [CalendarDays, "آخر تسجيل دخول", currentUser.lastLoginAt ? formatArabicDate(currentUser.lastLoginAt, "d MMM yyyy، HH:mm") : "هذه أول جلسة"],
