@@ -1,4 +1,5 @@
 import {
+  differenceInCalendarDays,
   getQuarterForMonth,
   getMonthWeekPeriod,
   getWeekDayFromDate,
@@ -17,7 +18,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 14;
+const SCHEMA_VERSION = 15;
 
 export const DEMO_PASSWORDS = {
   superAdmin: "Platform123!",
@@ -727,12 +728,14 @@ function taskRecord(options: TaskOptions): Task {
 
 function createTasks(referenceDate: Date, createdAt: string): Task[] {
   const weekPeriod = getMonthWeekPeriod(referenceDate);
-  const weekStart = localDate(
-    weekPeriod.year,
-    weekPeriod.month - 1,
-    Number(weekPeriod.startDate.slice(8, 10)),
-  );
-  const weekLength = Number(weekPeriod.endDate.slice(8, 10)) - Number(weekPeriod.startDate.slice(8, 10)) + 1;
+  const [weekStartYear, weekStartMonth, weekStartDay] = weekPeriod.startDate
+    .split("-")
+    .map(Number);
+  const weekStart = localDate(weekStartYear, weekStartMonth - 1, weekStartDay);
+  const weekLength = differenceInCalendarDays(
+    weekPeriod.endDate,
+    weekPeriod.startDate,
+  ) + 1;
   const previousMonth = addMonths(referenceDate, -1);
   const previousMonthStart = localDate(
     previousMonth.getFullYear(),

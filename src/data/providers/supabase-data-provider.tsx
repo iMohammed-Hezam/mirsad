@@ -101,7 +101,7 @@ function periodKey(
     case "monthly":
       return `${goal.year}-${goal.month ?? "?"}`;
     case "weekly":
-      return `${goal.year}-${goal.month ?? "?"}-W${goal.weekNumber ?? "?"}`;
+      return `${goal.year}-W${goal.weekNumber ?? "?"}`;
   }
 }
 
@@ -139,8 +139,8 @@ function normalizedGoalPeriod(
   return {
     type: input.type,
     year: period.year,
-    quarter: getQuarterForMonth(period.month),
-    month: period.month,
+    quarter: getQuarterForMonth(month),
+    month,
     weekNumber: period.weekNumber,
   };
 }
@@ -268,7 +268,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 14,
+    schemaVersion: 15,
     users: [],
     departments: [],
     goals: [],

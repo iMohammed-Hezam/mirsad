@@ -5,83 +5,86 @@ import {
   getMonthWeekDateRange,
   getMonthWeekPeriod,
   getMonthWeeks,
+  getYearWeekDateRange,
+  getYearWeeks,
 } from "../src/lib/calculations";
+import { formatAnnualWeekLabel } from "../src/lib/date-utils";
 
-test("الأسبوع الثاني من يوليو 2026 هو 8–14 يوليو", () => {
-  const range = getMonthWeekDateRange(2026, 7, 2);
+test("الأسبوع 33 من 2026 يمتد من السبت 8 أغسطس إلى الجمعة 14 أغسطس", () => {
+  const range = getYearWeekDateRange(2026, 33);
   assert.deepEqual(range, {
-    weekNumber: 2,
+    weekNumber: 33,
     year: 2026,
-    month: 7,
-    startDate: "2026-07-08",
-    endDate: "2026-07-14",
+    month: 8,
+    startDate: "2026-08-08",
+    endDate: "2026-08-14",
   });
-  assert.deepEqual(getMonthWeekPeriod(range.startDate), range);
-  assert.deepEqual(getMonthWeekPeriod(range.endDate), range);
+  assert.equal(
+    formatAnnualWeekLabel(range),
+    "الأسبوع 33 — من 8 أغسطس إلى 14 أغسطس 2026",
+  );
 });
 
-test("يوليو 2026 مقسم إلى خمسة أسابيع تبدأ من يوم 1", () => {
+test("فلتر أغسطس يعرض أرقام الأسابيع السنوية المتقاطعة معه", () => {
   assert.deepEqual(
-    getMonthWeeks(2026, 7).map((week) => [week.weekNumber, week.startDate, week.endDate]),
+    getMonthWeeks(2026, 8).map((week) => [week.weekNumber, week.startDate, week.endDate]),
     [
-      [1, "2026-07-01", "2026-07-07"],
-      [2, "2026-07-08", "2026-07-14"],
-      [3, "2026-07-15", "2026-07-21"],
-      [4, "2026-07-22", "2026-07-28"],
-      [5, "2026-07-29", "2026-07-31"],
+      [32, "2026-08-01", "2026-08-07"],
+      [33, "2026-08-08", "2026-08-14"],
+      [34, "2026-08-15", "2026-08-21"],
+      [35, "2026-08-22", "2026-08-28"],
+      [36, "2026-08-29", "2026-09-04"],
     ],
   );
 });
 
-test("الأسبوع الخامس ينتهي عند آخر يوم ولا يمتد إلى الشهر التالي", () => {
-  const cases = [
-    [2026, 2, 4, "2026-02-22", "2026-02-28"],
-    [2024, 2, 5, "2024-02-29", "2024-02-29"],
-    [2026, 4, 5, "2026-04-29", "2026-04-30"],
-    [2026, 7, 5, "2026-07-29", "2026-07-31"],
-  ] as const;
-
-  for (const [year, month, count, startDate, endDate] of cases) {
-    const weeks = getMonthWeeks(year, month);
-    assert.equal(weeks.length, count);
-    assert.equal(weeks.at(-1)?.startDate, startDate);
-    assert.equal(weeks.at(-1)?.endDate, endDate);
-  }
-});
-
-test("كل يوم يرجع إلى أسبوعه الصحيح داخل الشهر", () => {
-  const months = [
-    [2026, 2, 28],
-    [2024, 2, 29],
-    [2026, 4, 30],
-    [2026, 7, 31],
-  ] as const;
-
-  for (const [year, month, days] of months) {
-    for (let day = 1; day <= days; day += 1) {
-      const date = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-      const period = getMonthWeekPeriod(date);
-      assert.equal(period.weekNumber, Math.ceil(day / 7));
-      assert.ok(date >= period.startDate && date <= period.endDate);
-    }
-  }
-});
-
-test("الانتقال بين الأشهر لا ينسب اليوم للشهر السابق", () => {
-  assert.equal(getMonthWeekPeriod("2026-07-31").weekNumber, 5);
-  assert.deepEqual(getMonthWeekPeriod("2026-08-01"), {
-    weekNumber: 1,
+test("الأسبوع السنوي المتداخل يظهر في كلا الشهرين دون قص فترته", () => {
+  const expected = {
+    weekNumber: 23,
     year: 2026,
-    month: 8,
-    startDate: "2026-08-01",
-    endDate: "2026-08-07",
+    startDate: "2026-05-30",
+    endDate: "2026-06-05",
+  };
+  assert.deepEqual(getMonthWeekDateRange(2026, 5, 23), {
+    ...expected,
+    month: 5,
+  });
+  assert.deepEqual(getMonthWeekDateRange(2026, 6, 23), {
+    ...expected,
+    month: 6,
   });
 });
 
-test("يرفض رقم أسبوع أو تاريخًا غير موجود", () => {
-  assert.throws(() => getMonthWeekDateRange(2026, 7, 0));
-  assert.throws(() => getMonthWeekDateRange(2026, 7, 1.5));
-  assert.throws(() => getMonthWeekDateRange(2026, 7, 6));
-  assert.throws(() => getMonthWeekDateRange(2026, 2, 5));
+test("كل تاريخ يرجع إلى أسبوعه السنوي الصحيح", () => {
+  assert.deepEqual(getMonthWeekPeriod("2026-08-13"), {
+    weekNumber: 33,
+    year: 2026,
+    month: 8,
+    startDate: "2026-08-08",
+    endDate: "2026-08-14",
+  });
+  assert.equal(getMonthWeekPeriod("2026-05-31").weekNumber, 23);
+  assert.equal(getMonthWeekPeriod("2026-06-01").weekNumber, 23);
+});
+
+test("الأسبوع الأول والأخير يبقيان داخل السنة", () => {
+  assert.deepEqual(getYearWeekDateRange(2026, 1), {
+    weekNumber: 1,
+    year: 2026,
+    month: 1,
+    startDate: "2026-01-01",
+    endDate: "2026-01-02",
+  });
+  const last = getYearWeeks(2026).at(-1);
+  assert.equal(last?.weekNumber, 53);
+  assert.equal(last?.startDate, "2026-12-26");
+  assert.equal(last?.endDate, "2026-12-31");
+});
+
+test("يرفض سنة أو شهرًا أو رقم أسبوع غير موجود", () => {
+  assert.throws(() => getYearWeekDateRange(2026, 0));
+  assert.throws(() => getYearWeekDateRange(2026, 54));
+  assert.throws(() => getMonthWeekDateRange(2026, 8, 12));
+  assert.throws(() => getMonthWeeks(2026, 13));
   assert.throws(() => getMonthWeekPeriod("2026-02-31"));
 });

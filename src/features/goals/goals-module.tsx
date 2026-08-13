@@ -47,8 +47,9 @@ import {
   StatusBadge,
   Textarea,
 } from "@/components/ui";
-import { ARABIC_MONTHS, formatArabicDate } from "@/lib/date-utils";
+import { ARABIC_MONTHS, formatAnnualWeekLabel, formatArabicDate } from "@/lib/date-utils";
 import {
+  getMonthWeekDateRange,
   getMonthWeekPeriod,
   getMonthWeeks,
 } from "@/lib/calculations";
@@ -99,10 +100,13 @@ const goalSchema = z
     (values) => {
       if (values.type !== "weekly" || !values.startDate || !values.endDate) return true;
       try {
-        const period = getMonthWeekPeriod(values.startDate);
+        const period = getMonthWeekDateRange(
+          Number(values.year),
+          Number(values.month),
+          Number(values.weekNumber),
+        );
         return (
           period.year === Number(values.year) &&
-          period.month === Number(values.month) &&
           period.weekNumber === Number(values.weekNumber) &&
           period.startDate === values.startDate &&
           period.endDate === values.endDate
@@ -111,7 +115,7 @@ const goalSchema = z
         return false;
       }
     },
-    { message: "الأسبوع لا يطابق السنة والشهر المحددين", path: ["weekNumber"] },
+    { message: "الأسبوع السنوي لا يطابق السنة والشهر المحددين", path: ["weekNumber"] },
   );
 
 type GoalFormValues = z.infer<typeof goalSchema>;
@@ -320,7 +324,7 @@ export function GoalsPage() {
             </Select>
             <Select value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} aria-label="الأسبوع" disabled={filters.year === "all" || filters.month === "all"}>
               <option value="all">كل الأسابيع</option>
-              {monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}
+              {monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>{formatAnnualWeekLabel(week)}</option>)}
             </Select>
           </div>
         </CardContent>
@@ -428,10 +432,9 @@ export function GoalFormPage({ goalId }: { goalId?: string }) {
     const defaultPeriod = currentPeriod.year === Number(selectedYear) && currentPeriod.month === Number(selectedMonth)
       ? monthWeeks.find((week) => week.weekNumber === currentPeriod.weekNumber) ?? monthWeeks[0]
       : monthWeeks[0];
-    const clampedWeek = Number.isInteger(requestedWeek) && requestedWeek > 0
-      ? Math.min(requestedWeek, monthWeeks.length)
-      : defaultPeriod.weekNumber;
-    const period = monthWeeks.find((week) => week.weekNumber === clampedWeek) ?? defaultPeriod;
+    const period = Number.isInteger(requestedWeek)
+      ? monthWeeks.find((week) => week.weekNumber === requestedWeek) ?? defaultPeriod
+      : defaultPeriod;
     if (requestedWeek !== period.weekNumber) {
       setValue("weekNumber", String(period.weekNumber), { shouldDirty: true, shouldValidate: true });
     }
@@ -543,16 +546,16 @@ export function GoalFormPage({ goalId }: { goalId?: string }) {
                     <option value="">اختر الأسبوع</option>
                     {monthWeeks.map((week) => (
                       <option key={week.weekNumber} value={week.weekNumber}>
-                        الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}
+                        {formatAnnualWeekLabel(week)}
                       </option>
                     ))}
                   </Select>
                 </FormField>
               ) : null}
-              <FormField label="تاريخ البداية" required error={errors.startDate?.message} hint={type === "weekly" ? "يُحدد تلقائيًا من أسبوع الشهر المختار." : undefined}>
+              <FormField label="تاريخ البداية" required error={errors.startDate?.message} hint={type === "weekly" ? "يُحدد تلقائيًا من الأسبوع السنوي المختار." : undefined}>
                 <Input {...register("startDate")} invalid={Boolean(errors.startDate)} type="date" dir="ltr" readOnly={type === "weekly"} />
               </FormField>
-              <FormField label="تاريخ النهاية" required error={errors.endDate?.message} hint={type === "weekly" ? "نهاية فترة الأسبوع داخل الشهر." : undefined}>
+              <FormField label="تاريخ النهاية" required error={errors.endDate?.message} hint={type === "weekly" ? "نهاية الأسبوع السنوي (الجمعة عادةً)." : undefined}>
                 <Input {...register("endDate")} invalid={Boolean(errors.endDate)} type="date" dir="ltr" readOnly={type === "weekly"} />
               </FormField>
               <FormField className="md:col-span-2" label="الهدف الأعلى المرتبط" hint="اختياري — يمكن أن يكون الهدف مستقلًا.">

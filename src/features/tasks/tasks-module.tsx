@@ -61,10 +61,12 @@ import {
   StatusBadge,
   Textarea,
 } from "@/components/ui";
-import { ARABIC_MONTHS, formatArabicDate, isWithinDateRange, toISODate } from "@/lib/date-utils";
+import { ARABIC_MONTHS, formatAnnualWeekLabel, formatArabicDate, isWithinDateRange, toISODate } from "@/lib/date-utils";
 import {
   getMonthWeekPeriod,
   getMonthWeeks,
+  getYearWeekDateRange,
+  getYearWeeks,
   getWeekDayFromDate,
 } from "@/lib/calculations";
 import { canActivateReturnedTask, canEditTask, hasPermission } from "@/lib/permissions";
@@ -401,8 +403,7 @@ export function WeeklyTasksPage() {
 
   function setCalendarPeriod(targetYear: number, targetMonth: number, targetWeek: number) {
     const weeks = getMonthWeeks(targetYear, targetMonth + 1);
-    const weekNumber = Math.min(Math.max(targetWeek, 1), weeks.length);
-    const period = weeks.find((week) => week.weekNumber === weekNumber) ?? weeks[0];
+    const period = weeks.find((week) => week.weekNumber === targetWeek) ?? weeks[0];
     setSelectedPeriod(period);
   }
 
@@ -418,15 +419,14 @@ export function WeeklyTasksPage() {
 
   function moveCalendarWeek(direction: -1 | 1) {
     const targetWeek = selectedWeek + direction;
-    if (targetWeek >= 1 && targetWeek <= monthWeeks.length) {
-      setCalendarWeek(targetWeek);
+    const yearWeeks = getYearWeeks(selectedYear);
+    if (targetWeek >= 1 && targetWeek <= yearWeeks.length) {
+      const period = getYearWeekDateRange(selectedYear, targetWeek);
+      setSelectedPeriod(period);
       return;
     }
-
-    const targetDate = new Date(Date.UTC(selectedYear, selectedMonth + direction, 1));
-    const targetYear = targetDate.getUTCFullYear();
-    const targetMonth = targetDate.getUTCMonth();
-    const targetWeeks = getMonthWeeks(targetYear, targetMonth + 1);
+    const targetYear = selectedYear + direction;
+    const targetWeeks = getYearWeeks(targetYear);
     setSelectedPeriod(direction === 1 ? targetWeeks[0] : targetWeeks[targetWeeks.length - 1]);
   }
 
@@ -435,7 +435,7 @@ export function WeeklyTasksPage() {
       <PageHeader
         eyebrow="التخطيط الأسبوعي"
         title="المهام الأسبوعية"
-        description="خطط المهام بحسب أسابيع الشهر: 1–7، 8–14، 15–21، 22–28، ثم الأيام المتبقية."
+        description="خطط المهام بحسب رقم الأسبوع السنوي، من السبت إلى الجمعة، مع إبقاء أسماء الشهور بالعربية."
         icon={CalendarCheck}
         actions={canCreate ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-black text-white" href="/tasks/new"><Plus className="h-4 w-4" /> إضافة مهمة</Link> : <Badge variant="outline">عرض فقط</Badge>}
       />
@@ -447,7 +447,7 @@ export function WeeklyTasksPage() {
               <Button variant="outline" size="icon" aria-label="الأسبوع السابق" onClick={() => moveCalendarWeek(-1)}><ChevronLeft className="h-4 w-4" /></Button>
               <Button variant="outline" size="icon" aria-label="الأسبوع التالي" onClick={() => moveCalendarWeek(1)}><ChevronRight className="h-4 w-4" /></Button>
             </div>
-            <div className="text-center"><p className="text-sm font-black text-[#123F5D]">{formatArabicDate(weekStart, "d MMM")} – {formatArabicDate(weekEnd, "d MMM yyyy")}</p><p className="mt-1 text-[10px] text-slate-400">الأسبوع {selectedWeek} من {ARABIC_MONTHS[selectedMonth]}</p></div>
+            <div className="text-center"><p className="text-sm font-black text-[#123F5D]">{formatAnnualWeekLabel(selectedPeriod)}</p><p className="mt-1 text-[10px] text-slate-400">ترقيم سنوي • من السبت إلى الجمعة</p></div>
             <div className="flex items-center justify-end gap-1 rounded-xl bg-slate-100 p-1">
               <button className={`focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold ${view === "board" ? "bg-white text-[#2F80ED] shadow-sm" : "text-slate-500"}`} onClick={() => setView("board")} type="button"><LayoutGrid className="h-3.5 w-3.5" /> الأيام</button>
               <button className={`focus-ring inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-bold ${view === "table" ? "bg-white text-[#2F80ED] shadow-sm" : "text-slate-500"}`} onClick={() => setView("table")} type="button"><Table2 className="h-3.5 w-3.5" /> الجدول</button>
@@ -456,7 +456,7 @@ export function WeeklyTasksPage() {
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Select aria-label="السنة" value={selectedYear} onChange={(event) => setCalendarYear(Number(event.target.value))}>{Array.from({ length: 5 }, (_, index) => selectedYear - 2 + index).map((year) => <option key={year} value={year}>{year}</option>)}</Select>
             <Select aria-label="الشهر" value={selectedMonth} onChange={(event) => setCalendarMonth(Number(event.target.value))}>{ARABIC_MONTHS.map((month, index) => <option key={month} value={index}>{month}</option>)}</Select>
-            <Select aria-label="الأسبوع" value={selectedWeek} onChange={(event) => setCalendarWeek(Number(event.target.value))}>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}</Select>
+            <Select aria-label="الأسبوع" value={selectedWeek} onChange={(event) => setCalendarWeek(Number(event.target.value))}>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>{formatAnnualWeekLabel(week)}</option>)}</Select>
             <Select aria-label="القسم" value={departmentId} onChange={(event) => setDepartmentId(event.target.value)} disabled={currentUser?.role === "department_supervisor"}>
               {currentUser?.role !== "department_supervisor" ? <option value="all">كل الأقسام</option> : null}
               {departments.filter((department) => department.isActive).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
@@ -617,7 +617,7 @@ export function AllTasksPage() {
               <option value="all">كل الأشهر</option>{allowedMonths.map((month) => <option key={month.value} value={month.value}>{month.label}</option>)}
             </Select>
             <Select aria-label="الأسبوع" value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} disabled={filters.year === "all" || filters.month === "all"}>
-              <option value="all">كل الأسابيع</option>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}
+              <option value="all">كل الأسابيع</option>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>{formatAnnualWeekLabel(week)}</option>)}
             </Select>
             <Input aria-label="من تاريخ" type="date" value={filters.dateFrom} onChange={(event) => setFilters((current) => ({ ...current, dateFrom: event.target.value }))} />
             <Input aria-label="إلى تاريخ" type="date" value={filters.dateTo} onChange={(event) => setFilters((current) => ({ ...current, dateTo: event.target.value }))} />

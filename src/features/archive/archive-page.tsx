@@ -14,7 +14,7 @@ import { useData } from "@/data/providers/data-provider";
 import { PageHeader } from "@/components/page-header";
 import { Badge, Button, Card, CardContent, Select, StatusBadge } from "@/components/ui";
 import { exportElementToPdf, exportToExcel, printElement } from "@/features/reports/export";
-import { ARABIC_MONTHS, formatArabicDate } from "@/lib/date-utils";
+import { ARABIC_MONTHS, formatAnnualWeekLabel, formatArabicDate } from "@/lib/date-utils";
 import {
   getMonthWeekPeriod,
   getMonthWeeks,
@@ -45,7 +45,7 @@ export function ArchivePage() {
       const month = goal.month ?? fallbackPeriod.month;
       return { id: goal.id, kind: "goal" as const, title: goal.title, departmentId: goal.departmentId, date: goal.endDate, year: goal.year, quarter: goal.quarter ?? Math.ceil(month / 3), month, week: goal.weekNumber ?? fallbackPeriod.weekNumber, status: GOAL_STATUS_LABELS[goal.status], archivedAt: goal.archivedAt };
     }),
-    ...archivedTasks.map((task) => { const period = getMonthWeekPeriod(task.plannedDate); return { id: task.id, kind: "task" as const, title: task.title, departmentId: task.departmentId, date: task.plannedDate, year: period.year, quarter: Math.ceil(period.month / 3), month: period.month, week: period.weekNumber, status: TASK_STATUS_LABELS[task.status], archivedAt: task.archivedAt }; }),
+    ...archivedTasks.map((task) => { const period = getMonthWeekPeriod(task.plannedDate); const year = Number(task.plannedDate.slice(0, 4)); const month = Number(task.plannedDate.slice(5, 7)); return { id: task.id, kind: "task" as const, title: task.title, departmentId: task.departmentId, date: task.plannedDate, year, quarter: Math.ceil(month / 3), month, week: period.weekNumber, status: TASK_STATUS_LABELS[task.status], archivedAt: task.archivedAt }; }),
   ].filter((item) => {
     if (filters.year !== "all" && item.year !== Number(filters.year)) return false;
     if (filters.quarter !== "all" && item.quarter !== Number(filters.quarter)) return false;
@@ -97,7 +97,7 @@ export function ArchivePage() {
         <Select value={filters.year} onChange={(event) => setFilters((current) => ({ ...current, year: event.target.value, week: "all" }))}><option value="all">كل السنوات</option>{years.map((year) => <option key={year} value={year}>{year}</option>)}</Select>
         <Select value={filters.quarter} onChange={(event) => setFilters((current) => ({ ...current, quarter: event.target.value }))}><option value="all">كل الأرباع</option>{[1, 2, 3, 4].map((item) => <option key={item} value={item}>الربع {item}</option>)}</Select>
         <Select value={filters.month} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value, week: "all" }))}><option value="all">كل الأشهر</option>{ARABIC_MONTHS.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}</Select>
-        <Select value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} disabled={filters.year === "all" || filters.month === "all"}><option value="all">كل الأسابيع</option>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}</Select>
+        <Select value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} disabled={filters.year === "all" || filters.month === "all"}><option value="all">كل الأسابيع</option>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>{formatAnnualWeekLabel(week)}</option>)}</Select>
         <Select value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value }))}><option value="all">كل الأقسام</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</Select>
         <Select value={filters.kind} onChange={(event) => setFilters((current) => ({ ...current, kind: event.target.value }))}><option value="all">الأهداف والمهام</option><option value="goal">الأهداف فقط</option><option value="task">المهام فقط</option></Select>
       </div></CardContent></Card>
