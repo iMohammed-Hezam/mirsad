@@ -41,7 +41,7 @@ import {
   type TaskStatusData,
 } from "@/features/dashboard/charts";
 import { LiveExecutionPanel } from "@/features/dashboard/live-execution-panel";
-import { ARABIC_MONTHS, formatArabicDate } from "@/lib/date-utils";
+import { ARABIC_MONTHS, formatAnnualWeekLabel, formatArabicDate } from "@/lib/date-utils";
 import {
   getMonthWeekPeriod,
   getMonthWeeks,
@@ -81,8 +81,8 @@ function ratingLabel(score: number) {
 function filteredByPeriod(date: string, filters: Filters): boolean {
   const parsed = parseISO(date);
   const weekPeriod = filters.week !== "all" ? getMonthWeekPeriod(parsed) : null;
-  const year = weekPeriod?.year ?? getYear(parsed);
-  const month = weekPeriod?.month ?? getMonth(parsed) + 1;
+  const year = getYear(parsed);
+  const month = getMonth(parsed) + 1;
   if (filters.year !== "all" && year !== Number(filters.year)) return false;
   if (filters.quarter !== "all" && Math.ceil(month / 3) !== Number(filters.quarter)) return false;
   if (filters.month !== "all" && month !== Number(filters.month)) return false;
@@ -406,7 +406,7 @@ export function ManagementDashboard() {
             </Select>
             <Select aria-label="الأسبوع" value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} disabled={filters.year === "all" || filters.month === "all"}>
               <option value="all">كل الأسابيع</option>
-              {monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}
+              {monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>{formatAnnualWeekLabel(week)}</option>)}
             </Select>
             <Select aria-label="القسم" value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value, owner: "all" }))}>
               <option value="all">كل الأقسام</option>

@@ -23,7 +23,7 @@ import { StatCard } from "@/components/stat-card";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Select, StatusBadge } from "@/components/ui";
 import { DepartmentPerformanceChart, TaskStatusChart } from "@/features/dashboard/charts";
 import { exportElementToPdf, exportToExcel, printElement } from "@/features/reports/export";
-import { ARABIC_MONTHS, formatArabicDate } from "@/lib/date-utils";
+import { ARABIC_MONTHS, formatAnnualWeekLabel, formatArabicDate } from "@/lib/date-utils";
 import {
   calculateDepartmentPerformance,
   getMonthWeekPeriod,
@@ -80,8 +80,8 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
     if (task.deletedAt || task.archivedAt || task.status === "cancelled") return false;
     const date = parseISO(task.plannedDate);
     const weekPeriod = filters.week !== "all" ? getMonthWeekPeriod(date) : null;
-    const taskYear = weekPeriod?.year ?? getYear(date);
-    const taskMonth = weekPeriod?.month ?? getMonth(date) + 1;
+    const taskYear = getYear(date);
+    const taskMonth = getMonth(date) + 1;
     if (filters.year !== "all" && taskYear !== Number(filters.year)) return false;
     if (filters.quarter !== "all" && Math.ceil(taskMonth / 3) !== Number(filters.quarter)) return false;
     if (filters.month !== "all" && taskMonth !== Number(filters.month)) return false;
@@ -246,7 +246,7 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
               <Select value={filters.year} onChange={(event) => setFilters((current) => ({ ...current, year: event.target.value, week: "all" }))}><option value="all">كل السنوات</option>{Array.from(new Set([...goals.map((goal) => goal.year), year])).sort((a, b) => b - a).map((item) => <option key={item} value={item}>{item}</option>)}</Select>
               <Select value={filters.quarter} onChange={(event) => setFilters((current) => ({ ...current, quarter: event.target.value }))}><option value="all">كل الأرباع</option>{[1, 2, 3, 4].map((item) => <option key={item} value={item}>الربع {item}</option>)}</Select>
               <Select value={filters.month} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value, week: "all" }))}><option value="all">كل الأشهر</option>{ARABIC_MONTHS.map((month, index) => <option key={month} value={index + 1}>{month}</option>)}</Select>
-              <Select value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} disabled={filters.year === "all" || filters.month === "all"}><option value="all">كل الأسابيع</option>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>الأسبوع {week.weekNumber} — {formatArabicDate(week.startDate, "d MMM")} إلى {formatArabicDate(week.endDate, "d MMM")}</option>)}</Select>
+              <Select value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} disabled={filters.year === "all" || filters.month === "all"}><option value="all">كل الأسابيع</option>{monthWeeks.map((week) => <option key={week.weekNumber} value={week.weekNumber}>{formatAnnualWeekLabel(week)}</option>)}</Select>
               <Select value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value, assignee: "all" }))} disabled={currentUser?.role === "department_supervisor"}><option value="all">كل الأقسام</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}</Select>
               <Select value={filters.assignee} onChange={(event) => setFilters((current) => ({ ...current, assignee: event.target.value }))}><option value="all">كل المسؤولين</option>{users.filter((user) => filters.department === "all" || user.departmentId === filters.department).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}</Select>
             </div>

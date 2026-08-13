@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { getMonthWeekPeriod } from "../../lib/calculations";
 
 type DepartmentRow = {
   id: string;
@@ -85,13 +86,12 @@ export async function populateStagingDemoActivity(
   const year = now.getUTCFullYear();
   const month = now.getUTCMonth() + 1;
   const quarter = Math.ceil(month / 3);
-  const weekNumber = Math.min(5, Math.ceil(now.getUTCDate() / 7));
+  const weekPeriod = getMonthWeekPeriod(now);
+  const weekNumber = weekPeriod.weekNumber;
   const monthStart = new Date(Date.UTC(year, month - 1, 1));
   const monthEnd = new Date(Date.UTC(year, month, 0));
-  const weekStart = new Date(Date.UTC(year, month - 1, (weekNumber - 1) * 7 + 1));
-  const weekEnd = new Date(
-    Date.UTC(year, month - 1, Math.min(weekNumber * 7, monthEnd.getUTCDate())),
-  );
+  const weekStart = new Date(`${weekPeriod.startDate}T00:00:00.000Z`);
+  const weekEnd = new Date(`${weekPeriod.endDate}T00:00:00.000Z`);
   const goals: Record<string, unknown>[] = [];
   const tasks: Record<string, unknown>[] = [];
   const assignees: Record<string, unknown>[] = [];

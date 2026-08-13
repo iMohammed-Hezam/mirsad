@@ -5,6 +5,7 @@ import type {
 
 import {
   getQuarterForMonth,
+  getMonthWeekDateRange,
   getMonthWeekPeriod,
   recalculateStoreMetrics,
 } from "../../lib/calculations";
@@ -296,8 +297,8 @@ function normalizeGoalPeriod(input: GoalPeriodInput): {
   }
   const period = getMonthWeekPeriod(startDate);
   return {
-    quarter: getQuarterForMonth(period.month),
-    month: period.month,
+    quarter: getQuarterForMonth(month),
+    month,
     weekNumber: period.weekNumber,
   };
 }
@@ -524,7 +525,7 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 14,
+      schemaVersion: 15,
       currentUser,
       hrPerformance: hrPerformanceRows.map((row) => ({
         userId: row.user_id,
@@ -918,7 +919,14 @@ export class SupabaseDataAdapter {
       throw new SupabaseValidationError("create-goal", "تاريخ النهاية يسبق تاريخ البداية.");
     }
     if (input.type === "weekly") {
-      const weeklyPeriod = getMonthWeekPeriod(startDate);
+      if (!input.month || !input.weekNumber) {
+        throw new SupabaseValidationError("create-goal", "اختر الشهر والأسبوع السنوي.");
+      }
+      const weeklyPeriod = getMonthWeekDateRange(
+        input.year,
+        input.month,
+        input.weekNumber,
+      );
       if (
         input.year !== weeklyPeriod.year ||
         startDate !== weeklyPeriod.startDate ||
@@ -926,7 +934,7 @@ export class SupabaseDataAdapter {
       ) {
         throw new SupabaseValidationError(
           "create-goal",
-          "فترة الهدف الأسبوعي يجب أن تطابق أسبوع الشهر المحدد.",
+          "فترة الهدف الأسبوعي يجب أن تطابق الأسبوع السنوي المحدد.",
         );
       }
     }
@@ -963,7 +971,14 @@ export class SupabaseDataAdapter {
     const type = input.type ?? current.goal_type;
     const year = input.year ?? current.year;
     if (type === "weekly") {
-      const weeklyPeriod = getMonthWeekPeriod(startDate);
+      const month = input.month === undefined ? current.month : input.month;
+      const weekNumber = input.weekNumber === undefined
+        ? current.week_number
+        : input.weekNumber;
+      if (!month || !weekNumber) {
+        throw new SupabaseValidationError("update-goal", "اختر الشهر والأسبوع السنوي.");
+      }
+      const weeklyPeriod = getMonthWeekDateRange(year, month, weekNumber);
       if (
         year !== weeklyPeriod.year ||
         startDate !== weeklyPeriod.startDate ||
@@ -971,7 +986,7 @@ export class SupabaseDataAdapter {
       ) {
         throw new SupabaseValidationError(
           "update-goal",
-          "فترة الهدف الأسبوعي يجب أن تطابق أسبوع الشهر المحدد.",
+          "فترة الهدف الأسبوعي يجب أن تطابق الأسبوع السنوي المحدد.",
         );
       }
     }

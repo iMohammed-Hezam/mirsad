@@ -71,7 +71,7 @@ export function getWeekDayFromDate(value: string | Date): WeekDay {
   return days[jsDay];
 }
 
-export interface MonthWeek {
+export interface AnnualWeek {
   weekNumber: number;
   year: number;
   month: number;
@@ -79,65 +79,117 @@ export interface MonthWeek {
   endDate: string;
 }
 
+/** @deprecated استخدم AnnualWeek؛ أبقي الاسم للتوافق مع المستهلكين الحاليين. */
+export type MonthWeek = AnnualWeek;
+
 function toIsoDate(value: number): string {
   return new Date(value).toISOString().slice(0, 10);
 }
 
-/**
- * أسابيع الشهر التشغيلية مقسمة من بدايته: 1–7، 8–14، 15–21،
- * 22–28، ثم 29 إلى نهاية الشهر. لا تمتد أي فترة إلى شهر آخر.
- */
-export function getMonthWeeks(
-  year: number,
-  month: number,
-): MonthWeek[] {
+function validateCalendarYear(year: number): void {
   if (!Number.isInteger(year) || year < 2020 || year > 2100) {
     throw new Error("السنة غير صالحة");
   }
+}
+
+function validateCalendarMonth(month: number): void {
   if (!Number.isInteger(month) || month < 1 || month > 12) {
     throw new Error("الشهر غير صالح");
   }
+}
 
-  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const weeks: MonthWeek[] = [];
+function firstSaturdayOfYear(year: number): number {
+  const firstDay = Date.UTC(year, 0, 1);
+  const dayOfWeek = new Date(firstDay).getUTCDay();
+  const daysUntilSaturday = (6 - dayOfWeek + 7) % 7;
+  return firstDay + daysUntilSaturday * DAY_IN_MS;
+}
 
-  for (let startDay = 1; startDay <= daysInMonth; startDay += 7) {
-    const start = Date.UTC(year, month - 1, startDay);
-    const endDay = Math.min(startDay + 6, daysInMonth);
+/**
+ * أسابيع السنة التشغيلية. يبدأ الأسبوع يوم السبت وينتهي يوم الجمعة.
+ * الأسبوع الأول يبدأ في 1 يناير وقد يكون جزئيًا حتى أول جمعة، ثم تستمر
+ * الأسابيع الكاملة حتى آخر السنة؛ لذلك تحتوي السنة على 52 أو 53 أسبوعًا.
+ */
+export function getYearWeeks(year: number): AnnualWeek[] {
+  validateCalendarYear(year);
+
+  const yearStart = Date.UTC(year, 0, 1);
+  const yearEnd = Date.UTC(year, 11, 31);
+  const firstSaturday = firstSaturdayOfYear(year);
+  const firstWeekEnd = Math.min(yearEnd, firstSaturday - DAY_IN_MS);
+  const weeks: AnnualWeek[] = [];
+
+  if (firstSaturday > yearStart) {
     weeks.push({
-      weekNumber: weeks.length + 1,
+      weekNumber: 1,
       year,
-      month,
+      month: 1,
+      startDate: toIsoDate(yearStart),
+      endDate: toIsoDate(firstWeekEnd),
+    });
+  }
+
+  for (let start = firstSaturday; start <= yearEnd; start += 7 * DAY_IN_MS) {
+    const weekNumber = weeks.length + 1;
+    weeks.push({
+      weekNumber,
+      year,
+      month: new Date(start).getUTCMonth() + 1,
       startDate: toIsoDate(start),
-      endDate: toIsoDate(Date.UTC(year, month - 1, endDay)),
+      endDate: toIsoDate(Math.min(start + 6 * DAY_IN_MS, yearEnd)),
     });
   }
 
   return weeks;
 }
 
-/** يحول رقم أسبوع الشهر إلى فترته المحصورة داخل الشهر. */
-export function getMonthWeekDateRange(
+/** يعيد فترة أسبوع سنوي محدد. */
+export function getYearWeekDateRange(
   year: number,
-  month: number,
   weekNumber: number,
-): MonthWeek {
+): AnnualWeek {
+  validateCalendarYear(year);
   if (!Number.isInteger(weekNumber) || weekNumber < 1) {
     throw new Error("رقم الأسبوع غير صالح");
   }
 
-  const range = getMonthWeeks(year, month)[weekNumber - 1];
-  if (!range) {
-    throw new Error("هذا الأسبوع غير موجود داخل الشهر المحدد");
-  }
-
+  const range = getYearWeeks(year)[weekNumber - 1];
+  if (!range) throw new Error("هذا الأسبوع غير موجود داخل السنة المحددة");
   return range;
 }
 
-/** يعيد أسبوع الشهر الذي ينتمي إليه التاريخ؛ يوم 1 دائمًا ضمن الأسبوع الأول. */
+/** يعيد الأسابيع السنوية التي تتقاطع مع الشهر المحدد. */
+export function getMonthWeeks(
+  year: number,
+  month: number,
+): AnnualWeek[] {
+  validateCalendarYear(year);
+  validateCalendarMonth(month);
+
+  const monthStart = toIsoDate(Date.UTC(year, month - 1, 1));
+  const monthEnd = toIsoDate(Date.UTC(year, month, 0));
+  return getYearWeeks(year)
+    .filter((week) => week.startDate <= monthEnd && week.endDate >= monthStart)
+    .map((week) => ({ ...week, month }));
+}
+
+/** يتحقق أن الأسبوع السنوي يتقاطع مع الشهر، ثم يعيد فترته الكاملة. */
+export function getMonthWeekDateRange(
+  year: number,
+  month: number,
+  weekNumber: number,
+): AnnualWeek {
+  const range = getMonthWeeks(year, month).find(
+    (week) => week.weekNumber === weekNumber,
+  );
+  if (!range) throw new Error("هذا الأسبوع لا يتقاطع مع الشهر المحدد");
+  return range;
+}
+
+/** يعيد رقم وفترة الأسبوع السنوي الذي ينتمي إليه التاريخ. */
 export function getMonthWeekPeriod(
   value: string | Date,
-): MonthWeek {
+): AnnualWeek {
   const [year, month, day] = toDateParts(value);
   const date = Date.UTC(year, month - 1, day);
   const normalized = new Date(date);
@@ -148,8 +200,12 @@ export function getMonthWeekPeriod(
   ) {
     throw new Error("تاريخ غير صالح");
   }
-  const weekNumber = Math.ceil(day / 7);
-  return getMonthWeekDateRange(year, month, weekNumber);
+  const firstSaturday = firstSaturdayOfYear(year);
+  const weekNumber = date < firstSaturday
+    ? 1
+    : Math.floor((date - firstSaturday) / (7 * DAY_IN_MS)) +
+      (firstSaturday > Date.UTC(year, 0, 1) ? 2 : 1);
+  return { ...getYearWeekDateRange(year, weekNumber), month };
 }
 
 export function getMonthWeekNumber(value: string | Date): number {

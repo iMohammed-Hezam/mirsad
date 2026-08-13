@@ -140,7 +140,9 @@ function isDataStore(value: unknown): value is DataStore {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Partial<DataStore>;
   return (
-    (candidate.schemaVersion === 1 || candidate.schemaVersion === 2 || candidate.schemaVersion === 3 || candidate.schemaVersion === 4 || candidate.schemaVersion === 5 || candidate.schemaVersion === 6 || candidate.schemaVersion === 7 || candidate.schemaVersion === 8 || candidate.schemaVersion === 9 || candidate.schemaVersion === 10 || candidate.schemaVersion === 11 || candidate.schemaVersion === 12 || candidate.schemaVersion === 13 || candidate.schemaVersion === 14) &&
+    Number.isInteger(candidate.schemaVersion) &&
+    Number(candidate.schemaVersion) >= 1 &&
+    Number(candidate.schemaVersion) <= 15 &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -163,12 +165,16 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
       approvedBy: approvalStatus === "approved" ? goal.approvedBy ?? goal.createdBy : null,
       approvalNote: goal.approvalNote ?? null,
     };
-    if (goal.type !== "weekly" || !goal.month || !goal.weekNumber) return withApproval;
+    if (goal.type !== "weekly") return withApproval;
     try {
-      const period = getMonthWeekDateRange(goal.year, goal.month, goal.weekNumber);
+      const period = getMonthWeekPeriod(goal.startDate);
+      const month = goal.month ?? Number(goal.startDate.slice(5, 7));
       return {
         ...withApproval,
-        quarter: getQuarterForMonth(period.month),
+        year: period.year,
+        quarter: getQuarterForMonth(month),
+        month,
+        weekNumber: period.weekNumber,
         startDate: period.startDate,
         endDate: period.endDate,
       };
@@ -228,7 +234,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   }
   return {
     ...store,
-    schemaVersion: 14,
+    schemaVersion: 15,
     departments: store.departments.map((department) => ({
       ...department,
       supervisionMode: department.supervisionMode ?? "single",
@@ -622,7 +628,7 @@ function goalPeriodKey(goal: Pick<Goal, "type" | "year" | "quarter" | "month" | 
     case "monthly":
       return `${goal.year}-${goal.month ?? "?"}`;
     case "weekly":
-      return `${goal.year}-${goal.month ?? "?"}-W${goal.weekNumber ?? "?"}`;
+      return `${goal.year}-W${goal.weekNumber ?? "?"}`;
   }
 }
 
@@ -655,8 +661,8 @@ function normalizeGoalPeriod<T extends {
   return {
     ...goal,
     year: period.year,
-    quarter: getQuarterForMonth(period.month),
-    month: period.month,
+    quarter: getQuarterForMonth(month),
+    month,
     weekNumber: period.weekNumber,
   };
 }
@@ -685,16 +691,14 @@ export function applyTaskFilters(tasks: readonly Task[], filters: DataFilters = 
     const weekPeriod = filters.weekNumber !== undefined
       ? getMonthWeekPeriod(task.plannedDate)
       : null;
-    const periodYear = weekPeriod?.year ?? plannedYear;
-    const periodMonth = weekPeriod?.month ?? plannedMonth;
-    if (filters.year !== undefined && periodYear !== filters.year) return false;
+    if (filters.year !== undefined && plannedYear !== filters.year) return false;
     if (
       filters.quarter !== undefined &&
-      getQuarterForMonth(periodMonth) !== filters.quarter
+      getQuarterForMonth(plannedMonth) !== filters.quarter
     ) {
       return false;
     }
-    if (filters.month !== undefined && periodMonth !== filters.month) return false;
+    if (filters.month !== undefined && plannedMonth !== filters.month) return false;
     if (weekPeriod && weekPeriod.weekNumber !== filters.weekNumber) return false;
     if (filters.departmentId) {
       const related = isPrimaryTask(task)
@@ -1158,16 +1162,22 @@ export function DataProvider({
   ): void {
     validateDateRange(candidate.startDate, candidate.endDate);
     if (candidate.type === "weekly") {
-      const period = getMonthWeekPeriod(candidate.startDate);
+      if (!candidate.month || !candidate.weekNumber) {
+        throw new ValidationError("اختر الشهر والأسبوع السنوي");
+      }
+      const period = getMonthWeekDateRange(
+        candidate.year,
+        candidate.month,
+        candidate.weekNumber,
+      );
       if (
         candidate.year !== period.year ||
-        candidate.month !== period.month ||
-        candidate.quarter !== getQuarterForMonth(period.month) ||
+        candidate.quarter !== getQuarterForMonth(candidate.month) ||
         candidate.weekNumber !== period.weekNumber ||
         candidate.startDate !== period.startDate ||
         candidate.endDate !== period.endDate
       ) {
-        throw new ValidationError("فترة الهدف الأسبوعي يجب أن تطابق أسبوع الشهر المحدد");
+        throw new ValidationError("فترة الهدف الأسبوعي يجب أن تطابق الأسبوع السنوي المحدد");
       }
     }
     const department = storeRef.current.departments.find(

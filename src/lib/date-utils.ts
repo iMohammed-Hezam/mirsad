@@ -12,7 +12,11 @@ import {
   startOfMonth,
 } from "date-fns";
 import { arSA } from "date-fns/locale";
-import { getMonthWeekNumber } from "./calculations";
+import {
+  getMonthWeekNumber,
+  getMonthWeekPeriod,
+  type AnnualWeek,
+} from "./calculations";
 
 export const ARABIC_DAYS = [
   "السبت",
@@ -67,13 +71,20 @@ export function getWeekDays(anchor: Date): Date[] {
 }
 
 export function getWeekLabel(anchor: Date): string {
-  const days = getWeekDays(anchor);
-  return `${formatArabicDate(days[0], "d MMM")} – ${formatArabicDate(days[6], "d MMM yyyy")}`;
+  return formatAnnualWeekLabel(getMonthWeekPeriod(anchor));
 }
 
-export function getWeekOfMonth(date: Date): number {
+/** الصيغة الموحدة المعتمدة لعرض الأسبوع السنوي داخل الواجهة العربية. */
+export function formatAnnualWeekLabel(week: AnnualWeek): string {
+  return `الأسبوع ${week.weekNumber} — من ${formatArabicDate(week.startDate, "d MMMM")} إلى ${formatArabicDate(week.endDate, "d MMMM yyyy")}`;
+}
+
+export function getWeekOfYear(date: Date): number {
   return getMonthWeekNumber(date);
 }
+
+/** @deprecated استخدم getWeekOfYear. */
+export const getWeekOfMonth = getWeekOfYear;
 
 export function monthGridDays(date: Date): Date[] {
   const first = startOfMonth(date);
