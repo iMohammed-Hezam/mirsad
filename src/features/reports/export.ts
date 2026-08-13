@@ -10,9 +10,15 @@ export interface ExcelColumn<T> {
 export interface ExcelExportOptions<T> {
   fileName?: string;
   sheetName?: string;
+  summarySheetName?: string;
   columns?: readonly ExcelColumn<T>[];
   title?: string;
   creator?: string;
+  generatedAt?: Date;
+  metadata?: readonly {
+    label: string;
+    value: ExcelCellValue;
+  }[];
 }
 
 export interface PdfExportOptions {
@@ -104,6 +110,9 @@ export async function exportToExcel<T>(
     columns,
     title = "تقرير مِرصد",
     creator = "مِرصد",
+    summarySheetName = "ملخص التقرير",
+    generatedAt = new Date(),
+    metadata = [],
   }: ExcelExportOptions<T> = {},
 ): Promise<void> {
   if (typeof window === "undefined") {
@@ -148,8 +157,44 @@ export async function exportToExcel<T>(
   const workbook = new Workbook();
   workbook.creator = creator;
   workbook.title = title;
-  workbook.created = new Date();
-  workbook.modified = new Date();
+  workbook.created = generatedAt;
+  workbook.modified = generatedAt;
+
+  const summaryWorksheet = workbook.addWorksheet(sanitizeSheetName(summarySheetName), {
+    views: [{ rightToLeft: true, showGridLines: false }],
+    pageSetup: { orientation: "portrait", fitToPage: true, fitToWidth: 1 },
+  });
+  summaryWorksheet.columns = [{ width: 28 }, { width: 56 }];
+  summaryWorksheet.mergeCells("A1:B1");
+  const summaryTitleCell = summaryWorksheet.getCell("A1");
+  summaryTitleCell.value = title;
+  summaryTitleCell.font = { bold: true, size: 18, color: { argb: "FFFFFFFF" } };
+  summaryTitleCell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF123F5D" } };
+  summaryTitleCell.alignment = { horizontal: "right", vertical: "middle", readingOrder: "rtl" };
+  summaryWorksheet.getRow(1).height = 36;
+
+  const summaryHeaderRow = summaryWorksheet.getRow(3);
+  summaryHeaderRow.values = ["البيان", "القيمة"];
+  summaryHeaderRow.height = 24;
+  summaryHeaderRow.eachCell((cell) => {
+    cell.font = { bold: true, color: { argb: "FF123F5D" } };
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFEAF3FF" } };
+    cell.alignment = { horizontal: "right", vertical: "middle", readingOrder: "rtl" };
+  });
+
+  const summaryItems = [
+    ...metadata,
+    { label: "تاريخ ووقت إنشاء التقرير", value: generatedAt },
+  ];
+  summaryItems.forEach((item) => {
+    const row = summaryWorksheet.addRow([item.label, normalizeExcelValue(item.value)]);
+    row.height = 23;
+    row.eachCell((cell, columnNumber) => {
+      cell.alignment = { horizontal: "right", vertical: "middle", readingOrder: "rtl", wrapText: true };
+      if (columnNumber === 1) cell.font = { bold: true, color: { argb: "FF475569" } };
+      if (cell.value instanceof Date) cell.numFmt = "yyyy-mm-dd hh:mm";
+    });
+  });
 
   const worksheet = workbook.addWorksheet(sanitizeSheetName(sheetName), {
     views: [{ rightToLeft: true, showGridLines: false }],
@@ -178,6 +223,7 @@ export async function exportToExcel<T>(
       const row = worksheet.addRow(headers.map((header) => record[header]));
       row.eachCell((cell) => {
         cell.alignment = { horizontal: "right", vertical: "middle", readingOrder: "rtl", wrapText: true };
+        if (cell.value instanceof Date) cell.numFmt = "yyyy-mm-dd";
       });
     });
     worksheet.autoFilter = {
@@ -202,8 +248,9 @@ export async function exportToExcel<T>(
 }
 
 /**
- * يصوّر عنصر HTML كما يظهر في المتصفح، لذلك تبقى الخطوط العربية واتجاه RTL
- * مطابقة للتقرير. يدعم التقارير التي تمتد على عدة صفحات.
+ * ينسخ سطح التقرير وحده إلى مساحة معزولة ثم يلتقطه، لذلك لا تدخل القائمة
+ * الجانبية أو أدوات الصفحة في الملف، وتبقى الخطوط العربية واتجاه RTL مطابقين
+ * للمعاينة. يدعم التقارير التي تمتد على عدة صفحات.
  */
 export async function exportElementToPdf(
   element: HTMLElement,
@@ -234,27 +281,67 @@ export async function exportElementToPdf(
     import("jspdf"),
   ]);
 
-  onProgress?.("capturing");
-  const canvas = await html2canvas(element, {
-    scale,
-    useCORS: true,
-    allowTaint: false,
-    // The standard renderer works in Safari. html2canvas-pro additionally
-    // understands Tailwind 4's oklch/oklab/color() values.
-    foreignObjectRendering: false,
-    logging: false,
-    backgroundColor,
-    scrollX: 0,
-    scrollY: -window.scrollY,
-    width: Math.max(element.scrollWidth, element.clientWidth),
-    height: Math.max(element.scrollHeight, element.clientHeight),
-    windowWidth: Math.max(document.documentElement.clientWidth, element.scrollWidth),
-    windowHeight: Math.max(document.documentElement.clientHeight, element.scrollHeight),
-    onclone: (clonedDocument) => {
-      clonedDocument.documentElement.setAttribute("dir", "rtl");
-      clonedDocument.documentElement.setAttribute("lang", "ar");
-    },
+  // A fixed report canvas keeps the official layout stable even when the user
+  // exports from a phone or a narrow browser window.
+  const sourceWidth = Math.max(element.scrollWidth, element.clientWidth, 1180);
+  const exportHost = document.createElement("div");
+  exportHost.dataset.pdfExportHost = "true";
+  Object.assign(exportHost.style, {
+    position: "fixed",
+    insetInlineStart: "-100000px",
+    top: "0",
+    width: `${sourceWidth}px`,
+    background: backgroundColor,
+    zIndex: "-1",
   });
+  const isolatedReport = element.cloneNode(true) as HTMLElement;
+  isolatedReport.dataset.pdfRendering = "true";
+  isolatedReport.style.width = `${sourceWidth}px`;
+  isolatedReport.style.maxWidth = "none";
+  isolatedReport.style.margin = "0";
+  isolatedReport.querySelectorAll<HTMLElement>("[data-pdf-hidden]").forEach((node) => node.remove());
+  exportHost.appendChild(isolatedReport);
+  document.body.appendChild(exportHost);
+
+  let canvas: HTMLCanvasElement;
+  let keepTogetherRanges: Array<{ start: number; end: number }> = [];
+  try {
+    await waitForImages(isolatedReport);
+    const reportRect = isolatedReport.getBoundingClientRect();
+    keepTogetherRanges = Array.from(
+      isolatedReport.querySelectorAll<HTMLElement>("[data-pdf-keep-together]"),
+    ).map((node) => {
+      const nodeRect = node.getBoundingClientRect();
+      return {
+        start: Math.max(0, nodeRect.top - reportRect.top),
+        end: Math.max(0, nodeRect.bottom - reportRect.top),
+      };
+    });
+    onProgress?.("capturing");
+    canvas = await html2canvas(isolatedReport, {
+      scale,
+      useCORS: true,
+      allowTaint: false,
+      // html2canvas-pro understands Tailwind 4's oklch/oklab/color() values.
+      foreignObjectRendering: false,
+      logging: false,
+      backgroundColor,
+      scrollX: 0,
+      scrollY: 0,
+      width: Math.max(isolatedReport.scrollWidth, isolatedReport.clientWidth),
+      height: Math.max(isolatedReport.scrollHeight, isolatedReport.clientHeight),
+      windowWidth: sourceWidth,
+      windowHeight: Math.max(isolatedReport.scrollHeight, isolatedReport.clientHeight),
+      onclone: (clonedDocument) => {
+        clonedDocument.documentElement.setAttribute("dir", "rtl");
+        clonedDocument.documentElement.setAttribute("lang", "ar");
+        clonedDocument.body.style.background = backgroundColor;
+        clonedDocument.body.style.margin = "0";
+      },
+    });
+  } finally {
+    exportHost.remove();
+  }
 
   const pdf = new jsPDF({
     orientation,
@@ -282,12 +369,37 @@ export async function exportElementToPdf(
     1,
     Math.floor((printableHeight * canvas.width) / printableWidth),
   );
-  const pageCount = Math.max(1, Math.ceil(canvas.height / pixelsPerPage));
+  const cssToCanvasScale = canvas.width / sourceWidth;
+  const protectedRanges = keepTogetherRanges.map((range) => ({
+    start: Math.floor(range.start * cssToCanvasScale),
+    end: Math.ceil(range.end * cssToCanvasScale),
+  }));
+  const pageSlices: Array<{ sourceY: number; sliceHeight: number }> = [];
+  let nextSourceY = 0;
+  while (nextSourceY < canvas.height) {
+    let intendedEnd = Math.min(nextSourceY + pixelsPerPage, canvas.height);
+    if (intendedEnd < canvas.height) {
+      const intersectedRange = protectedRanges.find(
+        (range) => range.start < intendedEnd && range.end > intendedEnd,
+      );
+      if (
+        intersectedRange &&
+        intersectedRange.start - nextSourceY > pixelsPerPage * 0.3
+      ) {
+        intendedEnd = intersectedRange.start;
+      }
+    }
+    if (intendedEnd <= nextSourceY) {
+      intendedEnd = Math.min(nextSourceY + pixelsPerPage, canvas.height);
+    }
+    pageSlices.push({ sourceY: nextSourceY, sliceHeight: intendedEnd - nextSourceY });
+    nextSourceY = intendedEnd;
+  }
+  const pageCount = pageSlices.length;
 
   for (let pageIndex = 0; pageIndex < pageCount; pageIndex += 1) {
     if (pageIndex > 0) pdf.addPage(pageFormat, orientation);
-    const sourceY = pageIndex * pixelsPerPage;
-    const sliceHeight = Math.min(pixelsPerPage, canvas.height - sourceY);
+    const { sourceY, sliceHeight } = pageSlices[pageIndex];
     const pageCanvas = document.createElement("canvas");
     pageCanvas.width = canvas.width;
     pageCanvas.height = sliceHeight;
@@ -318,6 +430,11 @@ export async function exportElementToPdf(
       undefined,
       "FAST",
     );
+    pdf.setFontSize(8);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(`${pageIndex + 1} / ${pageCount}`, pageWidth / 2, pageHeight - 3, {
+      align: "center",
+    });
     pageCanvas.width = 0;
     pageCanvas.height = 0;
   }
