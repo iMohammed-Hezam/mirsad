@@ -1,8 +1,6 @@
 "use client";
 
 import {
-  createContext,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -51,7 +49,6 @@ import {
   canAssignUserToTask,
   getAssignableTaskUsers,
 } from "../../lib/task-assignees";
-import { isPrimaryTask } from "../../lib/task-hierarchy";
 import { buildGoalNotificationDrafts } from "../../lib/goal-notifications";
 import { buildTaskNotificationDrafts } from "../../lib/task-approval";
 import { buildTaskRoutingNotificationDrafts } from "../../lib/task-routing";
@@ -114,6 +111,9 @@ import type {
 } from "../../types";
 import { canUseTaskTimer } from "../../lib/task-timer";
 import { createSeedData, demoAccounts } from "../mock/seed";
+import { DataContext } from "./context";
+import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
+import { applyGoalFilters, applyTaskFilters } from "./filters";
 import type { DataContextValue, DataFilters, DataProviderProps } from "./types";
 
 export const DEFAULT_DATA_STORAGE_KEY = "mirsad:demo-data:v1";
@@ -121,30 +121,6 @@ export const DEFAULT_SESSION_STORAGE_KEY = "mirsad:demo-session:v1";
 
 const configuredDataMode: DataMode =
   process.env.NEXT_PUBLIC_DATA_MODE === "supabase" ? "supabase" : "mock";
-
-export class DataProviderError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "DataProviderError";
-  }
-}
-
-export class ValidationError extends DataProviderError {
-  constructor(message: string) {
-    super(message);
-    this.name = "ValidationError";
-  }
-}
-
-export class GoalLimitError extends ValidationError {
-  readonly limit: number;
-
-  constructor(limit: number) {
-    super(`تم الوصول إلى الحد الأعلى وهو ${limit} هدفًا لهذا القسم والفترة`);
-    this.name = "GoalLimitError";
-    this.limit = limit;
-  }
-}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "حدث خطأ غير متوقع";
@@ -688,56 +664,6 @@ function normalizeGoalPeriod<T extends {
     weekNumber: period.weekNumber,
   };
 }
-
-export function applyGoalFilters(goals: readonly Goal[], filters: DataFilters = {}): Goal[] {
-  return goals.filter((goal) => {
-    if (!filters.includeArchived && goal.archivedAt) return false;
-    if (filters.year !== undefined && goal.year !== filters.year) return false;
-    if (filters.quarter !== undefined && goal.quarter !== filters.quarter) return false;
-    if (filters.month !== undefined && goal.month !== filters.month) return false;
-    if (filters.weekNumber !== undefined && goal.weekNumber !== filters.weekNumber) return false;
-    if (filters.departmentId && goal.departmentId !== filters.departmentId) return false;
-    if (filters.ownerId && goal.ownerId !== filters.ownerId) return false;
-    if (filters.goalStatus && goal.status !== filters.goalStatus) return false;
-    if (filters.goalType && goal.type !== filters.goalType) return false;
-    return true;
-  });
-}
-
-export function applyTaskFilters(tasks: readonly Task[], filters: DataFilters = {}): Task[] {
-  return tasks.filter((task) => {
-    if (task.approvalStatus !== "approved") return false;
-    if (!filters.includeArchived && task.archivedAt) return false;
-    const plannedYear = Number(task.plannedDate.slice(0, 4));
-    const plannedMonth = Number(task.plannedDate.slice(5, 7));
-    const weekPeriod = filters.weekNumber !== undefined
-      ? getMonthWeekPeriod(task.plannedDate)
-      : null;
-    if (filters.year !== undefined && plannedYear !== filters.year) return false;
-    if (
-      filters.quarter !== undefined &&
-      getQuarterForMonth(plannedMonth) !== filters.quarter
-    ) {
-      return false;
-    }
-    if (filters.month !== undefined && plannedMonth !== filters.month) return false;
-    if (weekPeriod && weekPeriod.weekNumber !== filters.weekNumber) return false;
-    if (filters.departmentId) {
-      const related = isPrimaryTask(task)
-        ? task.requestingDepartmentId === filters.departmentId ||
-          task.executingDepartmentId === filters.departmentId
-        : task.departmentId === filters.departmentId;
-      if (!related) return false;
-    }
-    const responsibleId = filters.assigneeId ?? filters.ownerId;
-    if (responsibleId && !task.assigneeIds.includes(responsibleId)) return false;
-    if (filters.taskStatus && task.status !== filters.taskStatus) return false;
-    if (filters.priority && task.priority !== filters.priority) return false;
-    return true;
-  });
-}
-
-const DataContext = createContext<DataContextValue | undefined>(undefined);
 
 export function DataProvider({
   children,
@@ -3368,10 +3294,6 @@ export function DataProvider({
   return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
 }
 
-export function useData(): DataContextValue {
-  const context = useContext(DataContext);
-  if (!context) throw new Error("يجب استخدام useData داخل DataProvider");
-  return context;
-}
-
-export { DataContext };
+export { DataContext, useData } from "./context";
+export { DataProviderError, ValidationError, GoalLimitError } from "./errors";
+export { applyGoalFilters, applyTaskFilters } from "./filters";
