@@ -642,7 +642,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   async function submitGoalForApproval(id: string): Promise<Goal> {
     const actor = requireActor();
-    const existing = allGoals.find((goal) => goal.id === id);
+    const existing =
+      allGoals.find((goal) => goal.id === id) ??
+      await requireAdapter().getGoal(id);
     if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
     return mutate(() => requireAdapter().submitGoalForApproval(id));
   }

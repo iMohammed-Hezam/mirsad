@@ -80,3 +80,15 @@ test("واجهة النظام تعرض صفحة الاعتماد وإعداد ج
   assert.match(settingsPage, /من يعتمد الأهداف/);
   assert.match(settingsPage, /مدير المنصة.*جلسة دعم/);
 });
+
+test("إرسال الهدف الجديد للاعتماد لا يعتمد على لقطة الأهداف القديمة", () => {
+  const provider = readFileSync(
+    new URL("../src/data/providers/supabase-data-provider.tsx", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(
+    provider,
+    /allGoals\.find\(\(goal\) => goal\.id === id\) \?\?[\s\S]*await requireAdapter\(\)\.getGoal\(id\)/,
+  );
+});
