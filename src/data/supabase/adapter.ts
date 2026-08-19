@@ -178,6 +178,7 @@ function adapterError(operation: string, error: PostgrestError): SupabaseAdapter
   else if (error.code === "23505") message = "توجد قيمة مكررة مسجلة مسبقًا.";
   else if (error.code === "23503") message = "لا يمكن تنفيذ العملية لارتباط السجل ببيانات أخرى.";
   else if (error.code === "23514") message = "إحدى القيم لا تطابق قواعد النظام.";
+  else if (error.code === "42804") message = "إحدى قيم العملية لا تطابق نوعها في قاعدة البيانات.";
   else if (error.code === "PGRST116") message = "السجل غير موجود أو غير متاح.";
 
   return new SupabaseAdapterError(operation, message, {
@@ -1689,6 +1690,19 @@ export class SupabaseDataAdapter {
     const row = requireData("record-task-first-view", response)[0];
     if (!row) throw new SupabaseNotFoundError("record-task-first-view", "سجل فتح المهمة");
     return mapTaskActivityEventRow(row as TaskActivityEventRow);
+  }
+
+  async sendTaskReminder(
+    taskId: string,
+    message: string,
+  ): Promise<TaskActivityEvent[]> {
+    const response = await this.client.rpc("send_task_reminder", {
+      p_task_id: taskId,
+      p_message: message.trim(),
+    });
+    return requireData("send-task-reminder", response).map((row) =>
+      mapTaskActivityEventRow(row as TaskActivityEventRow),
+    );
   }
 
   async toggleTaskCompletion(id: string): Promise<Task> {

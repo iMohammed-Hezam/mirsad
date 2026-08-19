@@ -80,6 +80,7 @@ export const APP_NOTIFICATION_TYPES = [
   "task_internal_activated",
   "task_routed_direct",
   "task_completed",
+  "task_reminder",
   "task_message_created",
   "task_mentioned",
 ] as const;
@@ -153,6 +154,7 @@ export const TASK_ACTIVITY_EVENT_TYPES = [
   "completed",
   "not_completed",
   "reopened",
+  "reminder_sent",
 ] as const;
 export type TaskActivityEventType = (typeof TASK_ACTIVITY_EVENT_TYPES)[number];
 
@@ -816,6 +818,7 @@ export const TASK_ACTIVITY_EVENT_LABELS: Record<TaskActivityEventType, string> =
   completed: "اكتملت المهمة",
   not_completed: "أُغلقت دون إنجاز",
   reopened: "أُعيد فتح المهمة",
+  reminder_sent: "أُرسل تذكير بالمتابعة",
 };
 
 export const WEEK_DAY_LABELS: Record<WeekDay, string> = {

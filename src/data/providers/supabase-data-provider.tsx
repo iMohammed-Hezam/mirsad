@@ -40,6 +40,12 @@ import {
   getTaskRelatedUserIds,
   isTaskExecutor,
 } from "@/lib/employee-tasks";
+import { applyCreatedTaskMessage } from "@/lib/task-conversation-state";
+import {
+  canSendTaskReminder,
+  getTaskReminderCooldownRemainingMs,
+  validateTaskReminderMessage,
+} from "@/lib/task-reminders";
 import type {
   CreateDepartmentInput,
   CreateGoalInput,
@@ -251,7 +257,6 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (
       !auth.user ||
       !currentUser ||
-      currentUser.role === "employee" ||
       loadedUserId !== auth.user.id
     ) return;
 
@@ -692,7 +697,23 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     body: string,
     mentionedUserIds: string[] = [],
   ) {
-    return mutate(() => requireAdapter().createTaskMessage(taskId, body, mentionedUserIds));
+    try {
+      const actor = requireActor();
+      setOperationError(null);
+      const message = await requireAdapter().createTaskMessage(
+        taskId,
+        body,
+        mentionedUserIds,
+      );
+      setSnapshot((current) =>
+        current ? applyCreatedTaskMessage(current, message, actor.id) : current,
+      );
+      void refreshSnapshot({ background: true }).catch(() => undefined);
+      return message;
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
   }
 
   async function markTaskThreadRead(taskId: string) {
@@ -838,6 +859,36 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
     if (recorded) return recorded;
     return mutate(() => requireAdapter().recordTaskFirstView(taskId));
+  }
+
+  async function sendTaskReminder(taskId: string, rawMessage: string) {
+    try {
+      const actor = requireActor();
+      const task = allTasks.find((candidate) => candidate.id === taskId);
+      if (!task || !canSendTaskReminder(actor, task, allUsers)) {
+        throw new AuthorizationError();
+      }
+      if (getTaskReminderCooldownRemainingMs(taskId, taskActivityEvents) > 0) {
+        throw new ValidationError("أُرسل تنبيه لهذه المهمة مؤخرًا. يمكنك الإرسال مجددًا بعد ساعتين.");
+      }
+      const message = validateTaskReminderMessage(rawMessage);
+      setOperationError(null);
+      const events = await requireAdapter().sendTaskReminder(taskId, message);
+      setSnapshot((current) => current ? {
+        ...current,
+        taskActivityEvents: [
+          ...current.taskActivityEvents.filter(
+            (event) => !events.some((created) => created.id === event.id),
+          ),
+          ...events,
+        ],
+      } : current);
+      void refreshSnapshot({ background: true }).catch(() => undefined);
+      return events;
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
   }
 
   async function submitEmployeeTask(input: SubmitEmployeeTaskInput) {
@@ -1068,6 +1119,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     pauseTaskTimer,
     markTaskNotCompleted,
     recordTaskFirstView,
+    sendTaskReminder,
     submitEmployeeTask,
     resubmitEmployeeTask,
     reviewTaskApproval,

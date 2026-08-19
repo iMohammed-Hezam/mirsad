@@ -144,7 +144,7 @@ function notificationTone(type: string) {
   if (["goal_rejected", "task_rejected"].includes(type)) {
     return { card: "border-red-200 bg-red-50/70 hover:bg-red-50", icon: "bg-red-100 text-red-700", dot: "bg-red-500" };
   }
-  if (["goal_changes_requested", "task_changes_requested", "task_returned_internal", "task_routing_submitted"].includes(type)) {
+  if (["goal_changes_requested", "task_changes_requested", "task_returned_internal", "task_routing_submitted", "task_reminder"].includes(type)) {
     return { card: "border-amber-200 bg-amber-50/70 hover:bg-amber-50", icon: "bg-amber-100 text-amber-700", dot: "bg-amber-500" };
   }
   if (["goal_approved", "task_approved", "task_internal_activated", "task_completed"].includes(type)) {
@@ -154,6 +154,33 @@ function notificationTone(type: string) {
     return { card: "border-violet-200 bg-violet-50/70 hover:bg-violet-50", icon: "bg-violet-100 text-violet-700", dot: "bg-violet-500" };
   }
   return { card: "border-blue-100 bg-blue-50/55 hover:bg-blue-50", icon: "bg-blue-100 text-[#2F80ED]", dot: "bg-[#2F80ED]" };
+}
+
+async function playNotificationChime(): Promise<void> {
+  const AudioContextConstructor = window.AudioContext ??
+    (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioContextConstructor) return;
+  const context = new AudioContextConstructor();
+  try {
+    if (context.state === "suspended") await context.resume();
+    const gain = context.createGain();
+    gain.gain.setValueAtTime(0.0001, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.12, context.currentTime + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.34);
+    gain.connect(context.destination);
+
+    for (const [frequency, delay] of [[740, 0], [988, 0.13]] as const) {
+      const oscillator = context.createOscillator();
+      oscillator.type = "sine";
+      oscillator.frequency.setValueAtTime(frequency, context.currentTime + delay);
+      oscillator.connect(gain);
+      oscillator.start(context.currentTime + delay);
+      oscillator.stop(context.currentTime + delay + 0.18);
+    }
+    window.setTimeout(() => void context.close(), 500);
+  } catch {
+    void context.close();
+  }
 }
 
 function SidebarLink({ item, pathname, onNavigate }: { item: NavItem; pathname: string; onNavigate: () => void }) {
@@ -197,6 +224,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarCompact, setSidebarCompact] = useState(false);
   const notificationMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const latestNotificationIdRef = useRef<string | null>(null);
+  const notificationSoundReadyRef = useRef(false);
 
   const pageKey = pathname.split("/").filter(Boolean).at(-1) ?? "dashboard";
   const pageTitle = titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
@@ -205,6 +234,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     document.title = `${pageTitle} | ${systemName}`;
   }, [pageTitle, systemName]);
+
+  useEffect(() => {
+    const latestNotification = [...notifications].sort((a, b) =>
+      b.createdAt.localeCompare(a.createdAt),
+    )[0];
+    const latestId = latestNotification?.id ?? null;
+    if (!notificationSoundReadyRef.current) {
+      notificationSoundReadyRef.current = true;
+      latestNotificationIdRef.current = latestId;
+      return;
+    }
+    if (latestId && latestId !== latestNotificationIdRef.current && !latestNotification?.readAt) {
+      void playNotificationChime();
+    }
+    latestNotificationIdRef.current = latestId;
+  }, [notifications]);
 
   const supervisorDepartment = useMemo(
     () => departments.find((department) => department.id === currentUser?.departmentId),
