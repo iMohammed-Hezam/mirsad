@@ -13,6 +13,8 @@ import type {
   TaskNonCompletionReport,
   TaskTimeEntry,
   TaskStatus,
+  TaskMessage,
+  TaskThreadRead,
   User,
 } from "../../types";
 import type {
@@ -31,6 +33,9 @@ import type {
   TaskRoutingEventRow,
   TaskTimeEntryRow,
   TaskStatusRow,
+  TaskMessageRow,
+  TaskMessageMentionRow,
+  TaskThreadReadRow,
 } from "./database";
 
 export class SupabaseMappingError extends Error {
@@ -107,6 +112,8 @@ export function mapProfileRow(
     jobTitle: row.job_title ?? undefined,
     avatarUrl: row.avatar_url ?? null,
     taskTimerEnabled: row.task_timer_enabled,
+    crossDepartmentRoutingOverride: row.cross_department_routing_override ?? "inherit",
+    directRoutingDepartmentIds: row.direct_routing_department_ids ?? [],
     isActive: row.is_active,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,
@@ -175,10 +182,35 @@ export function mapAppNotificationRow(row: AppNotificationRow): AppNotification 
     actorId: row.actor_id,
     goalId: row.goal_id,
     taskId: row.task_id,
+    taskMessageId: row.task_message_id,
     title: row.title,
     message: row.message,
     readAt: row.read_at,
     createdAt: row.created_at,
+  };
+}
+
+export function mapTaskMessageRows(
+  rows: readonly TaskMessageRow[],
+  mentionRows: readonly TaskMessageMentionRow[],
+): TaskMessage[] {
+  return rows.map((row) => ({
+    id: row.id,
+    taskId: row.task_id,
+    authorId: row.author_id,
+    body: row.body,
+    mentionedUserIds: mentionRows
+      .filter((mention) => mention.message_id === row.id)
+      .map((mention) => mention.profile_id),
+    createdAt: row.created_at,
+  }));
+}
+
+export function mapTaskThreadReadRow(row: TaskThreadReadRow): TaskThreadRead {
+  return {
+    taskId: row.task_id,
+    profileId: row.profile_id,
+    lastReadAt: row.last_read_at,
   };
 }
 
@@ -342,6 +374,7 @@ export function mapSystemSettingsRow(
     goalApproverIds: [...new Set(goalApproverIds)],
     supervisorAssigneeVisibility: row.supervisor_assignee_visibility,
     taskTimerEnabled: row.task_timer_enabled,
+    crossDepartmentRoutingMode: row.cross_department_routing_mode ?? "management_approval",
     dateFormat: row.date_format,
     archive: {
       autoArchiveEnabled: row.auto_archive_enabled,

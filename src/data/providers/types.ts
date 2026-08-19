@@ -31,6 +31,8 @@ import type {
   TaskPauseEntry,
   TaskNonCompletionReport,
   TaskActivityEvent,
+  TaskMessage,
+  TaskThreadRead,
   TaskPriority,
   TaskStatus,
   UpdateDepartmentInput,
@@ -80,6 +82,8 @@ export interface DataContextValue {
   timePauses: TaskPauseEntry[];
   nonCompletionReports: TaskNonCompletionReport[];
   taskActivityEvents: TaskActivityEvent[];
+  taskMessages: TaskMessage[];
+  taskThreadReads: TaskThreadRead[];
   taskApprovalEvents: TaskApprovalEvent[];
   taskRoutingEvents: TaskRoutingEvent[];
   goalApprovalEvents: GoalApprovalEvent[];
@@ -138,6 +142,12 @@ export interface DataContextValue {
   ) => DataActionResult<Goal>;
   markNotificationRead: (id: string) => DataActionResult<AppNotification>;
   markAllNotificationsRead: () => DataActionResult<void>;
+  createTaskMessage: (
+    taskId: string,
+    body: string,
+    mentionedUserIds?: string[],
+  ) => DataActionResult<TaskMessage>;
+  markTaskThreadRead: (taskId: string) => DataActionResult<TaskThreadRead>;
 
   createTask: (input: CreateTaskInput) => DataActionResult<Task>;
   addTask: (input: CreateTaskInput) => DataActionResult<Task>;

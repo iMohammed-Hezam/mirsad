@@ -6,6 +6,7 @@ type RoutingNotificationType = Extract<
   | "task_routed_external"
   | "task_returned_internal"
   | "task_internal_activated"
+  | "task_routed_direct"
 >;
 
 export interface TaskRoutingNotificationDraft {
@@ -41,6 +42,25 @@ export function buildTaskRoutingNotificationDrafts(input: {
 }): TaskRoutingNotificationDraft[] {
   const { type, task, actor, users } = input;
   const note = input.note?.trim();
+
+  if (type === "task_routed_direct") {
+    const recipientIds = new Set<string>();
+    if (task.responsibleSupervisorId && task.responsibleSupervisorId !== actor.id) {
+      recipientIds.add(task.responsibleSupervisorId);
+    }
+    for (const recipientId of getTaskRoutingManagementRecipientIds(users, actor.id)) {
+      recipientIds.add(recipientId);
+    }
+    return [...recipientIds].map((recipientId) => ({
+      type,
+      recipientId,
+      actorId: actor.id,
+      goalId: null,
+      taskId: task.id,
+      title: "تم توجيه مهمة مباشرة بين قسمين",
+      message: `${actor.fullName} وجّه مهمة «${task.title}» مباشرة إلى القسم المنفذ.`,
+    }));
+  }
 
   if (type === "task_internal_activated") {
     return task.routingReviewedBy && task.routingReviewedBy !== actor.id

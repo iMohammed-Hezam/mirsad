@@ -31,7 +31,7 @@ import { useData } from "@/data/providers/data-provider";
 import { DataTable } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
-import { Badge, Card, CardContent, CardHeader, CardTitle, Progress, Select } from "@/components/ui";
+import { Badge, Card, CardContent, CardHeader, CardTitle, Progress, Select, StatusBadge } from "@/components/ui";
 import {
   DashboardCharts,
   type DeadlineComplianceData,
@@ -258,6 +258,9 @@ export function ManagementDashboard() {
   const taskCompleted = primaryTaskActive.filter((task) => task.status === "completed");
   const taskNotCompleted = primaryTaskActive.filter((task) => task.status === "not_completed");
   const sharedMetrics = calculateSharedTaskMetrics(primaryTaskActive);
+  const sharedTasks = primaryTaskActive
+    .filter((task) => task.requestingDepartmentId !== task.executingDepartmentId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const visibleTaskIds = new Set(visibleTasks.map((task) => task.id));
   const visibleNonCompletionReports = nonCompletionReports
     .filter((report) => visibleTaskIds.has(report.taskId) && !report.resolvedAt)
@@ -469,11 +472,24 @@ export function ManagementDashboard() {
           <h2 id="shared-kpis" className="text-sm font-black text-[#123F5D]">الإنجاز المشترك بين الأقسام</h2>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <StatCard label="مهام مشتركة" value={sharedMetrics.sharedTotal} icon={Share2} tone="blue" />
-          <StatCard label="مشتركة مكتملة" value={sharedMetrics.sharedCompleted} icon={CheckCircle2} tone="green" />
-          <StatCard label="إنجاز داخلي" value={sharedMetrics.internalCompleted} icon={ClipboardCheck} tone="navy" />
-          <StatCard label="نسبة إنجاز المشتركة" value={`${percent(sharedMetrics.sharedCompleted, sharedMetrics.sharedTotal)}٪`} icon={UserRoundCheck} tone="green" />
+          <StatCard href={taskListHref({ collaboration: "shared" })} label="مهام مشتركة" value={sharedMetrics.sharedTotal} icon={Share2} tone="blue" />
+          <StatCard href={taskListHref({ collaboration: "shared", status: "completed" })} label="مشتركة مكتملة" value={sharedMetrics.sharedCompleted} icon={CheckCircle2} tone="green" />
+          <StatCard href={taskListHref({ collaboration: "internal", status: "completed" })} label="إنجاز داخلي" value={sharedMetrics.internalCompleted} icon={ClipboardCheck} tone="navy" />
+          <StatCard href={taskListHref({ collaboration: "shared" })} label="نسبة إنجاز المشتركة" value={`${percent(sharedMetrics.sharedCompleted, sharedMetrics.sharedTotal)}٪`} icon={UserRoundCheck} tone="green" />
         </div>
+        {sharedTasks.length ? (
+          <Card className="mt-4 border-blue-100">
+            <CardHeader className="flex-row items-center justify-between"><div><CardTitle>تفاصيل المهام المشتركة</CardTitle><p className="mt-1 text-xs text-slate-500">آخر المهام مع القسم الطالب والمنفذ والمسؤول وموعد الاستحقاق.</p></div><Link className="text-xs font-black text-[#2F80ED]" href={taskListHref({ collaboration: "shared" })}>عرض الكل ←</Link></CardHeader>
+            <CardContent className="grid gap-3 lg:grid-cols-2">
+              {sharedTasks.slice(0, 6).map((task) => {
+                const requesting = departments.find((item) => item.id === task.requestingDepartmentId);
+                const executing = departments.find((item) => item.id === task.executingDepartmentId);
+                const responsible = users.find((user) => user.id === task.responsibleSupervisorId) ?? users.find((user) => task.assigneeIds.includes(user.id));
+                return <Link key={task.id} href={`/tasks/${task.id}`} className="rounded-xl border border-slate-100 p-4 transition hover:border-blue-200 hover:bg-blue-50/25"><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-black text-[#123F5D]">{task.title}</p><p className="mt-1 text-[10px] text-slate-400">{requesting?.name ?? "—"} ← {executing?.name ?? "—"}</p></div><StatusBadge status={TASK_STATUS_LABELS[task.status]} /></div><div className="mt-3 flex flex-wrap gap-2 text-[10px] text-slate-500"><Badge variant="outline">{responsible?.fullName ?? "غير مسندة"}</Badge><span>الاستحقاق {formatArabicDate(task.dueDate, "d MMM yyyy")}</span></div></Link>;
+              })}
+            </CardContent>
+          </Card>
+        ) : null}
       </section>
 
       <LiveExecutionPanel

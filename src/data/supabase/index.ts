@@ -19,8 +19,11 @@ export type {
   ProfileRow,
   SystemSettingsRow,
   TaskAssigneeRow,
+  TaskMessageMentionRow,
+  TaskMessageRow,
   TaskRow,
   TaskStatusRow,
+  TaskThreadReadRow,
 } from "./database";
 export {
   mapDatabaseTaskStatus,
@@ -28,7 +31,9 @@ export {
   mapGoalRow,
   mapProfileRow,
   mapSystemSettingsRow,
+  mapTaskMessageRows,
   mapTaskRow,
   mapTaskStatusToDatabase,
+  mapTaskThreadReadRow,
   SupabaseMappingError,
 } from "./mappers";

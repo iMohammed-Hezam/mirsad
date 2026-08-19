@@ -21,6 +21,20 @@ export const ASSIGNEE_VISIBILITIES = [
 ] as const;
 export type AssigneeVisibility = (typeof ASSIGNEE_VISIBILITIES)[number];
 
+export const CROSS_DEPARTMENT_ROUTING_MODES = [
+  "management_approval",
+  "direct",
+] as const;
+export type CrossDepartmentRoutingMode = (typeof CROSS_DEPARTMENT_ROUTING_MODES)[number];
+
+export const SUPERVISOR_ROUTING_OVERRIDES = [
+  "inherit",
+  "management_approval",
+  "direct_all",
+  "direct_selected",
+] as const;
+export type SupervisorRoutingOverride = (typeof SUPERVISOR_ROUTING_OVERRIDES)[number];
+
 export const GOAL_TYPES = ["annual", "quarterly", "monthly", "weekly"] as const;
 export type GoalType = (typeof GOAL_TYPES)[number];
 
@@ -64,6 +78,10 @@ export const APP_NOTIFICATION_TYPES = [
   "task_routed_external",
   "task_returned_internal",
   "task_internal_activated",
+  "task_routed_direct",
+  "task_completed",
+  "task_message_created",
+  "task_mentioned",
 ] as const;
 export type AppNotificationType = (typeof APP_NOTIFICATION_TYPES)[number];
 
@@ -184,6 +202,10 @@ export interface User {
   avatarUrl?: string | null;
   /** يحدد السماح لهذا الموظف باستخدام مؤقت تنفيذ المهام. */
   taskTimerEnabled: boolean;
+  /** استثناء المشرف من سياسة توجيه المهام المشتركة العامة. */
+  crossDepartmentRoutingOverride?: SupervisorRoutingOverride;
+  /** الأقسام المسموح بالتوجيه المباشر إليها عند اختيار direct_selected. */
+  directRoutingDepartmentIds?: string[];
   isActive: boolean;
   lastLoginAt: string | null;
   createdAt: string;
@@ -251,10 +273,26 @@ export interface AppNotification {
   actorId: string | null;
   goalId: string | null;
   taskId: string | null;
+  taskMessageId?: string | null;
   title: string;
   message: string;
   readAt: string | null;
   createdAt: string;
+}
+
+export interface TaskMessage {
+  id: string;
+  taskId: string;
+  authorId: string;
+  body: string;
+  mentionedUserIds: string[];
+  createdAt: string;
+}
+
+export interface TaskThreadRead {
+  taskId: string;
+  profileId: string;
+  lastReadAt: string;
 }
 
 export interface Task {
@@ -399,6 +437,8 @@ export interface SystemSettings {
   supervisorAssigneeVisibility: AssigneeVisibility;
   /** المفتاح الرئيسي للمؤقت على مستوى النظام. */
   taskTimerEnabled: boolean;
+  /** المسار الافتراضي للمهام المرسلة من قسم إلى آخر. */
+  crossDepartmentRoutingMode?: CrossDepartmentRoutingMode;
   dateFormat: string;
   archive: ArchiveSettings;
   slackEnabled: boolean;
@@ -431,6 +471,8 @@ export interface DataStore {
   timePauses: TaskPauseEntry[];
   nonCompletionReports: TaskNonCompletionReport[];
   taskActivityEvents: TaskActivityEvent[];
+  taskMessages: TaskMessage[];
+  taskThreadReads: TaskThreadRead[];
   supportAccessSessions: SupportAccessSession[];
   settings: SystemSettings;
 }
@@ -517,6 +559,7 @@ export type SubmitCrossDepartmentTaskInput = Pick<
 > &
   Partial<Pick<Task, "notes" | "goalId">> & {
     requestedExecutingDepartmentId: string;
+    responsibleSupervisorId?: string | null;
   };
 
 export type ReviewTaskRoutingInput = {
@@ -581,7 +624,13 @@ export type CreateUserInput = Pick<
   Partial<
     Pick<
       User,
-      "departmentIds" | "jobTitle" | "avatarUrl" | "isActive" | "taskTimerEnabled"
+      | "departmentIds"
+      | "jobTitle"
+      | "avatarUrl"
+      | "isActive"
+      | "taskTimerEnabled"
+      | "crossDepartmentRoutingOverride"
+      | "directRoutingDepartmentIds"
     >
   >;
 

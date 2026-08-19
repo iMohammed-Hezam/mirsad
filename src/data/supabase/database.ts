@@ -48,7 +48,11 @@ export type AppNotificationTypeRow =
   | "task_routing_submitted"
   | "task_routed_external"
   | "task_returned_internal"
-  | "task_internal_activated";
+  | "task_internal_activated"
+  | "task_routed_direct"
+  | "task_completed"
+  | "task_message_created"
+  | "task_mentioned";
 export type GoalStatusRow =
   | "in_progress"
   | "achieved"
@@ -114,6 +118,8 @@ export type ProfileRow = {
   job_title: string | null;
   avatar_url: string | null;
   task_timer_enabled: boolean;
+  cross_department_routing_override?: "inherit" | "management_approval" | "direct_all" | "direct_selected";
+  direct_routing_department_ids?: string[];
   is_active: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -180,10 +186,31 @@ export type AppNotificationRow = {
   actor_id: string | null;
   goal_id: string | null;
   task_id: string | null;
+  task_message_id: string | null;
   title: string;
   message: string;
   read_at: string | null;
   created_at: string;
+}
+
+export type TaskMessageRow = {
+  id: string;
+  task_id: string;
+  author_id: string;
+  body: string;
+  created_at: string;
+}
+
+export type TaskMessageMentionRow = {
+  message_id: string;
+  profile_id: string;
+  created_at: string;
+}
+
+export type TaskThreadReadRow = {
+  task_id: string;
+  profile_id: string;
+  last_read_at: string;
 }
 
 export type TaskRow = {
@@ -313,6 +340,7 @@ export type SystemSettingsRow = {
   goal_approver_mode: GoalApproverModeRow;
   supervisor_assignee_visibility: AssigneeVisibility;
   task_timer_enabled: boolean;
+  cross_department_routing_mode?: "management_approval" | "direct";
   date_format: string;
   auto_archive_enabled: boolean;
   archive_after_days: number;
@@ -337,12 +365,12 @@ export type DepartmentUpdate = Partial<DepartmentInsert>;
 
 export type ProfileInsert = Omit<
   ProfileRow,
-  "job_title" | "avatar_url" | "task_timer_enabled" | "is_active" | "last_login_at" | "created_at" | "updated_at"
+  "job_title" | "avatar_url" | "task_timer_enabled" | "cross_department_routing_override" | "direct_routing_department_ids" | "is_active" | "last_login_at" | "created_at" | "updated_at"
 > &
   Partial<
     Pick<
       ProfileRow,
-      "job_title" | "avatar_url" | "task_timer_enabled" | "is_active" | "last_login_at" | "created_at" | "updated_at"
+      "job_title" | "avatar_url" | "task_timer_enabled" | "cross_department_routing_override" | "direct_routing_department_ids" | "is_active" | "last_login_at" | "created_at" | "updated_at"
     >
   >;
 export type ProfileUpdate = Partial<Omit<ProfileInsert, "id">>;
@@ -401,9 +429,19 @@ export type GoalApproverInsert = Omit<GoalApproverRow, "id" | "created_by" | "cr
   Partial<Pick<GoalApproverRow, "id" | "created_by" | "created_at">>;
 export type GoalApproverUpdate = Partial<GoalApproverInsert>;
 
-export type AppNotificationInsert = Omit<AppNotificationRow, "id" | "actor_id" | "read_at" | "created_at"> &
-  Partial<Pick<AppNotificationRow, "id" | "actor_id" | "read_at" | "created_at">>;
+export type AppNotificationInsert = Omit<AppNotificationRow, "id" | "actor_id" | "task_message_id" | "read_at" | "created_at"> &
+  Partial<Pick<AppNotificationRow, "id" | "actor_id" | "task_message_id" | "read_at" | "created_at">>;
 export type AppNotificationUpdate = Partial<AppNotificationInsert>;
+
+export type TaskMessageInsert = Omit<TaskMessageRow, "id" | "author_id" | "created_at"> &
+  Partial<Pick<TaskMessageRow, "id" | "author_id" | "created_at">>;
+export type TaskMessageUpdate = Partial<Omit<TaskMessageInsert, "task_id">>;
+export type TaskMessageMentionInsert = Omit<TaskMessageMentionRow, "created_at"> &
+  Partial<Pick<TaskMessageMentionRow, "created_at">>;
+export type TaskMessageMentionUpdate = Partial<TaskMessageMentionInsert>;
+export type TaskThreadReadInsert = Omit<TaskThreadReadRow, "last_read_at"> &
+  Partial<Pick<TaskThreadReadRow, "last_read_at">>;
+export type TaskThreadReadUpdate = Partial<Omit<TaskThreadReadInsert, "task_id" | "profile_id">>;
 
 export type TaskInsert = Omit<
   TaskRow,
@@ -560,6 +598,7 @@ export type SystemSettingsInsert = Omit<
   | "goal_approval_enabled"
   | "goal_approver_mode"
   | "task_timer_enabled"
+  | "cross_department_routing_mode"
   | "date_format"
   | "auto_archive_enabled"
   | "archive_after_days"
@@ -604,6 +643,9 @@ export interface Database {
         AppNotificationInsert,
         AppNotificationUpdate
       >;
+      task_messages: TableDefinition<TaskMessageRow, TaskMessageInsert, TaskMessageUpdate>;
+      task_message_mentions: TableDefinition<TaskMessageMentionRow, TaskMessageMentionInsert, TaskMessageMentionUpdate>;
+      task_thread_reads: TableDefinition<TaskThreadReadRow, TaskThreadReadInsert, TaskThreadReadUpdate>;
       tasks: TableDefinition<TaskRow, TaskInsert, TaskUpdate>;
       task_approval_events: TableDefinition<
         TaskApprovalEventRow,
@@ -804,8 +846,17 @@ export interface Database {
           p_planned_date: string;
           p_due_date: string;
           p_priority: TaskPriorityRow;
+          p_responsible_supervisor_id?: string | null;
         };
         Returns: TaskRow[];
+      };
+      create_task_message: {
+        Args: { p_task_id: string; p_body: string; p_mentioned_profile_ids?: string[] };
+        Returns: TaskMessageRow[];
+      };
+      mark_task_thread_read: {
+        Args: { p_task_id: string };
+        Returns: TaskThreadReadRow[];
       };
       review_cross_department_task: {
         Args: {
