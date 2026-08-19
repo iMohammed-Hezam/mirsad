@@ -10,6 +10,7 @@ import {
   isSharedTask,
   matchesTaskCollaborationFilter,
 } from "../src/lib/task-collaboration";
+import { applyCreatedTaskMessage } from "../src/lib/task-conversation-state";
 
 const seed = createSeedData(new Date("2026-08-19T12:00:00+03:00"));
 const supervisor = seed.users.find((user) => user.role === "department_supervisor")!;
@@ -115,6 +116,53 @@ test("إنجاز المهمة ينشئ إشعارًا واحدًا لكل مشر
   assert.ok(notifications.every((notification) => notification.taskId === task.id));
 });
 
+test("إرسال الملاحظة يحدث المحادثة وسجل القراءة محليًا دون استبدال بقية البيانات", () => {
+  const message = {
+    id: "message-new",
+    taskId: internalTask.id,
+    authorId: supervisor.id,
+    body: "تمت مراجعة الرابط",
+    mentionedUserIds: [],
+    createdAt: "2026-08-19T10:00:00.000Z",
+  };
+  const state = {
+    untouched: "يبقى كما هو",
+    taskMessages: [],
+    taskThreadReads: [{
+      taskId: internalTask.id,
+      profileId: supervisor.id,
+      lastReadAt: "2026-08-19T09:00:00.000Z",
+    }],
+  };
+
+  const next = applyCreatedTaskMessage(state, message, supervisor.id);
+
+  assert.equal(next.untouched, state.untouched);
+  assert.deepEqual(next.taskMessages, [message]);
+  assert.deepEqual(next.taskThreadReads, [{
+    taskId: internalTask.id,
+    profileId: supervisor.id,
+    lastReadAt: message.createdAt,
+  }]);
+  assert.deepEqual(state.taskMessages, []);
+});
+
+test("مزود Supabase يزامن الملاحظة في الخلفية دون تشغيل تحميل الصفحة الكامل", () => {
+  const provider = readFileSync(
+    new URL("../src/data/providers/supabase-data-provider.tsx", import.meta.url),
+    "utf8",
+  );
+  const createMessageFlow = provider.slice(
+    provider.indexOf("async function createTaskMessage("),
+    provider.indexOf("async function markTaskThreadRead("),
+  );
+
+  assert.match(createMessageFlow, /setSnapshot/);
+  assert.match(createMessageFlow, /applyCreatedTaskMessage/);
+  assert.match(createMessageFlow, /refreshSnapshot\(\{ background: true \}\)/);
+  assert.doesNotMatch(createMessageFlow, /return mutate\(/);
+});
+
 test("Migration يثبت المحادثة والمنشن وإشعار الإنجاز وسياسة التوجيه المباشر", () => {
   const migration = readFileSync(
     new URL(
@@ -129,4 +177,31 @@ test("Migration يثبت المحادثة والمنشن وإشعار الإنج
   assert.match(migration, /notify_task_completion/);
   assert.match(migration, /cross_department_routing_mode/);
   assert.match(migration, /p_responsible_supervisor_id/);
+});
+
+test("Migration إصلاح التوجيه يثبت نوع حالات المهمة المشتركة صراحة", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202608190003_fix_cross_department_routing_status_cast.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+
+  assert.match(
+    migration,
+    /'routed_external'::public\.task_routing_status/,
+  );
+  assert.match(
+    migration,
+    /'pending_management'::public\.task_routing_status/,
+  );
+  assert.match(
+    migration,
+    /'routed_external'::public\.task_routing_event_type/,
+  );
+  assert.match(
+    migration,
+    /'submitted'::public\.task_routing_event_type/,
+  );
 });

@@ -51,6 +51,7 @@ export type AppNotificationTypeRow =
   | "task_internal_activated"
   | "task_routed_direct"
   | "task_completed"
+  | "task_reminder"
   | "task_message_created"
   | "task_mentioned";
 export type GoalStatusRow =
@@ -82,7 +83,8 @@ export type TaskActivityEventTypeRow =
   | "resumed"
   | "completed"
   | "not_completed"
-  | "reopened";
+  | "reopened"
+  | "reminder_sent";
 
 /** `paused` is retained for databases created before the on_hold migration. */
 export type TaskStatusRow =
@@ -771,6 +773,10 @@ export interface Database {
       };
       record_task_first_view: {
         Args: { p_task_id: string };
+        Returns: TaskActivityEventRow[];
+      };
+      send_task_reminder: {
+        Args: { p_task_id: string; p_message: string };
         Returns: TaskActivityEventRow[];
       };
       start_support_access: {

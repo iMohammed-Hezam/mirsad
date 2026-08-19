@@ -66,6 +66,12 @@ import {
   getTaskRelatedUserIds,
   isTaskExecutor,
 } from "../../lib/employee-tasks";
+import {
+  canSendTaskReminder,
+  getTaskReminderCooldownRemainingMs,
+  getTaskReminderRecipients,
+  validateTaskReminderMessage,
+} from "../../lib/task-reminders";
 import type {
   AppNotification,
   ActivateReturnedTaskInput,
@@ -2829,6 +2835,50 @@ export function DataProvider({
     return next.taskActivityEvents.find((candidate) => candidate.id === event.id) as TaskActivityEvent;
   }
 
+  function sendTaskReminder(taskId: string, rawMessage: string): TaskActivityEvent[] {
+    const actor = requireCurrentUser();
+    const task = storeRef.current.tasks.find((candidate) => candidate.id === taskId);
+    if (!task || !canSendTaskReminder(actor, task, storeRef.current.users)) {
+      throw new AuthorizationError();
+    }
+    if (getTaskReminderCooldownRemainingMs(taskId, storeRef.current.taskActivityEvents) > 0) {
+      throw new ValidationError("أُرسل تنبيه لهذه المهمة مؤخرًا. يمكنك الإرسال مجددًا بعد ساعتين.");
+    }
+
+    const message = validateTaskReminderMessage(rawMessage);
+    const recipients = getTaskReminderRecipients(task, storeRef.current.users);
+    const timestamp = nowIso();
+    const events = recipients.map((recipient) =>
+      createTaskActivityEvent(
+        task.id,
+        "reminder_sent",
+        actor.id,
+        recipient.id,
+        timestamp,
+        { message },
+      ),
+    );
+    const notifications: AppNotification[] = recipients.map((recipient) => ({
+      id: createId("notification"),
+      type: "task_reminder",
+      recipientId: recipient.id,
+      actorId: actor.id,
+      goalId: null,
+      taskId: task.id,
+      taskMessageId: null,
+      title: "تنبيه لمتابعة المهمة",
+      message: `${actor.fullName}: ${message}`,
+      readAt: null,
+      createdAt: timestamp,
+    }));
+    const next = mutate((current) => ({
+      ...current,
+      taskActivityEvents: [...current.taskActivityEvents, ...events],
+      notifications: [...current.notifications, ...notifications],
+    }));
+    return next.taskActivityEvents.filter((event) => events.some((item) => item.id === event.id));
+  }
+
   function validateUser(input: CreateUserInput | (UpdateUserInput & { id?: string }), excludeId?: string): void {
     const email = input.email?.trim().toLowerCase();
     const username = input.username?.trim().toLowerCase();
@@ -3296,6 +3346,7 @@ export function DataProvider({
     pauseTaskTimer,
     markTaskNotCompleted,
     recordTaskFirstView,
+    sendTaskReminder,
     submitEmployeeTask,
     resubmitEmployeeTask,
     reviewTaskApproval,

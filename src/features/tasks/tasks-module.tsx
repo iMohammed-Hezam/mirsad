@@ -4,6 +4,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
   Archive,
+  BellRing,
   ArrowLeft,
   ArrowRight,
   CalendarCheck,
@@ -74,6 +75,7 @@ import { isTaskExecutor } from "@/lib/employee-tasks";
 import { EmployeeTaskStatusActions, TaskTimerPanel } from "@/features/employee/employee-workspace";
 import { TaskApprovalBadge } from "@/features/tasks/task-approval";
 import { TaskConversation } from "@/features/tasks/task-conversation";
+import { TaskReminderButton } from "@/features/tasks/task-reminder";
 import {
   formatTrackedDuration,
 } from "@/lib/task-timer";
@@ -116,6 +118,10 @@ function activityDescription(
   if (event.eventType === "reopened") {
     return `${actorName} أعاد المهمة إلى دورة التنفيذ`;
   }
+  if (event.eventType === "reminder_sent") {
+    const message = typeof event.metadata.message === "string" ? event.metadata.message : "متابعة حالة المهمة";
+    return `${actorName} نبّه ${subject ?? "الموظف"}: ${message}`;
+  }
   return `${actorName} — ${TASK_ACTIVITY_EVENT_LABELS[event.eventType]}`;
 }
 
@@ -130,6 +136,7 @@ function TaskActivityTimeline({ task }: { task: Task }) {
     if (event.eventType === "started" || event.eventType === "resumed") return Play;
     if (event.eventType === "completed") return CheckCircle2;
     if (event.eventType === "reopened") return RotateCcw;
+    if (event.eventType === "reminder_sent") return BellRing;
     return Clock3;
   };
   const toneForEvent = (event: TaskActivityEvent) => {
@@ -138,6 +145,7 @@ function TaskActivityTimeline({ task }: { task: Task }) {
       return "bg-red-100 text-[#D64545]";
     }
     if (event.eventType === "paused") return "bg-amber-100 text-[#D99A1E]";
+    if (event.eventType === "reminder_sent") return "bg-amber-100 text-[#D99A1E]";
     return "bg-blue-100 text-[#2F80ED]";
   };
 
@@ -336,6 +344,7 @@ function TaskActions({ task }: { task: Task }) {
     <>
       <div className="flex items-center gap-1">
         <Link aria-label="عرض المهمة" className="focus-ring rounded-lg p-2 text-slate-500 hover:bg-slate-100" href={`/tasks/${task.id}`}><Eye className="h-4 w-4" /></Link>
+        <TaskReminderButton task={task} compact />
         {editable ? (
           <>
             <button
@@ -1376,7 +1385,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         title={task.title}
         description={task.notes || "لا توجد ملاحظات إضافية لهذه المهمة."}
         icon={ListChecks}
-        actions={canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "super_admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "super_admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}
+        actions={<><TaskReminderButton task={task} />{canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "super_admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "super_admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}</>}
       />
 
       {awaitingApproval ? (

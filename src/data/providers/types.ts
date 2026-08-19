@@ -162,6 +162,10 @@ export interface DataContextValue {
   pauseTaskTimer: (taskId: string) => DataActionResult<TaskTimeEntry>;
   markTaskNotCompleted: (taskId: string, reason: string) => DataActionResult<Task>;
   recordTaskFirstView: (taskId: string) => DataActionResult<TaskActivityEvent>;
+  sendTaskReminder: (
+    taskId: string,
+    message: string,
+  ) => DataActionResult<TaskActivityEvent[]>;
   submitEmployeeTask: (input: SubmitEmployeeTaskInput) => DataActionResult<Task>;
   resubmitEmployeeTask: (
     id: string,
