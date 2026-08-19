@@ -42,6 +42,15 @@ const invitationSchema = z
       .max(20, "عدد الأقسام المختارة أكبر من الحد المسموح.")
       .optional(),
     taskTimerEnabled: z.boolean().optional().default(false),
+    crossDepartmentRoutingOverride: z
+      .enum(["inherit", "management_approval", "direct_all", "direct_selected"])
+      .optional()
+      .default("inherit"),
+    directRoutingDepartmentIds: z
+      .array(z.uuid("أحد معرفات أقسام التوجيه غير صحيح."))
+      .max(20, "عدد أقسام التوجيه أكبر من الحد المسموح.")
+      .optional()
+      .default([]),
   })
   .superRefine((value, context) => {
     if (
@@ -52,6 +61,17 @@ const invitationSchema = z
         code: "custom",
         path: ["departmentId"],
         message: "القسم الأساسي مطلوب للمشرف والموظف.",
+      });
+    }
+    if (
+      value.role === "department_supervisor" &&
+      value.crossDepartmentRoutingOverride === "direct_selected" &&
+      value.directRoutingDepartmentIds.length === 0
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["directRoutingDepartmentIds"],
+        message: "اختر قسمًا واحدًا على الأقل للتوجيه المباشر.",
       });
     }
   });
@@ -183,6 +203,12 @@ export async function POST(request: Request): Promise<NextResponse> {
       departmentId,
       input.departmentIds,
     );
+    const routingOverride = callerProfile.role === "super_admin"
+      ? input.crossDepartmentRoutingOverride
+      : "inherit";
+    const directRoutingDepartmentIds = callerProfile.role === "super_admin"
+      ? [...new Set(input.directRoutingDepartmentIds)]
+      : [];
 
     if (input.username) {
       const escapedUsername = input.username.replace(/_/g, "\\_");
@@ -226,6 +252,23 @@ export async function POST(request: Request): Promise<NextResponse> {
         );
       }
     }
+    if (directRoutingDepartmentIds.length > 0) {
+      const { data: routingDepartments, error: routingDepartmentError } = await adminClient
+        .from("departments")
+        .select("id")
+        .in("id", directRoutingDepartmentIds)
+        .eq("is_active", true);
+      if (
+        routingDepartmentError ||
+        !routingDepartments ||
+        routingDepartments.length !== directRoutingDepartmentIds.length
+      ) {
+        return NextResponse.json(
+          { error: "أحد أقسام التوجيه المباشر غير موجود أو غير فعال." },
+          { status: 422 },
+        );
+      }
+    }
 
     const appUrl = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, "");
     const { data: invitation, error: invitationError } =
@@ -265,6 +308,14 @@ export async function POST(request: Request): Promise<NextResponse> {
         task_timer_enabled:
           (input.role === "employee" || input.role === "department_supervisor") &&
           input.taskTimerEnabled,
+        cross_department_routing_override:
+          input.role === "department_supervisor"
+            ? routingOverride
+            : "inherit",
+        direct_routing_department_ids:
+          input.role === "department_supervisor"
+            ? directRoutingDepartmentIds
+            : [],
       },
       { onConflict: "id" },
     );
@@ -317,6 +368,14 @@ export async function POST(request: Request): Promise<NextResponse> {
           taskTimerEnabled:
             (input.role === "employee" || input.role === "department_supervisor") &&
             input.taskTimerEnabled,
+          crossDepartmentRoutingOverride:
+            input.role === "department_supervisor"
+              ? routingOverride
+              : "inherit",
+          directRoutingDepartmentIds:
+            input.role === "department_supervisor"
+              ? directRoutingDepartmentIds
+              : [],
         },
       },
       { status: 201 },

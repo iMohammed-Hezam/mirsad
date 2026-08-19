@@ -34,6 +34,8 @@ import type {
   ActivateReturnedTaskInput,
   Task,
   TaskActivityEvent,
+  TaskMessage,
+  TaskThreadRead,
   TaskTimeEntry,
   TaskStatus,
   ReviewTaskApprovalInput,
@@ -74,11 +76,13 @@ import {
   mapSystemSettingsRow,
   mapTaskRow,
   mapTaskActivityEventRow,
+  mapTaskMessageRows,
   mapTaskApprovalEventRow,
   mapTaskRoutingEventRow,
   mapTaskPauseEntryRow,
   mapTaskNonCompletionReportRow,
   mapTaskTimeEntryRow,
+  mapTaskThreadReadRow,
   mapTaskStatusToDatabase,
 } from "./mappers";
 
@@ -419,6 +423,9 @@ export class SupabaseDataAdapter {
       taskActivityEventsResult,
       taskApprovalEventsResult,
       taskRoutingEventsResult,
+      taskMessagesResult,
+      taskMessageMentionsResult,
+      taskThreadReadsResult,
       supportAccessSessionsResult,
       hrPerformanceResult,
       settingsResult,
@@ -440,6 +447,9 @@ export class SupabaseDataAdapter {
         this.client.from("task_activity_events").select("*").order("occurred_at"),
         this.client.from("task_approval_events").select("*").order("created_at"),
         this.client.from("task_routing_events").select("*").order("created_at"),
+        this.client.from("task_messages").select("*").order("created_at"),
+        this.client.from("task_message_mentions").select("*").order("created_at"),
+        this.client.from("task_thread_reads").select("*").order("last_read_at"),
         this.client.from("support_access_sessions").select("*").order("started_at"),
         hrPerformanceRequest,
         this.client
@@ -481,6 +491,12 @@ export class SupabaseDataAdapter {
       "load-task-routing-events",
       taskRoutingEventsResult,
     );
+    const taskMessageRows = requireData("load-task-messages", taskMessagesResult);
+    const taskMessageMentionRows = requireData(
+      "load-task-message-mentions",
+      taskMessageMentionsResult,
+    );
+    const taskThreadReadRows = requireData("load-task-thread-reads", taskThreadReadsResult);
     const supportAccessSessionRows = requireData(
       "load-support-access-sessions",
       supportAccessSessionsResult,
@@ -525,7 +541,7 @@ export class SupabaseDataAdapter {
     if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
     return {
-      schemaVersion: 15,
+      schemaVersion: 16,
       currentUser,
       hrPerformance: hrPerformanceRows.map((row) => ({
         userId: row.user_id,
@@ -552,6 +568,8 @@ export class SupabaseDataAdapter {
       taskActivityEvents: taskActivityEventRows.map(mapTaskActivityEventRow),
       taskApprovalEvents: taskApprovalEventRows.map(mapTaskApprovalEventRow),
       taskRoutingEvents: taskRoutingEventRows.map(mapTaskRoutingEventRow),
+      taskMessages: mapTaskMessageRows(taskMessageRows, taskMessageMentionRows),
+      taskThreadReads: taskThreadReadRows.map(mapTaskThreadReadRow),
       supportAccessSessions: supportAccessSessionRows.map(mapSupportAccessSession),
       settings: mapSystemSettingsRow(
         settingsRow,
@@ -725,6 +743,14 @@ export class SupabaseDataAdapter {
             input.role === "employee" || input.role === "department_supervisor"
               ? input.taskTimerEnabled ?? false
               : false,
+          crossDepartmentRoutingOverride:
+            input.role === "department_supervisor"
+              ? input.crossDepartmentRoutingOverride ?? "inherit"
+              : "inherit",
+          directRoutingDepartmentIds:
+            input.role === "department_supervisor"
+              ? uniqueIds(input.directRoutingDepartmentIds ?? [])
+              : [],
         }),
       });
     } catch (error) {
@@ -750,6 +776,18 @@ export class SupabaseDataAdapter {
       extras.task_timer_enabled =
         (input.role === "employee" || input.role === "department_supervisor") &&
         input.taskTimerEnabled;
+    }
+    if (input.crossDepartmentRoutingOverride !== undefined) {
+      extras.cross_department_routing_override =
+        input.role === "department_supervisor"
+          ? input.crossDepartmentRoutingOverride
+          : "inherit";
+    }
+    if (input.directRoutingDepartmentIds !== undefined) {
+      extras.direct_routing_department_ids =
+        input.role === "department_supervisor"
+          ? uniqueIds(input.directRoutingDepartmentIds)
+          : [];
     }
     if (input.isActive !== undefined) extras.is_active = input.isActive;
 
@@ -871,6 +909,21 @@ export class SupabaseDataAdapter {
         (input.taskTimerEnabled ?? existing.taskTimerEnabled);
     }
     if (input.isActive !== undefined) payload.is_active = input.isActive;
+    if (
+      input.crossDepartmentRoutingOverride !== undefined ||
+      role !== "department_supervisor"
+    ) {
+      payload.cross_department_routing_override =
+        role === "department_supervisor"
+          ? input.crossDepartmentRoutingOverride ?? existing.crossDepartmentRoutingOverride ?? "inherit"
+          : "inherit";
+    }
+    if (input.directRoutingDepartmentIds !== undefined || role !== "department_supervisor") {
+      payload.direct_routing_department_ids =
+        role === "department_supervisor"
+          ? uniqueIds(input.directRoutingDepartmentIds ?? existing.directRoutingDepartmentIds ?? [])
+          : [];
+    }
 
     const response = await this.client
       .from("profiles")
@@ -1092,6 +1145,44 @@ export class SupabaseDataAdapter {
       .update({ read_at: this.nowIso() })
       .is("read_at", null);
     if (response.error) throw adapterError("mark-all-notifications-read", response.error);
+  }
+
+  async createTaskMessage(
+    taskId: string,
+    body: string,
+    mentionedUserIds: string[] = [],
+  ): Promise<TaskMessage> {
+    const normalizedBody = nonEmpty(body, "نص الملاحظة");
+    if (normalizedBody.length > 2000) {
+      throw new SupabaseValidationError(
+        "create-task-message",
+        "الملاحظة يجب ألا تتجاوز 2000 حرف.",
+      );
+    }
+    const response = await this.client.rpc("create_task_message", {
+      p_task_id: taskId,
+      p_body: normalizedBody,
+      p_mentioned_profile_ids: uniqueIds(mentionedUserIds),
+    });
+    const rows = requireData("create-task-message", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("create-task-message", "الملاحظة");
+    const mentionsResult = await this.client
+      .from("task_message_mentions")
+      .select("*")
+      .eq("message_id", row.id);
+    const mentions = requireData("load-created-task-message-mentions", mentionsResult);
+    return mapTaskMessageRows([row], mentions)[0];
+  }
+
+  async markTaskThreadRead(taskId: string): Promise<TaskThreadRead> {
+    const response = await this.client.rpc("mark_task_thread_read", {
+      p_task_id: taskId,
+    });
+    const rows = requireData("mark-task-thread-read", response);
+    const row = rows[0];
+    if (!row) throw new SupabaseNotFoundError("mark-task-thread-read", "سجل القراءة");
+    return mapTaskThreadReadRow(row);
   }
 
   private async taskRecord(id: string): Promise<{ row: TaskRow; assigneeIds: string[] }> {
@@ -1411,6 +1502,7 @@ export class SupabaseDataAdapter {
       p_planned_date: plannedDate,
       p_due_date: dueDate,
       p_priority: input.priority,
+      p_responsible_supervisor_id: input.responsibleSupervisorId ?? null,
     });
     const rows = requireData("submit-cross-department-task", response);
     const row = rows[0];
@@ -1679,6 +1771,9 @@ export class SupabaseDataAdapter {
       payload.supervisor_assignee_visibility = input.supervisorAssigneeVisibility;
     }
     if (input.taskTimerEnabled !== undefined) payload.task_timer_enabled = input.taskTimerEnabled;
+    if (input.crossDepartmentRoutingMode !== undefined) {
+      payload.cross_department_routing_mode = input.crossDepartmentRoutingMode;
+    }
     if (input.dateFormat !== undefined) payload.date_format = nonEmpty(input.dateFormat, "تنسيق التاريخ");
     if (input.slackEnabled !== undefined) payload.slack_enabled = input.slackEnabled;
     if (input.version !== undefined) payload.version = nonEmpty(input.version, "الإصدار");

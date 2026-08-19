@@ -100,6 +100,9 @@ export function DepartmentDashboard() {
         task.executingDepartmentId === departmentId),
   );
   const sharedMetrics = calculateSharedTaskMetrics(departmentPrimaryTasks, departmentId);
+  const sharedTasks = departmentPrimaryTasks
+    .filter((task) => task.requestingDepartmentId !== task.executingDepartmentId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const weekTasks = departmentTasks.filter((task) => isWithinDateRange(task.plannedDate, weekStart, weekEnd));
   const achieved = departmentGoals.filter((goal) => goal.status === "achieved").length;
   const overdue = departmentTasks.filter((task) => task.status === "overdue");
@@ -172,12 +175,25 @@ export function DepartmentDashboard() {
           <h2 className="text-sm font-black text-[#123F5D]">مساهمة القسم والمهام المشتركة</h2>
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <StatCard label="طلبها القسم" value={sharedMetrics.requestedTotal} icon={Send} tone="navy" />
-          <StatCard label="نفذها القسم" value={sharedMetrics.executedTotal} icon={CheckCircle2} tone="green" />
-          <StatCard label="واردة من أقسام أخرى" value={sharedMetrics.inboundTotal} icon={Inbox} tone="blue" />
-          <StatCard label="صادرة لأقسام أخرى" value={sharedMetrics.outboundTotal} icon={Send} tone="amber" />
-          <StatCard label="مشتركة مكتملة" value={sharedMetrics.sharedCompleted} icon={Share2} tone="green" />
+          <StatCard href={departmentTaskHref({ collaboration: "requested" })} label="طلبها القسم" value={sharedMetrics.requestedTotal} icon={Send} tone="navy" />
+          <StatCard href={departmentTaskHref({ collaboration: "executed" })} label="نفذها القسم" value={sharedMetrics.executedTotal} icon={CheckCircle2} tone="green" />
+          <StatCard href={departmentTaskHref({ collaboration: "incoming" })} label="واردة من أقسام أخرى" value={sharedMetrics.inboundTotal} icon={Inbox} tone="blue" />
+          <StatCard href={departmentTaskHref({ collaboration: "outgoing" })} label="صادرة لأقسام أخرى" value={sharedMetrics.outboundTotal} icon={Send} tone="amber" />
+          <StatCard href={departmentTaskHref({ collaboration: "shared", status: "completed" })} label="مشتركة مكتملة" value={sharedMetrics.sharedCompleted} icon={Share2} tone="green" />
         </div>
+        {sharedTasks.length ? (
+          <Card className="mt-4 border-blue-100">
+            <CardHeader className="flex-row items-center justify-between"><div><CardTitle>تفاصيل المهام المشتركة</CardTitle><p className="mt-1 text-xs text-slate-500">القسم الطالب والمنفذ والمسؤول وموعد الاستحقاق في بطاقة واحدة.</p></div><Link className="text-xs font-black text-[#2F80ED]" href={departmentTaskHref({ collaboration: "shared" })}>عرض الكل ←</Link></CardHeader>
+            <CardContent className="grid gap-3 lg:grid-cols-2">
+              {sharedTasks.slice(0, 4).map((task) => {
+                const requesting = departments.find((item) => item.id === task.requestingDepartmentId);
+                const executing = departments.find((item) => item.id === task.executingDepartmentId);
+                const responsible = users.find((user) => user.id === task.responsibleSupervisorId) ?? users.find((user) => task.assigneeIds.includes(user.id));
+                return <Link key={task.id} href={`/tasks/${task.id}`} className="rounded-xl border border-slate-100 p-4 transition hover:border-blue-200 hover:bg-blue-50/25"><div className="flex items-start justify-between gap-3"><div><p className="text-xs font-black text-[#123F5D]">{task.title}</p><p className="mt-1 text-[10px] text-slate-400">{requesting?.name ?? "—"} ← {executing?.name ?? "—"}</p></div><StatusBadge status={TASK_STATUS_LABELS[task.status]} /></div><div className="mt-3 flex flex-wrap items-center gap-2 text-[10px] text-slate-500"><Badge variant="outline">{responsible?.fullName ?? "غير مسندة"}</Badge><span>الاستحقاق {formatArabicDate(task.dueDate, "d MMM yyyy")}</span></div></Link>;
+              })}
+            </CardContent>
+          </Card>
+        ) : null}
       </section>
 
       {pendingRoutingTasks.length || returnedRoutingTasks.length ? (

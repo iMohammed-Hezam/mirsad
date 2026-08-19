@@ -42,6 +42,20 @@ const pendingTask = {
   routingNote: null,
 };
 
+test("مهمة التوجيه تسمح بعدم تعيين مشرف حتى قرار الإدارة", () => {
+  const migration = readFileSync(
+    new URL(
+      "../supabase/migrations/202608160001_pending_task_routing_delegation_guard.sql",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+
+  assert.match(migration, /create or replace function public\.prepare_task_delegation/);
+  assert.match(migration, /not in \('pending_management', 'returned_internal'\)/);
+  assert.match(migration, /responsible_supervisor_id is null or not exists/);
+});
+
 test("الإدارة فقط تراجع طلب توجيه المهمة المشتركة", () => {
   assert.equal(canReviewTaskRouting(superAdmin, pendingTask), true);
   assert.equal(canReviewTaskRouting(userAdmin, pendingTask), false);

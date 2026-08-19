@@ -56,6 +56,12 @@ import { buildGoalNotificationDrafts } from "../../lib/goal-notifications";
 import { buildTaskNotificationDrafts } from "../../lib/task-approval";
 import { buildTaskRoutingNotificationDrafts } from "../../lib/task-routing";
 import {
+  buildTaskCompletionNotifications,
+  canAccessTaskConversation,
+  canSupervisorRouteDirectly,
+  getTaskParticipantIds,
+} from "../../lib/task-collaboration";
+import {
   canTaskExecutorUpdateStatus,
   getTaskRelatedUserIds,
   isTaskExecutor,
@@ -82,6 +88,8 @@ import type {
   SupportAccessSession,
   Task,
   TaskActivityEvent,
+  TaskMessage,
+  TaskThreadRead,
   TaskApprovalEvent,
   TaskRoutingEvent,
   TaskPauseEntry,
@@ -142,7 +150,7 @@ function isDataStore(value: unknown): value is DataStore {
   return (
     Number.isInteger(candidate.schemaVersion) &&
     Number(candidate.schemaVersion) >= 1 &&
-    Number(candidate.schemaVersion) <= 15 &&
+    Number(candidate.schemaVersion) <= 16 &&
     Array.isArray(candidate.users) &&
     Array.isArray(candidate.departments) &&
     Array.isArray(candidate.goals) &&
@@ -211,7 +219,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   };
   });
   const recalculated = recalculateStoreMetrics(normalizedGoals, normalizedTasks, now);
-  const users = store.users.map((user) => ({
+  const users: User[] = store.users.map((user) => ({
     ...user,
     ...(isLegacyAccessModel && user.id === "usr-admin"
       ? {
@@ -223,6 +231,8 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
       : {}),
     departmentIds: [...new Set(user.departmentIds ?? (user.departmentId ? [user.departmentId] : []))],
     taskTimerEnabled: user.taskTimerEnabled ?? false,
+    crossDepartmentRoutingOverride: user.crossDepartmentRoutingOverride ?? "inherit",
+    directRoutingDepartmentIds: user.directRoutingDepartmentIds ?? [],
   }));
   if (isLegacyAccessModel) {
     const accessUsers = createSeedData(now).users.filter((user) =>
@@ -234,7 +244,7 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
   }
   return {
     ...store,
-    schemaVersion: 15,
+    schemaVersion: 16,
     departments: store.departments.map((department) => ({
       ...department,
       supervisionMode: department.supervisionMode ?? "single",
@@ -250,6 +260,8 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
     timePauses: store.timePauses ?? [],
     nonCompletionReports: store.nonCompletionReports ?? [],
     taskActivityEvents: backfillTaskActivityEvents(store),
+    taskMessages: store.taskMessages ?? [],
+    taskThreadReads: store.taskThreadReads ?? [],
     supportAccessSessions: store.supportAccessSessions ?? [],
     goalApprovalEvents: store.goalApprovalEvents ?? [],
     taskApprovalEvents: store.taskApprovalEvents ?? [],
@@ -258,12 +270,15 @@ function normalizeStore(store: DataStore, now: Date = new Date()): DataStore {
       ...notification,
       goalId: notification.goalId ?? null,
       taskId: notification.taskId ?? null,
+      taskMessageId: notification.taskMessageId ?? null,
     })),
     settings: {
       ...store.settings,
       supervisorAssigneeVisibility:
         store.settings.supervisorAssigneeVisibility ?? "department_only",
       taskTimerEnabled: store.settings.taskTimerEnabled ?? false,
+      crossDepartmentRoutingMode:
+        store.settings.crossDepartmentRoutingMode ?? "management_approval",
       goalApprovalEnabled: store.settings.goalApprovalEnabled ?? true,
       goalApproverMode: store.settings.goalApproverMode ?? "management",
       goalApproverIds: store.settings.goalApproverIds ?? [],
@@ -342,6 +357,7 @@ function createTaskRoutingNotifications(
     | "task_routed_external"
     | "task_returned_internal"
     | "task_internal_activated"
+    | "task_routed_direct"
   >,
   task: Task,
   actor: User,
@@ -1046,6 +1062,12 @@ export function DataProvider({
         (event.actorId === null &&
           ["completed", "not_completed"].includes(event.eventType))),
   );
+  const taskMessages = store.taskMessages.filter((message) =>
+    accessibleTaskIds.has(message.taskId),
+  );
+  const taskThreadReads = store.taskThreadReads.filter(
+    (read) => read.profileId === currentUser?.id && accessibleTaskIds.has(read.taskId),
+  );
   const accessibleGoalIds = new Set(accessibleGoals.map((goal) => goal.id));
   const goalApprovalEvents = store.goalApprovalEvents.filter((event) =>
     accessibleGoalIds.has(event.goalId),
@@ -1562,6 +1584,114 @@ export function DataProvider({
     }));
   }
 
+  function createTaskMessage(
+    taskId: string,
+    rawBody: string,
+    rawMentionedUserIds: string[] = [],
+  ): TaskMessage {
+    const actor = requireCurrentUser();
+    const task = storeRef.current.tasks.find(
+      (candidate) => candidate.id === taskId && !candidate.deletedAt,
+    );
+    if (!task || !canAccessTaskConversation(actor, task)) throw new AuthorizationError();
+    const body = rawBody.trim();
+    if (!body) throw new ValidationError("اكتب ملاحظة قبل الإرسال");
+    if (body.length > 2000) throw new ValidationError("الملاحظة أطول من 2000 حرف");
+
+    const participantIds = new Set(getTaskParticipantIds(task, storeRef.current.users));
+    const mentionedUserIds = [...new Set(rawMentionedUserIds)].filter(
+      (userId) => userId !== actor.id && participantIds.has(userId),
+    );
+    if (mentionedUserIds.length !== new Set(rawMentionedUserIds.filter((id) => id !== actor.id)).size) {
+      throw new ValidationError("أحد المستخدمين المشار إليهم غير مشارك في المهمة");
+    }
+
+    const timestamp = nowIso();
+    const message: TaskMessage = {
+      id: createId("task-message"),
+      taskId,
+      authorId: actor.id,
+      body,
+      mentionedUserIds,
+      createdAt: timestamp,
+    };
+
+    const passiveRecipientIds = new Set<string>();
+    for (const user of storeRef.current.users) {
+      if (!user.isActive || user.id === actor.id || mentionedUserIds.includes(user.id)) continue;
+      if (task.assigneeIds.includes(user.id) || user.id === task.responsibleSupervisorId) {
+        passiveRecipientIds.add(user.id);
+      }
+      if (
+        user.role === "department_supervisor" &&
+        (user.departmentIds.includes(task.requestingDepartmentId) ||
+          user.departmentIds.includes(task.executingDepartmentId))
+      ) {
+        passiveRecipientIds.add(user.id);
+      }
+    }
+    const notifications: AppNotification[] = [
+      ...mentionedUserIds.map((recipientId) => ({
+        id: createId("notification"),
+        type: "task_mentioned" as const,
+        recipientId,
+        actorId: actor.id,
+        goalId: null,
+        taskId,
+        taskMessageId: message.id,
+        title: "تمت الإشارة إليك في ملاحظة",
+        message: `${actor.fullName} أشار إليك في مهمة «${task.title}».`,
+        readAt: null,
+        createdAt: timestamp,
+      })),
+      ...[...passiveRecipientIds].map((recipientId) => ({
+        id: createId("notification"),
+        type: "task_message_created" as const,
+        recipientId,
+        actorId: actor.id,
+        goalId: null,
+        taskId,
+        taskMessageId: message.id,
+        title: "ملاحظة جديدة على المهمة",
+        message: `أضاف ${actor.fullName} ملاحظة على مهمة «${task.title}».`,
+        readAt: null,
+        createdAt: timestamp,
+      })),
+    ];
+
+    const next = mutate((current) => ({
+      ...current,
+      taskMessages: [...current.taskMessages, message],
+      taskThreadReads: [
+        ...current.taskThreadReads.filter(
+          (read) => !(read.taskId === taskId && read.profileId === actor.id),
+        ),
+        { taskId, profileId: actor.id, lastReadAt: timestamp },
+      ],
+      notifications: [...current.notifications, ...notifications],
+    }));
+    return next.taskMessages.find((candidate) => candidate.id === message.id) as TaskMessage;
+  }
+
+  function markTaskThreadRead(taskId: string): TaskThreadRead {
+    const actor = requireCurrentUser();
+    const task = storeRef.current.tasks.find((candidate) => candidate.id === taskId);
+    if (!task || !canAccessTaskConversation(actor, task)) throw new AuthorizationError();
+    const read: TaskThreadRead = { taskId, profileId: actor.id, lastReadAt: nowIso() };
+    const next = mutate((current) => ({
+      ...current,
+      taskThreadReads: [
+        ...current.taskThreadReads.filter(
+          (candidate) => !(candidate.taskId === taskId && candidate.profileId === actor.id),
+        ),
+        read,
+      ],
+    }));
+    return next.taskThreadReads.find(
+      (candidate) => candidate.taskId === taskId && candidate.profileId === actor.id,
+    ) as TaskThreadRead;
+  }
+
   function validateTaskReferences(
     candidate: Pick<Task, "departmentId" | "parentTaskId" | "requestingDepartmentId" | "executingDepartmentId" | "responsibleSupervisorId" | "goalId" | "assigneeIds" | "plannedDate" | "dueDate">,
     actor: User,
@@ -1938,14 +2068,39 @@ export function DataProvider({
       );
       if (!goal) throw new ValidationError("الهدف المرتبط غير متاح أو غير معتمد");
     }
-    const managementExists = storeRef.current.users.some(
+    const directRouting = canSupervisorRouteDirectly(
+      storeRef.current.settings,
+      actor,
+      requestedDepartmentId,
+    );
+    const targetSupervisors = storeRef.current.users.filter(
       (user) =>
         user.isActive &&
-        (user.role === "management" ||
-          (user.role === "super_admin" && user.supportAccessActive)),
+        user.role === "department_supervisor" &&
+        user.departmentIds.includes(requestedDepartmentId),
     );
-    if (!managementExists) {
-      throw new ValidationError("لا توجد جهة إدارة فعالة لتوجيه المهمة");
+    let responsibleSupervisorId: string | null = null;
+    if (directRouting) {
+      const selected = input.responsibleSupervisorId
+        ? targetSupervisors.find((user) => user.id === input.responsibleSupervisorId)
+        : targetSupervisors.length === 1
+          ? targetSupervisors[0]
+          : undefined;
+      if (!selected) {
+        throw new ValidationError(
+          targetSupervisors.length === 0
+            ? "لا يوجد مشرف فعال في القسم المنفذ"
+            : "اختر المشرف المستلم للمهمة",
+        );
+      }
+      responsibleSupervisorId = selected.id;
+    } else {
+      const managementExists = storeRef.current.users.some(
+        (user) => user.isActive && user.role === "management",
+      );
+      if (!managementExists) {
+        throw new ValidationError("لا توجد جهة إدارة فعالة لتوجيه المهمة");
+      }
     }
 
     const timestamp = nowIso();
@@ -1960,19 +2115,19 @@ export function DataProvider({
       parentTaskId: null,
       requestingDepartmentId: input.departmentId,
       executingDepartmentId: requestedDepartmentId,
-      responsibleSupervisorId: null,
+      responsibleSupervisorId,
       requestedExecutingDepartmentId: requestedDepartmentId,
-      routingStatus: "pending_management",
+      routingStatus: directRouting ? "routed_external" : "pending_management",
       routingSubmittedAt: timestamp,
-      routingReviewedAt: null,
-      routingReviewedBy: null,
-      routingNote: null,
+      routingReviewedAt: directRouting ? timestamp : null,
+      routingReviewedBy: directRouting ? actor.id : null,
+      routingNote: directRouting ? "توجيه مباشر وفق سياسة النظام" : null,
       executionMode: "supervisor",
       progress: 0,
       detailTaskCount: 0,
       completedDetailTaskCount: 0,
       goalId: input.goalId ?? null,
-      assigneeIds: [],
+      assigneeIds: responsibleSupervisorId ? [responsibleSupervisorId] : [],
       priority: input.priority,
       status: "not_started",
       approvalStatus: "approved",
@@ -1997,11 +2152,11 @@ export function DataProvider({
         ...current.taskRoutingEvents,
         createTaskRoutingEvent(
           task.id,
-          "submitted",
+          directRouting ? "routed_external" : "submitted",
           actor.id,
           requestedDepartmentId,
-          null,
-          null,
+          directRouting ? requestedDepartmentId : null,
+          directRouting ? "توجيه مباشر وفق سياسة النظام" : null,
           timestamp,
         ),
       ],
@@ -2009,12 +2164,24 @@ export function DataProvider({
         ...current.notifications,
         ...createTaskRoutingNotifications(
           current,
-          "task_routing_submitted",
+          directRouting ? "task_routed_direct" : "task_routing_submitted",
           task,
           actor,
           timestamp,
         ),
       ],
+      taskActivityEvents: responsibleSupervisorId
+        ? [
+            ...current.taskActivityEvents,
+            createTaskActivityEvent(
+              task.id,
+              "assigned",
+              actor.id,
+              responsibleSupervisorId,
+              timestamp,
+            ),
+          ]
+        : current.taskActivityEvents,
     }));
     return next.tasks.find((candidate) => candidate.id === task.id) as Task;
   }
@@ -2273,6 +2440,19 @@ export function DataProvider({
             )
           : current.nonCompletionReports,
       taskActivityEvents: [...current.taskActivityEvents, ...activityEvents],
+      notifications:
+        existing.status !== "completed" && updated.status === "completed"
+          ? [
+              ...current.notifications,
+              ...buildTaskCompletionNotifications({
+                task: updated,
+                actor,
+                users: current.users,
+                createdAt: updated.updatedAt,
+                createId: () => createId("notification"),
+              }),
+            ]
+          : current.notifications,
     }));
     return next.tasks.find((task) => task.id === id) as Task;
   }
@@ -2403,6 +2583,19 @@ export function DataProvider({
           timestamp,
         ),
       ],
+      notifications:
+        task.status !== "completed" && status === "completed"
+          ? [
+              ...current.notifications,
+              ...buildTaskCompletionNotifications({
+                task: updated,
+                actor,
+                users: current.users,
+                createdAt: timestamp,
+                createId: () => createId("notification"),
+              }),
+            ]
+          : current.notifications,
     }));
     return next.tasks.find((candidate) => candidate.id === id) as Task;
   }
@@ -2684,6 +2877,15 @@ export function DataProvider({
   function createUser(input: CreateUserInput): User {
     const actor = requireCurrentUser();
     assertPermission(actor, "users:manage");
+    if (
+      actor.role !== "super_admin" &&
+      (
+        (input.crossDepartmentRoutingOverride ?? "inherit") !== "inherit" ||
+        (input.directRoutingDepartmentIds?.length ?? 0) > 0
+      )
+    ) {
+      throw new AuthorizationError("سياسة التوجيه الخاصة بالمشرف يديرها مدير المنصة فقط");
+    }
     if (!canManageUserRole(actor, input.role)) {
       throw new AuthorizationError("لا يمكنك إنشاء حساب بهذا الدور");
     }
@@ -2708,6 +2910,14 @@ export function DataProvider({
         input.role === "employee" || input.role === "department_supervisor"
           ? input.taskTimerEnabled ?? false
           : false,
+      crossDepartmentRoutingOverride:
+        input.role === "department_supervisor"
+          ? input.crossDepartmentRoutingOverride ?? "inherit"
+          : "inherit",
+      directRoutingDepartmentIds:
+        input.role === "department_supervisor"
+          ? [...new Set(input.directRoutingDepartmentIds ?? [])]
+          : [],
       isActive: input.isActive ?? true,
       lastLoginAt: null,
       createdAt: timestamp,
@@ -2721,6 +2931,15 @@ export function DataProvider({
     const actor = requireCurrentUser();
     const existing = storeRef.current.users.find((user) => user.id === id);
     if (!existing) throw new DataProviderError("المستخدم غير موجود");
+    if (
+      actor.role !== "super_admin" &&
+      (
+        input.crossDepartmentRoutingOverride !== undefined ||
+        input.directRoutingDepartmentIds !== undefined
+      )
+    ) {
+      throw new AuthorizationError("سياسة التوجيه الخاصة بالمشرف يديرها مدير المنصة فقط");
+    }
     const hrUpdate = canUpdateStaffProfile(actor, existing);
     if (!canManageUser(actor, existing) && !hrUpdate) {
       throw new AuthorizationError("ليس لديك صلاحية تعديل هذا المستخدم");
@@ -2757,6 +2976,14 @@ export function DataProvider({
         role === "employee" || role === "department_supervisor"
           ? input.taskTimerEnabled ?? existing.taskTimerEnabled
           : false,
+      crossDepartmentRoutingOverride:
+        role === "department_supervisor"
+          ? input.crossDepartmentRoutingOverride ?? existing.crossDepartmentRoutingOverride
+          : "inherit",
+      directRoutingDepartmentIds:
+        role === "department_supervisor"
+          ? [...new Set(input.directRoutingDepartmentIds ?? existing.directRoutingDepartmentIds ?? [])]
+          : [],
       updatedAt: nowIso(),
     };
     if (!updated.fullName) throw new ValidationError("اسم المستخدم مطلوب");
@@ -3008,6 +3235,8 @@ export function DataProvider({
     timePauses,
     nonCompletionReports,
     taskActivityEvents,
+    taskMessages,
+    taskThreadReads,
     taskApprovalEvents,
     taskRoutingEvents,
     goalApprovalEvents,
@@ -3052,6 +3281,8 @@ export function DataProvider({
     reviewGoalApproval,
     markNotificationRead,
     markAllNotificationsRead,
+    createTaskMessage,
+    markTaskThreadRead,
     createTask,
     addTask: createTask,
     updateTask,

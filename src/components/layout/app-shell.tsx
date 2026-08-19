@@ -147,10 +147,10 @@ function notificationTone(type: string) {
   if (["goal_changes_requested", "task_changes_requested", "task_returned_internal", "task_routing_submitted"].includes(type)) {
     return { card: "border-amber-200 bg-amber-50/70 hover:bg-amber-50", icon: "bg-amber-100 text-amber-700", dot: "bg-amber-500" };
   }
-  if (["goal_approved", "task_approved", "task_internal_activated"].includes(type)) {
+  if (["goal_approved", "task_approved", "task_internal_activated", "task_completed"].includes(type)) {
     return { card: "border-emerald-200 bg-emerald-50/70 hover:bg-emerald-50", icon: "bg-emerald-100 text-emerald-700", dot: "bg-emerald-500" };
   }
-  if (type === "task_routed_external") {
+  if (["task_routed_external", "task_routed_direct", "task_mentioned"].includes(type)) {
     return { card: "border-violet-200 bg-violet-50/70 hover:bg-violet-50", icon: "bg-violet-100 text-violet-700", dot: "bg-violet-500" };
   }
   return { card: "border-blue-100 bg-blue-50/55 hover:bg-blue-50", icon: "bg-blue-100 text-[#2F80ED]", dot: "bg-[#2F80ED]" };
@@ -461,7 +461,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             ? "border-transparent bg-white hover:bg-slate-50"
                             : tone.card,
                         )}
-                        href={notification.type === "task_routing_submitted" ? "/task-routing" : notification.taskId ? `/tasks/${notification.taskId}` : `/goals/${notification.goalId}`}
+                        href={notification.type === "task_routing_submitted" ? "/task-routing" : notification.taskId ? `/tasks/${notification.taskId}${notification.taskMessageId ? `#task-message-${notification.taskMessageId}` : ""}` : `/goals/${notification.goalId}`}
                         onClick={() => {
                           setNotificationOpen(false);
                           if (!notification.readAt) {

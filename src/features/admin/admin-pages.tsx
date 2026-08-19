@@ -76,11 +76,16 @@ const userSchema = z.object({
   departmentId: z.string().optional(),
   departmentIds: z.array(z.string()).optional(),
   taskTimerEnabled: z.boolean().optional(),
+  crossDepartmentRoutingOverride: z.enum(["inherit", "management_approval", "direct_all", "direct_selected"]).optional(),
+  directRoutingDepartmentIds: z.array(z.string()).optional(),
 }).refine(
   (values) =>
     (values.role !== "department_supervisor" && values.role !== "employee") ||
     Boolean(values.departmentId),
   { message: "اختر القسم الأساسي", path: ["departmentId"] },
+).refine(
+  (values) => values.crossDepartmentRoutingOverride !== "direct_selected" || Boolean(values.directRoutingDepartmentIds?.length),
+  { message: "اختر قسمًا واحدًا على الأقل للتوجيه المباشر", path: ["directRoutingDepartmentIds"] },
 );
 type UserFormValues = z.infer<typeof userSchema>;
 
@@ -157,19 +162,27 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
       departmentId: existing?.departmentId ?? "",
       departmentIds: existing?.departmentIds ?? [],
       taskTimerEnabled: existing?.taskTimerEnabled ?? false,
+      crossDepartmentRoutingOverride: existing?.crossDepartmentRoutingOverride ?? "inherit",
+      directRoutingDepartmentIds: existing?.directRoutingDepartmentIds ?? [],
     },
   });
   const role = watch("role");
   const primaryDepartmentId = watch("departmentId");
   const staffRole = isDepartmentScopedRole(role);
+  const routingOverride = watch("crossDepartmentRoutingOverride") ?? "inherit";
   const selectableDepartments = departments.filter(
     (department) => department.isActive || existing?.departmentIds.includes(department.id),
   );
   async function submit(values: UserFormValues) {
     try {
+      const {
+        crossDepartmentRoutingOverride,
+        directRoutingDepartmentIds,
+        ...baseValues
+      } = values;
       const departmentId = staffRole ? values.departmentId || null : null;
       const payload = {
-        ...values,
+        ...baseValues,
         departmentId,
         departmentIds: normalizeUserDepartmentIds(
           values.role,
@@ -179,6 +192,16 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
         taskTimerEnabled:
           (values.role === "employee" || values.role === "department_supervisor") &&
           Boolean(values.taskTimerEnabled),
+        ...(currentUser?.role === "super_admin" ? {
+          crossDepartmentRoutingOverride:
+            values.role === "department_supervisor"
+              ? crossDepartmentRoutingOverride ?? "inherit"
+              : "inherit",
+          directRoutingDepartmentIds:
+            values.role === "department_supervisor"
+              ? directRoutingDepartmentIds ?? []
+              : [],
+        } : {}),
       };
       if (existing) {
         await updateUser(existing.id, payload);
@@ -266,6 +289,27 @@ function UserFormDialog({ open, onOpenChange, existing }: { open: boolean; onOpe
             label="السماح للمستخدم باستخدام مؤقت المهام"
             description="يعمل للمهام المسندة شخصيًا للموظف أو المشرف، بعد تفعيل المفتاح الرئيسي."
           />
+        ) : null}
+        {role === "department_supervisor" && currentUser?.role === "super_admin" ? (
+          <div className="sm:col-span-2 rounded-2xl border border-violet-100 bg-violet-50/40 p-4">
+            <FormField label="سياسة إرسال المهام للأقسام الأخرى" required error={errors.crossDepartmentRoutingOverride?.message} hint="هذا الاستثناء يطبق على المهام الجديدة فقط.">
+              <Select {...register("crossDepartmentRoutingOverride")}>
+                <option value="inherit">اتباع إعداد النظام العام</option>
+                <option value="management_approval">تمر دائمًا على الإدارة</option>
+                <option value="direct_all">توجيه مباشر إلى كل الأقسام</option>
+                <option value="direct_selected">توجيه مباشر إلى أقسام محددة</option>
+              </Select>
+            </FormField>
+            {routingOverride === "direct_selected" ? (
+              <FormField className="mt-4" label="الأقسام المسموح بها" required error={errors.directRoutingDepartmentIds?.message}>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {departments.filter((department) => department.isActive && !existing?.departmentIds.includes(department.id)).map((department) => (
+                    <Checkbox {...register("directRoutingDepartmentIds")} key={department.id} value={department.id} label={department.name} className="border border-violet-100 bg-white p-3" />
+                  ))}
+                </div>
+              </FormField>
+            ) : null}
+          </div>
         ) : null}
         <div className="sm:col-span-2 mt-2 flex justify-end gap-2"><Button variant="outline" onClick={() => onOpenChange(false)}>إلغاء</Button><Button type="submit" loading={isSubmitting} leadingIcon={<Save className="h-4 w-4" />}>{existing ? "حفظ التعديلات" : "إضافة المستخدم"}</Button></div>
       </form>
@@ -779,6 +823,7 @@ const settingsSchema = z.object({
   archiveAfterDays: z.number().min(1).max(3650),
   supervisorAssigneeVisibility: z.enum(["department_only", "all_active_users"]),
   taskTimerEnabled: z.boolean(),
+  crossDepartmentRoutingMode: z.enum(["management_approval", "direct"]),
   goalApprovalEnabled: z.boolean(),
   goalApproverMode: z.enum(["management", "specific_users", "management_and_specific"]),
   goalApproverIds: z.array(z.string()),
@@ -795,7 +840,7 @@ type SettingsFormValues = z.infer<typeof settingsSchema>;
 
 export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean }) {
   const { settings, updateSettings, allDepartments, allUsers, setDepartmentActive, dataMode } = useData();
-  const { register, handleSubmit, watch, setValue, formState: { errors, isSubmitting } } = useForm<SettingsFormValues>({ resolver: zodResolver(settingsSchema), defaultValues: { systemName: settings.systemName, companyName: settings.companyName, timezone: settings.timezone, dateFormat: settings.dateFormat, goalLimitPerPeriod: settings.goalLimitPerPeriod, archiveAfterDays: settings.archive.archiveAfterDays, supervisorAssigneeVisibility: settings.supervisorAssigneeVisibility, taskTimerEnabled: settings.taskTimerEnabled, goalApprovalEnabled: settings.goalApprovalEnabled, goalApproverMode: settings.goalApproverMode, goalApproverIds: settings.goalApproverIds } });
+  const { register, handleSubmit, watch, setValue, formState: { errors, isSubmitting } } = useForm<SettingsFormValues>({ resolver: zodResolver(settingsSchema), defaultValues: { systemName: settings.systemName, companyName: settings.companyName, timezone: settings.timezone, dateFormat: settings.dateFormat, goalLimitPerPeriod: settings.goalLimitPerPeriod, archiveAfterDays: settings.archive.archiveAfterDays, supervisorAssigneeVisibility: settings.supervisorAssigneeVisibility, taskTimerEnabled: settings.taskTimerEnabled, crossDepartmentRoutingMode: settings.crossDepartmentRoutingMode, goalApprovalEnabled: settings.goalApprovalEnabled, goalApproverMode: settings.goalApproverMode, goalApproverIds: settings.goalApproverIds } });
   const approvalEnabled = watch("goalApprovalEnabled");
   const approverMode = watch("goalApproverMode");
   const selectedApproverIds = watch("goalApproverIds") ?? [];
@@ -811,7 +856,7 @@ export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean
         toast.success(dataMode === "supabase" ? "تم حفظ حد الأهداف" : "تم حفظ حد الأهداف محليًا");
         return;
       }
-      await updateSettings({ systemName: values.systemName, companyName: values.companyName, timezone: values.timezone, dateFormat: values.dateFormat, goalLimitPerPeriod: Number(values.goalLimitPerPeriod), supervisorAssigneeVisibility: values.supervisorAssigneeVisibility, taskTimerEnabled: values.taskTimerEnabled, goalApprovalEnabled: values.goalApprovalEnabled, goalApproverMode: values.goalApproverMode, goalApproverIds: values.goalApproverIds, archive: { archiveAfterDays: Number(values.archiveAfterDays) } });
+      await updateSettings({ systemName: values.systemName, companyName: values.companyName, timezone: values.timezone, dateFormat: values.dateFormat, goalLimitPerPeriod: Number(values.goalLimitPerPeriod), supervisorAssigneeVisibility: values.supervisorAssigneeVisibility, taskTimerEnabled: values.taskTimerEnabled, crossDepartmentRoutingMode: values.crossDepartmentRoutingMode, goalApprovalEnabled: values.goalApprovalEnabled, goalApproverMode: values.goalApproverMode, goalApproverIds: values.goalApproverIds, archive: { archiveAfterDays: Number(values.archiveAfterDays) } });
       toast.success(dataMode === "supabase" ? "تم حفظ إعدادات النظام" : "تم حفظ إعدادات النظام محليًا");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر حفظ الإعدادات");
@@ -827,6 +872,7 @@ export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean
             {!limitsOnly ? <><FormField label="اسم النظام" required error={errors.systemName?.message}><Input {...register("systemName")} invalid={Boolean(errors.systemName)} /></FormField><FormField label="اسم الشركة" required error={errors.companyName?.message}><Input {...register("companyName")} invalid={Boolean(errors.companyName)} /></FormField><FormField label="المنطقة الزمنية" required error={errors.timezone?.message}><Select {...register("timezone")}><option value="Asia/Riyadh">Asia/Riyadh</option><option value="Asia/Dubai">Asia/Dubai</option><option value="UTC">UTC</option></Select></FormField><FormField label="اللغة الافتراضية"><Input value="العربية" disabled /></FormField><FormField label="بداية الأسبوع"><Input value="السبت" disabled /></FormField><FormField label="تنسيق التاريخ" error={errors.dateFormat?.message}><Select {...register("dateFormat")}><option value="dd/MM/yyyy">dd/MM/yyyy</option><option value="yyyy-MM-dd">yyyy-MM-dd</option><option value="d MMMM yyyy">d MMMM yyyy</option></Select></FormField></> : null}
             {!limitsOnly ? <FormField className="sm:col-span-2" label="المستخدمون المتاحون لمشرف القسم عند إسناد مهمة" required error={errors.supervisorAssigneeVisibility?.message} hint="يطبق على مشرفي الأقسام فقط؛ مدير المنصة لا يدخل مساحة العمل إلا عبر جلسة دعم مسجلة."><Select {...register("supervisorAssigneeVisibility")} invalid={Boolean(errors.supervisorAssigneeVisibility)}><option value="department_only">موظفو ومشرفو قسم المهمة فقط</option><option value="all_active_users">جميع الموظفين والمشرفين النشطين</option></Select></FormField> : null}
             {!limitsOnly ? <Checkbox {...register("taskTimerEnabled")} className="sm:col-span-2 border border-blue-100 bg-blue-50/50 p-4" label="تفعيل مؤقت المهام في النظام" description="مفتاح رئيسي. عند إيقافه لا يظهر المؤقت للموظفين، وتُغلق جلسات الوقت المفتوحة بأمان." /> : null}
+            {!limitsOnly ? <FormField className="sm:col-span-2" label="المسار الافتراضي للمهام بين الأقسام" required error={errors.crossDepartmentRoutingMode?.message} hint="يطبق على المهام الجديدة فقط، ويمكن لمدير المنصة وضع استثناء مستقل لكل مشرف من إدارة المستخدمين."><Select {...register("crossDepartmentRoutingMode")}><option value="management_approval">تمر على الإدارة قبل وصولها للقسم</option><option value="direct">تصل مباشرة إلى مشرف القسم المنفذ</option></Select></FormField> : null}
             {!limitsOnly ? <div className="sm:col-span-2 rounded-2xl border border-amber-100 bg-amber-50/35 p-5"><Checkbox {...register("goalApprovalEnabled")} label="اشتراط اعتماد الأهداف قبل بدء العمل" description="عند التفعيل تُحفظ أهداف المشرفين كمسودة ولا تدخل المؤشرات أو تقبل المهام حتى اعتمادها." />{approvalEnabled ? <div className="mt-5 grid gap-4"><FormField label="من يعتمد الأهداف؟" required error={errors.goalApproverMode?.message}><Select {...register("goalApproverMode")}><option value="management">جميع مستخدمي الإدارة العامة</option><option value="specific_users">أشخاص محددون فقط</option><option value="management_and_specific">الإدارة العامة وأشخاص محددون</option></Select></FormField>{approverMode !== "management" ? <FormField label="الأشخاص المفوضون" required error={errors.goalApproverIds?.message} hint="يحصل الشخص المحدد على صلاحية اعتماد الأهداف فقط، دون صلاحيات إدارة النظام."><div className="grid gap-2 sm:grid-cols-2">{approverCandidates.map((user) => { const checked = selectedApproverIds.includes(user.id); return <label key={user.id} className={`flex cursor-pointer items-center gap-3 rounded-xl border p-3 transition ${checked ? "border-blue-300 bg-blue-50" : "border-slate-200 bg-white"}`}><input type="checkbox" className="h-4 w-4 accent-[#2F80ED]" checked={checked} onChange={(event) => { const next = event.target.checked ? [...selectedApproverIds, user.id] : selectedApproverIds.filter((id) => id !== user.id); setValue("goalApproverIds", next, { shouldDirty: true, shouldValidate: true }); }} /><span className="min-w-0"><span className="block truncate text-xs font-black text-[#123F5D]">{user.fullName}</span><span className="mt-0.5 block truncate text-[9px] text-slate-400">{ROLE_LABELS[user.role]}{user.jobTitle ? ` • ${user.jobTitle}` : ""}</span></span></label>; })}</div></FormField> : null}<div className="rounded-xl bg-white p-3 text-[10px] leading-5 text-slate-500"><strong className="text-[#123F5D]">مدير المنصة:</strong> يستطيع التدخل فقط أثناء جلسة دعم مؤقتة ومسجلة، ولا يستقبل طلبات الاعتماد تلقائيًا.</div></div> : null}</div> : null}
             <FormField className={limitsOnly ? "sm:col-span-2" : ""} label="الحد الأعلى للأهداف لكل فترة ومستوى" required error={errors.goalLimitPerPeriod?.message} hint="يطبق مثلًا على أهداف القسم الأسبوعية داخل أسبوع محدد."><Input {...register("goalLimitPerPeriod", { valueAsNumber: true })} invalid={Boolean(errors.goalLimitPerPeriod)} min={1} max={100} type="number" /></FormField>
             {!limitsOnly ? <FormField label="الأرشفة التلقائية بعد (يوم)" error={errors.archiveAfterDays?.message}><Input {...register("archiveAfterDays", { valueAsNumber: true })} invalid={Boolean(errors.archiveAfterDays)} min={1} type="number" /></FormField> : null}

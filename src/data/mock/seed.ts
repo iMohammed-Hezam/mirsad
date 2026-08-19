@@ -18,7 +18,7 @@ import type {
   User,
 } from "../../types";
 
-const SCHEMA_VERSION = 15;
+const SCHEMA_VERSION = 16;
 
 export const DEMO_PASSWORDS = {
   superAdmin: "Platform123!",
@@ -337,6 +337,8 @@ function createUsers(createdAt: string): User[] {
       jobTitle: "مديرة المنصة",
       avatarUrl: null,
       taskTimerEnabled: false,
+      crossDepartmentRoutingOverride: "inherit",
+      directRoutingDepartmentIds: [],
       isActive: true,
       lastLoginAt: null,
       createdAt,
@@ -353,6 +355,8 @@ function createUsers(createdAt: string): User[] {
       jobTitle: "مسؤول حسابات المستخدمين",
       avatarUrl: null,
       taskTimerEnabled: false,
+      crossDepartmentRoutingOverride: "inherit",
+      directRoutingDepartmentIds: [],
       isActive: true,
       lastLoginAt: null,
       createdAt,
@@ -369,6 +373,8 @@ function createUsers(createdAt: string): User[] {
       jobTitle: "أخصائية موارد بشرية",
       avatarUrl: null,
       taskTimerEnabled: false,
+      crossDepartmentRoutingOverride: "inherit",
+      directRoutingDepartmentIds: [],
       isActive: true,
       lastLoginAt: null,
       createdAt,
@@ -385,6 +391,8 @@ function createUsers(createdAt: string): User[] {
       jobTitle: "مدير الإدارة العامة",
       avatarUrl: null,
       taskTimerEnabled: false,
+      crossDepartmentRoutingOverride: "inherit",
+      directRoutingDepartmentIds: [],
       isActive: true,
       lastLoginAt: null,
       createdAt,
@@ -401,6 +409,8 @@ function createUsers(createdAt: string): User[] {
       jobTitle: "محللة أداء",
       avatarUrl: null,
       taskTimerEnabled: false,
+      crossDepartmentRoutingOverride: "inherit",
+      directRoutingDepartmentIds: [],
       isActive: true,
       lastLoginAt: null,
       createdAt,
@@ -421,6 +431,8 @@ function createUsers(createdAt: string): User[] {
         jobTitle: `مشرف ${blueprint.name}`,
         avatarUrl: null,
         taskTimerEnabled: false,
+        crossDepartmentRoutingOverride: "inherit",
+        directRoutingDepartmentIds: [],
         isActive: true,
         lastLoginAt: null,
         createdAt,
@@ -437,6 +449,8 @@ function createUsers(createdAt: string): User[] {
         jobTitle: `موظف ${blueprint.name}`,
         avatarUrl: null,
         taskTimerEnabled: false,
+        crossDepartmentRoutingOverride: "inherit",
+        directRoutingDepartmentIds: [],
         isActive: true,
         lastLoginAt: null,
         createdAt,
@@ -934,6 +948,8 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
     timePauses: [],
     nonCompletionReports: [],
     taskActivityEvents: [],
+    taskMessages: [],
+    taskThreadReads: [],
     supportAccessSessions: [],
     settings: {
       id: "settings-primary",
@@ -948,6 +964,7 @@ export function createSeedData(referenceDate: Date = new Date()): DataStore {
       goalApproverIds: [],
       supervisorAssigneeVisibility: "department_only",
       taskTimerEnabled: false,
+      crossDepartmentRoutingMode: "management_approval",
       dateFormat: "dd/MM/yyyy",
       archive: {
         autoArchiveEnabled: false,

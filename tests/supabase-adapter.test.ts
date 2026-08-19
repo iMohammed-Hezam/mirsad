@@ -171,6 +171,9 @@ function readClient() {
     task_activity_events: [activityEvent],
     task_approval_events: [],
     task_routing_events: [],
+    task_messages: [],
+    task_message_mentions: [],
+    task_thread_reads: [],
     goal_approval_events: [],
     goal_approvers: [],
     notifications: [],
@@ -243,6 +246,8 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
   assert.deepEqual(snapshot.tasks[0].assigneeIds, [profile.id]);
   assert.equal(snapshot.tasks[0].status, "on_hold");
   assert.deepEqual(snapshot.taskActivityEvents.map((item) => item.id), [activityEvent.id]);
+  assert.deepEqual(snapshot.taskMessages, []);
+  assert.deepEqual(snapshot.taskThreadReads, []);
   assert.deepEqual(snapshot.taskRoutingEvents, []);
   assert.equal(snapshot.currentUser.id, profile.id);
   assert.equal(rpcCalls.includes("get_hr_performance_summary"), false);

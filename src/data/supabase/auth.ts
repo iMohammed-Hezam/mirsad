@@ -35,6 +35,8 @@ interface SupabaseProfileRow {
   job_title: string | null;
   avatar_url: string | null;
   task_timer_enabled: boolean;
+  cross_department_routing_override?: "inherit" | "management_approval" | "direct_all" | "direct_selected";
+  direct_routing_department_ids?: string[];
   is_active: boolean;
   last_login_at: string | null;
   created_at: string;
@@ -130,6 +132,8 @@ function mapProfile(row: SupabaseProfileRow): User {
     jobTitle: row.job_title ?? undefined,
     avatarUrl: row.avatar_url,
     taskTimerEnabled: row.task_timer_enabled,
+    crossDepartmentRoutingOverride: row.cross_department_routing_override ?? "inherit",
+    directRoutingDepartmentIds: row.direct_routing_department_ids ?? [],
     isActive: row.is_active,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,

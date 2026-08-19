@@ -268,7 +268,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
   const source: DataStore = snapshot ?? {
-    schemaVersion: 15,
+    schemaVersion: 16,
     users: [],
     departments: [],
     goals: [],
@@ -279,6 +279,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     timePauses: [],
     nonCompletionReports: [],
     taskActivityEvents: [],
+    taskMessages: [],
+    taskThreadReads: [],
     taskApprovalEvents: [],
     taskRoutingEvents: [],
     supportAccessSessions: [],
@@ -361,6 +363,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         event.eventType === "reopened" ||
         (event.actorId === null &&
           ["completed", "not_completed"].includes(event.eventType))),
+  );
+  const taskMessages = source.taskMessages.filter((message) =>
+    accessibleTaskIds.has(message.taskId),
+  );
+  const taskThreadReads = source.taskThreadReads.filter(
+    (read) => read.profileId === currentUser?.id && accessibleTaskIds.has(read.taskId),
   );
   const taskApprovalEvents = source.taskApprovalEvents.filter((event) =>
     accessibleTaskIds.has(event.taskId),
@@ -679,6 +687,34 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     await mutate(() => requireAdapter().markAllNotificationsRead());
   }
 
+  async function createTaskMessage(
+    taskId: string,
+    body: string,
+    mentionedUserIds: string[] = [],
+  ) {
+    return mutate(() => requireAdapter().createTaskMessage(taskId, body, mentionedUserIds));
+  }
+
+  async function markTaskThreadRead(taskId: string) {
+    try {
+      setOperationError(null);
+      const read = await requireAdapter().markTaskThreadRead(taskId);
+      setSnapshot((current) => current ? {
+        ...current,
+        taskThreadReads: [
+          ...current.taskThreadReads.filter(
+            (item) => !(item.taskId === read.taskId && item.profileId === read.profileId),
+          ),
+          read,
+        ],
+      } : current);
+      return read;
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
+  }
+
   async function createTask(input: CreateTaskInput) {
     const actor = requireActor();
     const parent = input.parentTaskId
@@ -859,6 +895,15 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function createUser(input: CreateUserInput) {
     const actor = requireActor();
     assertPermission(actor, "users:manage");
+    if (
+      actor.role !== "super_admin" &&
+      (
+        (input.crossDepartmentRoutingOverride ?? "inherit") !== "inherit" ||
+        (input.directRoutingDepartmentIds?.length ?? 0) > 0
+      )
+    ) {
+      throw new AuthorizationError("سياسة التوجيه الخاصة بالمشرف يديرها مدير المنصة فقط");
+    }
     if (!canManageUserRole(actor, input.role)) {
       throw new AuthorizationError("لا يمكنك إنشاء حساب بهذا الدور");
     }
@@ -869,6 +914,15 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const actor = requireActor();
     const existing = source.users.find((user) => user.id === id);
     if (!existing) throw new DataProviderError("المستخدم غير موجود");
+    if (
+      actor.role !== "super_admin" &&
+      (
+        input.crossDepartmentRoutingOverride !== undefined ||
+        input.directRoutingDepartmentIds !== undefined
+      )
+    ) {
+      throw new AuthorizationError("سياسة التوجيه الخاصة بالمشرف يديرها مدير المنصة فقط");
+    }
     const hrUpdate = canUpdateStaffProfile(actor, existing);
     if (!canManageUser(actor, existing) && !hrUpdate) throw new AuthorizationError();
     if (hrUpdate && Object.keys(input).some((key) => !["fullName", "jobTitle", "departmentId", "departmentIds"].includes(key))) {
@@ -949,6 +1003,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     timePauses,
     nonCompletionReports,
     taskActivityEvents,
+    taskMessages,
+    taskThreadReads,
     taskApprovalEvents,
     taskRoutingEvents,
     goalApprovalEvents,
@@ -997,6 +1053,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     reviewGoalApproval,
     markNotificationRead,
     markAllNotificationsRead,
+    createTaskMessage,
+    markTaskThreadRead,
     createTask,
     addTask: createTask,
     updateTask,
