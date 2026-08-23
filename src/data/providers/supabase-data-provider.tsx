@@ -82,14 +82,9 @@ import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
 } from "@/data/supabase/client";
-import {
-  DataContext,
-  DataProviderError,
-  GoalLimitError,
-  ValidationError,
-  applyGoalFilters,
-  applyTaskFilters,
-} from "./data-provider";
+import { DataContext } from "./context";
+import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
+import { applyGoalFilters, applyTaskFilters } from "./filters";
 import type { DataContextValue, DataFilters, DataProviderProps } from "./types";
 
 function errorMessage(error: unknown): string {
