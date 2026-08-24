@@ -94,6 +94,15 @@ npm run db:staging:seed
 
 لا تضف رابط Demo إلى مشروع Production، ولا تستخدم رابط Production في مشروع Staging. دعوات البريد في Staging تستخدم `NEXT_PUBLIC_APP_URL` المستقل.
 
+### أمان Credentials في Smoke Tests
+
+- يُمنع قراءة أو تسلسل قيمة `input[type="password"]`.
+- يُمنع إنشاء DOM snapshot بعد تعبئة حقل كلمة المرور.
+- لا تطبع أو تنسخ Credentials من `.env.staging.local` أو غيره من ملفات Environment.
+- بعد تعبئة Credential، تحقق فقط من URL وظهور الصفحة وحالة النجاح أو الفشل.
+- يجب حجب قيم `password` و`token` و`secret` و`authorization` من السجلات ومخرجات الاختبار والتقرير النهائي.
+- استخدم حساب Staging منخفض الصلاحية للفحص متى ما أمكن، ولا تستخدم Production credentials في Browser automation.
+
 ## تجهيز Vercel Staging — دون Production
 
 1. استورد مستودع GitHub `iMohammed-Hezam/mirsad` كمشروع Vercel جديد باسم `mirsad-staging`.

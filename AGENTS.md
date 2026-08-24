@@ -306,3 +306,15 @@ Refactor:
 - Any follow-up required.
 
 لا تدّع تنفيذ شيء لم يتم التحقق منه فعليًا.
+
+## 18. Credential Safety in Browser Tests
+
+أثناء Smoke Tests وأتمتة المتصفح:
+
+- لا تقرأ أو تسلسل قيمة `input[type="password"]`.
+- لا تلتقط DOM snapshot بعد تعبئة حقل كلمة المرور.
+- لا تطبع Credentials من ملفات Environment المحلية.
+- بعد حقن Credential لا يُسمح إلا بالتحقق من URL والظهور وحالة النجاح أو الفشل.
+- احجب قيم `password` و`token` و`secret` و`authorization` من مخرجات الاختبار والتقارير دائمًا.
+- استخدم حساب Staging منخفض الصلاحية متى ما سمح سيناريو الاختبار.
+- لا تستخدم Production credentials في Browser automation مطلقًا.
