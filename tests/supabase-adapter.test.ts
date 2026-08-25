@@ -157,7 +157,14 @@ const settings: SystemSettingsRow = {
   updated_at: now,
 };
 
-function readClient() {
+function readClient(options: {
+  tableErrors?: Partial<
+    Record<
+      string,
+      { code: string; message: string; details: string | null; hint: string | null }
+    >
+  >;
+} = {}) {
   const tables = {
     departments: [department],
     profiles: [profile],
@@ -181,11 +188,13 @@ function readClient() {
     system_settings: [settings],
   };
   const rpcCalls: string[] = [];
+  const tableCalls: string[] = [];
   const client = {
     auth: {
       getUser: async () => ({ data: { user: { id: profile.id } }, error: null }),
     },
     from(table: keyof typeof tables) {
+      tableCalls.push(table);
       const filters: Record<string, unknown> = {};
       const query = {
         select: () => query,
@@ -196,6 +205,8 @@ function readClient() {
         order: () => query,
         limit: () => query,
         maybeSingle: async () => {
+          const error = options.tableErrors?.[table] ?? null;
+          if (error) return { data: null, error };
           const rows = tables[table].filter((row) =>
             Object.entries(filters).every(
               ([column, value]) => (row as unknown as Record<string, unknown>)[column] === value,
@@ -204,6 +215,8 @@ function readClient() {
           return { data: rows[0] ?? null, error: null };
         },
         then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
+          const error = options.tableErrors?.[table] ?? null;
+          if (error) return Promise.resolve({ data: null, error }).then(resolve, reject);
           const rows = tables[table].filter((row) =>
             Object.entries(filters).every(
               ([column, value]) => (row as unknown as Record<string, unknown>)[column] === value,
@@ -231,11 +244,11 @@ function readClient() {
       return Promise.resolve({ data, error: null });
     },
   };
-  return { client: client as unknown as MirsadSupabaseClient, rpcCalls };
+  return { client: client as unknown as MirsadSupabaseClient, rpcCalls, tableCalls };
 }
 
 test("loadSnapshot maps each Promise result to the correct collection", async () => {
-  const { client, rpcCalls } = readClient();
+  const { client, rpcCalls, tableCalls } = readClient();
   const snapshot = await createSupabaseDataAdapter(client).loadSnapshot();
 
   assert.deepEqual(snapshot.departments.map((item) => item.id), [department.id]);
@@ -251,6 +264,52 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
   assert.deepEqual(snapshot.taskRoutingEvents, []);
   assert.equal(snapshot.currentUser.id, profile.id);
   assert.equal(rpcCalls.includes("get_hr_performance_summary"), false);
+  assert.deepEqual(tableCalls, [
+    "profiles",
+    "profile_departments",
+    "departments",
+    "profiles",
+    "profile_departments",
+    "goals",
+    "goal_approval_events",
+    "goal_approvers",
+    "notifications",
+    "tasks",
+    "task_assignees",
+    "task_time_entries",
+    "task_time_pauses",
+    "task_non_completion_reports",
+    "task_activity_events",
+    "task_approval_events",
+    "task_routing_events",
+    "task_messages",
+    "task_message_mentions",
+    "task_thread_reads",
+    "support_access_sessions",
+    "system_settings",
+  ]);
+  assert.deepEqual(rpcCalls, ["app_current_date"]);
+});
+
+test("loadSnapshot preserves the failing query operation", async () => {
+  const { client } = readClient({
+    tableErrors: {
+      departments: {
+        code: "42501",
+        message: "permission denied",
+        details: null,
+        hint: null,
+      },
+    },
+  });
+
+  await assert.rejects(createSupabaseDataAdapter(client).loadSnapshot(), (error) => {
+    assert.equal(error instanceof Error, true);
+    assert.equal((error as { name?: string }).name, "SupabaseAdapterError");
+    assert.equal((error as { operation?: string }).operation, "load-departments");
+    assert.equal((error as { code?: string }).code, "42501");
+    return true;
+  });
 });
 
 test("HR alone requests its protected performance summary while loading", async () => {
