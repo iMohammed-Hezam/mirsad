@@ -224,6 +224,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [sidebarCompact, setSidebarCompact] = useState(false);
   const notificationMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const pendingNotificationReadsRef = useRef(new Set<string>());
   const latestNotificationIdRef = useRef<string | null>(null);
   const notificationSoundReadyRef = useRef(false);
 
@@ -498,6 +499,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div className="max-h-[420px] overflow-y-auto p-2">
                     {notifications.length ? notifications.slice(0, 10).map((notification) => {
                       const tone = notificationTone(notification.type);
+                      const notificationHref = notification.type === "task_routing_submitted"
+                        ? "/task-routing"
+                        : notification.taskId
+                          ? `/tasks/${notification.taskId}${notification.taskMessageId ? `#task-message-${notification.taskMessageId}` : ""}`
+                          : `/goals/${notification.goalId}`;
                       return <Link
                         key={notification.id}
                         className={cn(
@@ -506,12 +512,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                             ? "border-transparent bg-white hover:bg-slate-50"
                             : tone.card,
                         )}
-                        href={notification.type === "task_routing_submitted" ? "/task-routing" : notification.taskId ? `/tasks/${notification.taskId}${notification.taskMessageId ? `#task-message-${notification.taskMessageId}` : ""}` : `/goals/${notification.goalId}`}
-                        onClick={() => {
+                        href={notificationHref}
+                        onClick={(event) => {
                           setNotificationOpen(false);
-                          if (!notification.readAt) {
-                            void Promise.resolve(markNotificationRead(notification.id)).catch(() => undefined);
-                          }
+                          if (notification.readAt) return;
+
+                          event.preventDefault();
+                          if (pendingNotificationReadsRef.current.has(notification.id)) return;
+                          pendingNotificationReadsRef.current.add(notification.id);
+                          void (async () => {
+                            try {
+                              await Promise.resolve(markNotificationRead(notification.id));
+                            } catch {
+                              // The provider exposes the operation error; navigation remains available.
+                            } finally {
+                              pendingNotificationReadsRef.current.delete(notification.id);
+                              router.push(notificationHref);
+                            }
+                          })();
                         }}
                       >
                         <div className="flex items-start gap-3">

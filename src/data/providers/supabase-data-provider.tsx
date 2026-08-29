@@ -52,6 +52,7 @@ import type {
   CreateTaskInput,
   CreateUserInput,
   DataStore,
+  AppNotification,
   Goal,
   GoalApprovalStatus,
   LoginCredentials,
@@ -211,6 +212,15 @@ export function applyCreatedTaskReconciliation<
     ...state,
     tasks,
     goals: relatedGoal ? upsertById(state.goals, relatedGoal) : state.goals,
+  };
+}
+
+export function applyReadNotificationReconciliation<
+  T extends Pick<SupabaseDataSnapshot, "notifications">,
+>(state: T, notification: AppNotification): T {
+  return {
+    ...state,
+    notifications: upsertById(state.notifications, notification),
   };
 }
 
@@ -747,7 +757,20 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const actor = requireActor();
     const notification = notifications.find((item) => item.id === id);
     if (!notification || notification.recipientId !== actor.id) throw new AuthorizationError();
-    return mutate(() => requireAdapter().markNotificationRead(id));
+    if (notification.readAt) return notification;
+    try {
+      setOperationError(null);
+      const updatedNotification = await requireAdapter().markNotificationRead(id);
+      setSnapshot((current) =>
+        current
+          ? applyReadNotificationReconciliation(current, updatedNotification)
+          : current,
+      );
+      return updatedNotification;
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
   }
 
   async function markAllNotificationsRead(): Promise<void> {
