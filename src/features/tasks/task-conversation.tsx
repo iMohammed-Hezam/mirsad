@@ -130,7 +130,8 @@ export function TaskConversation({ task, childTasks }: { task: Task; childTasks:
         const user = users.find((candidate) => candidate.id === userId);
         return user ? body.includes(`@${user.fullName}`) : false;
       });
-      await createTaskMessage(task.id, body, activeMentions);
+      const message = await createTaskMessage(task.id, body, activeMentions);
+      markedReadKeyRef.current = `${currentUser?.id ?? "anonymous"}:${threadKey}:${message.id}`;
       setBody("");
       setMentionedUserIds([]);
       toast.success("تم إرسال الملاحظة");

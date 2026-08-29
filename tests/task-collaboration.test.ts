@@ -147,7 +147,7 @@ test("إرسال الملاحظة يحدث المحادثة وسجل القرا�
   assert.deepEqual(state.taskMessages, []);
 });
 
-test("مزود Supabase يزامن الملاحظة في الخلفية دون تشغيل تحميل الصفحة الكامل", () => {
+test("مزود Supabase يحدث الملاحظة محليًا دون Snapshot مباشر", () => {
   const provider = readFileSync(
     new URL("../src/data/providers/supabase-data-provider.tsx", import.meta.url),
     "utf8",
@@ -159,7 +159,7 @@ test("مزود Supabase يزامن الملاحظة في الخلفية دون �
 
   assert.match(createMessageFlow, /setSnapshot/);
   assert.match(createMessageFlow, /applyCreatedTaskMessage/);
-  assert.match(createMessageFlow, /refreshSnapshot\(\{ background: true \}\)/);
+  assert.doesNotMatch(createMessageFlow, /refreshSnapshot/);
   assert.doesNotMatch(createMessageFlow, /return mutate\(/);
 });
 

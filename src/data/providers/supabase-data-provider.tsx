@@ -67,6 +67,7 @@ import type {
   UpdateSystemSettingsInput,
   UpdateTaskInput,
   ReviewTaskApprovalInput,
+  TaskActivityEvent,
   UpdateUserInput,
   User,
 } from "@/types";
@@ -174,6 +175,18 @@ export function getSupabaseLoadingState({
     initialLoading:
       authLoading || Boolean(authUserId && !hasCurrentSnapshot),
     isRefreshing: snapshotLoading && hasCurrentSnapshot,
+  };
+}
+
+export function applyRecordedTaskFirstView<
+  T extends Pick<SupabaseDataSnapshot, "taskActivityEvents">,
+>(state: T, event: TaskActivityEvent): T {
+  return {
+    ...state,
+    taskActivityEvents: [
+      ...state.taskActivityEvents.filter((item) => item.id !== event.id),
+      event,
+    ],
   };
 }
 
@@ -734,7 +747,6 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       setSnapshot((current) =>
         current ? applyCreatedTaskMessage(current, message, actor.id) : current,
       );
-      void refreshSnapshot({ background: true }).catch(() => undefined);
       return message;
     } catch (error) {
       setOperationError(errorMessage(error));
@@ -884,7 +896,17 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         event.actorId === actor.id,
     );
     if (recorded) return recorded;
-    return mutate(() => requireAdapter().recordTaskFirstView(taskId));
+    try {
+      setOperationError(null);
+      const event = await requireAdapter().recordTaskFirstView(taskId);
+      setSnapshot((current) =>
+        current ? applyRecordedTaskFirstView(current, event) : current,
+      );
+      return event;
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
   }
 
   async function sendTaskReminder(taskId: string, rawMessage: string) {
