@@ -146,6 +146,37 @@ function normalizedGoalPeriod(
   };
 }
 
+interface SupabaseLoadingStateInput {
+  authLoading: boolean;
+  authUserId: string | null;
+  snapshotUserId: string | null;
+  loadedUserId: string | null;
+  snapshotLoading: boolean;
+}
+
+export function getSupabaseLoadingState({
+  authLoading,
+  authUserId,
+  snapshotUserId,
+  loadedUserId,
+  snapshotLoading,
+}: SupabaseLoadingStateInput): {
+  initialLoading: boolean;
+  isRefreshing: boolean;
+} {
+  const hasCurrentSnapshot = Boolean(
+    authUserId &&
+      snapshotUserId === authUserId &&
+      loadedUserId === authUserId,
+  );
+
+  return {
+    initialLoading:
+      authLoading || Boolean(authUserId && !hasCurrentSnapshot),
+    isRefreshing: snapshotLoading && hasCurrentSnapshot,
+  };
+}
+
 /**
  * مزود الإنتاج. لا ينسخ بيانات Supabase إلى localStorage؛ الجلسة وحدها يديرها
  * عميل Supabase، بينما كل قراءة وكتابة تمر عبر RLS ثم يعاد تحميل snapshot متسق.
@@ -1022,10 +1053,14 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     });
   }
 
-  const isLoading =
-    auth.isLoading ||
-    snapshotLoading ||
-    Boolean(auth.user && loadedUserId !== auth.user.id);
+  const loadingState = getSupabaseLoadingState({
+    authLoading: auth.isLoading,
+    authUserId: auth.user?.id ?? null,
+    snapshotUserId: snapshot?.currentUser.id ?? null,
+    loadedUserId,
+    snapshotLoading,
+  });
+  const isLoading = loadingState.initialLoading;
   const combinedError = operationError ?? auth.error ?? adapterResult.error;
   const connectionStatus = !isSupabaseConfigured()
     ? "not_configured"

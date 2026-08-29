@@ -208,7 +208,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const {
     currentUser,
     isAuthenticated,
-    isLoading,
+    isLoading: initialLoading,
     logout,
     settings,
     departments,
@@ -257,7 +257,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   useEffect(() => {
-    if (isLoading) return;
+    if (initialLoading) return;
     if (!isAuthenticated || !currentUser) {
       router.replace("/login");
       return;
@@ -276,7 +276,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     ) {
       router.replace(pathname.startsWith("/tasks") ? "/tasks" : "/goals");
     }
-  }, [currentUser, isAuthenticated, isLoading, pathname, router]);
+  }, [currentUser, initialLoading, isAuthenticated, pathname, router]);
 
   useEffect(() => {
     if (!notificationOpen && !userOpen) return;
@@ -306,7 +306,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [notificationOpen, userOpen]);
 
-  if (isLoading || !isAuthenticated || !currentUser) {
+  if (initialLoading || !isAuthenticated || !currentUser) {
     return (
       <div className="grid min-h-screen place-items-center bg-[#F6F8FB]">
         <div className="text-center">
