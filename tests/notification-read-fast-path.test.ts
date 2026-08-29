@@ -1,0 +1,117 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { applyReadNotificationReconciliation } from "@/data/providers/supabase-data-provider";
+import type { AppNotification } from "@/types";
+
+const providerSource = readFileSync(
+  new URL("../src/data/providers/supabase-data-provider.tsx", import.meta.url),
+  "utf8",
+);
+const adapterSource = readFileSync(
+  new URL("../src/data/supabase/adapter.ts", import.meta.url),
+  "utf8",
+);
+const appShellSource = readFileSync(
+  new URL("../src/components/layout/app-shell.tsx", import.meta.url),
+  "utf8",
+);
+
+const providerMarkOneFlow = providerSource.slice(
+  providerSource.indexOf("async function markNotificationRead(id: string)"),
+  providerSource.indexOf("async function markAllNotificationsRead()"),
+);
+const adapterMarkOneFlow = adapterSource.slice(
+  adapterSource.indexOf("async markNotificationRead(id: string)"),
+  adapterSource.indexOf("async markAllNotificationsRead()"),
+);
+const notificationClickFlow = appShellSource.slice(
+  appShellSource.indexOf("{notifications.length ?"),
+  appShellSource.indexOf(") : (", appShellSource.indexOf("{notifications.length ?")),
+);
+const providerMarkAllFlow = providerSource.slice(
+  providerSource.indexOf("async function markAllNotificationsRead()"),
+  providerSource.indexOf("async function createTaskMessage("),
+);
+
+test("تعليم إشعار واحد يستدعي Adapter مرة ويصالح الحالة دون Snapshot", () => {
+  assert.equal(
+    providerMarkOneFlow.match(/requireAdapter\(\)\.markNotificationRead\(id\)/g)?.length,
+    1,
+  );
+  assert.match(providerMarkOneFlow, /applyReadNotificationReconciliation/);
+  assert.match(providerMarkOneFlow, /setSnapshot\(/);
+  assert.doesNotMatch(providerMarkOneFlow, /\bmutate\(/);
+  assert.doesNotMatch(providerMarkOneFlow, /refreshSnapshot/);
+  assert.match(providerMarkOneFlow, /if \(notification\.readAt\) return notification/);
+});
+
+test("الـAdapter يعيد الإشعار الحقيقي بعد تحديث read_at", () => {
+  assert.equal(
+    adapterMarkOneFlow.match(/\.from\("notifications"\)/g)?.length,
+    1,
+  );
+  assert.match(adapterMarkOneFlow, /\.update\(\{ read_at: this\.nowIso\(\) \}\)/);
+  assert.match(adapterMarkOneFlow, /\.select\("\*"\)/);
+  assert.match(adapterMarkOneFlow, /return mapAppNotificationRow\(response\.data\)/);
+});
+
+test("نقرة الإشعار غير المقروء تنتظر القراءة ثم تنتقل للوجهة", () => {
+  assert.match(notificationClickFlow, /setNotificationOpen\(false\)/);
+  assert.match(notificationClickFlow, /if \(notification\.readAt\) return/);
+  assert.match(notificationClickFlow, /event\.preventDefault\(\)/);
+  assert.match(notificationClickFlow, /pendingNotificationReadsRef\.current\.has\(notification\.id\)/);
+  assert.match(
+    notificationClickFlow,
+    /await Promise\.resolve\(markNotificationRead\(notification\.id\)\)/,
+  );
+  assert.match(notificationClickFlow, /router\.push\(notificationHref\)/);
+  assert.doesNotMatch(notificationClickFlow, /setTimeout/);
+});
+
+test("عداد غير المقروء مشتق من readAt في قائمة الإشعارات الحالية", () => {
+  assert.match(
+    providerSource,
+    /const unreadNotificationCount = notifications\.filter\(\(notification\) => !notification\.readAt\)\.length/,
+  );
+});
+
+test("المصالحة المحلية تنقص العداد واحدًا فقط ولا تكرر الإشعار", () => {
+  const unread: AppNotification = {
+    id: "notification-unread",
+    type: "task_completed",
+    recipientId: "supervisor-1",
+    actorId: "employee-1",
+    goalId: null,
+    taskId: "task-1",
+    title: "اكتملت المهمة",
+    message: "تم الإنجاز",
+    readAt: null,
+    createdAt: "2026-08-29T09:00:00.000Z",
+  };
+  const alreadyRead: AppNotification = {
+    ...unread,
+    id: "notification-read",
+    readAt: "2026-08-29T09:01:00.000Z",
+  };
+  const returned = { ...unread, readAt: "2026-08-29T09:02:00.000Z" };
+  const state = { untouched: "preserved", notifications: [unread, alreadyRead] };
+
+  const once = applyReadNotificationReconciliation(state, returned);
+  const twice = applyReadNotificationReconciliation(once, returned);
+  const unreadBefore = state.notifications.filter((item) => !item.readAt).length;
+  const unreadAfter = once.notifications.filter((item) => !item.readAt).length;
+
+  assert.equal(unreadBefore - unreadAfter, 1);
+  assert.equal(unreadAfter, 0);
+  assert.equal(twice.notifications.filter((item) => !item.readAt).length, 0);
+  assert.equal(twice.notifications.filter((item) => item.id === returned.id).length, 1);
+  assert.equal(once.untouched, state.untouched);
+  assert.equal(state.notifications[0].readAt, null);
+});
+
+test("تحديد الكل كمقروء يبقى على مساره الحالي", () => {
+  assert.match(providerMarkAllFlow, /await mutate\(\(\) => requireAdapter\(\)\.markAllNotificationsRead\(\)\)/);
+  assert.doesNotMatch(providerMarkAllFlow, /applyReadNotificationReconciliation/);
+});
