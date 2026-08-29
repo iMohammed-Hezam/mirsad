@@ -59,6 +59,7 @@ import type {
   SystemSettings,
   SubmitEmployeeTaskInput,
   SubmitCrossDepartmentTaskInput,
+  Task,
   ReviewTaskRoutingInput,
   ActivateReturnedTaskInput,
   TaskStatus,
@@ -187,6 +188,29 @@ export function applyRecordedTaskFirstView<
       ...state.taskActivityEvents.filter((item) => item.id !== event.id),
       event,
     ],
+  };
+}
+
+function upsertById<T extends { id: string }>(items: T[], item: T): T[] {
+  return [...items.filter((candidate) => candidate.id !== item.id), item];
+}
+
+export function applyCreatedTaskReconciliation<
+  T extends Pick<SupabaseDataSnapshot, "tasks" | "goals">,
+>(
+  state: T,
+  createdTask: Task,
+  relatedGoal: Goal | null = null,
+  parentTask: Task | null = null,
+): T {
+  const tasks = parentTask
+    ? upsertById(upsertById(state.tasks, createdTask), parentTask)
+    : upsertById(state.tasks, createdTask);
+
+  return {
+    ...state,
+    tasks,
+    goals: relatedGoal ? upsertById(state.goals, relatedGoal) : state.goals,
   };
 }
 
@@ -789,7 +813,33 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!canCreateDetail && !canCreateTaskInDepartment(actor, input.departmentId)) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().createTask(input));
+    try {
+      setOperationError(null);
+      const dataAdapter = requireAdapter();
+      const createdTask = await dataAdapter.createTask(input);
+      const [relatedGoal, parentTask] = await Promise.all([
+        createdTask.goalId
+          ? dataAdapter.getGoal(createdTask.goalId).catch(() => null)
+          : Promise.resolve(null),
+        createdTask.parentTaskId
+          ? dataAdapter.getTask(createdTask.parentTaskId).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      setSnapshot((current) =>
+        current
+          ? applyCreatedTaskReconciliation(
+              current,
+              createdTask,
+              relatedGoal,
+              parentTask,
+            )
+          : current,
+      );
+      return createdTask;
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
   }
 
   async function updateTask(id: string, input: UpdateTaskInput) {
