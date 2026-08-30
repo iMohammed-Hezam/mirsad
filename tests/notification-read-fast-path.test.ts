@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { applyReadNotificationReconciliation } from "@/data/providers/supabase-data-provider";
+import {
+  applyReadNotificationReconciliation,
+  mergeSnapshotPreservingConfirmedNotificationReads,
+} from "@/data/providers/supabase-data-provider";
+import { createSeedData } from "@/data/mock/seed";
+import type { SupabaseDataSnapshot } from "@/data/supabase/adapter";
 import type { AppNotification } from "@/types";
 
 const providerSource = readFileSync(
@@ -34,6 +39,19 @@ const providerMarkAllFlow = providerSource.slice(
   providerSource.indexOf("async function markAllNotificationsRead()"),
   providerSource.indexOf("async function createTaskMessage("),
 );
+
+function snapshotWithNotifications(
+  notifications: AppNotification[],
+  currentUserId = "user-current",
+): SupabaseDataSnapshot {
+  const seed = createSeedData();
+  return {
+    ...seed,
+    notifications,
+    currentUser: { ...seed.users[0], id: currentUserId },
+    hrPerformance: [],
+  };
+}
 
 test("تعليم إشعار واحد يستدعي Adapter مرة ويصالح الحالة دون Snapshot", () => {
   assert.equal(
@@ -109,6 +127,104 @@ test("المصالحة المحلية تنقص العداد واحدًا فقط 
   assert.equal(twice.notifications.filter((item) => item.id === returned.id).length, 1);
   assert.equal(once.untouched, state.untouched);
   assert.equal(state.notifications[0].readAt, null);
+});
+
+test("Snapshot أقدم لا يعيد الإشعار المؤكد إلى غير مقروء", () => {
+  const unread: AppNotification = {
+    id: "notification-unread",
+    type: "task_completed",
+    recipientId: "user-current",
+    actorId: "employee-1",
+    goalId: null,
+    taskId: "task-1",
+    title: "اكتملت المهمة",
+    message: "تم الإنجاز",
+    readAt: null,
+    createdAt: "2026-08-29T09:00:00.000Z",
+  };
+  const snapshot = snapshotWithNotifications([unread]);
+
+  const readAt = "2026-08-29T09:02:00.000Z";
+  const current = applyReadNotificationReconciliation(snapshot, { ...unread, readAt });
+  const restored = mergeSnapshotPreservingConfirmedNotificationReads(current, snapshot);
+
+  assert.equal(
+    restored.notifications.find((notification) => notification.id === unread.id)?.readAt,
+    readAt,
+  );
+  assert.equal(
+    restored.notifications.filter((notification) => !notification.readAt).length,
+    current.notifications.filter((notification) => !notification.readAt).length,
+  );
+});
+
+test("Snapshot أحدث بقيمة readAt مؤكدة يبقى مصدر الحقيقة", () => {
+  const unread: AppNotification = {
+    id: "notification-unread",
+    type: "task_completed",
+    recipientId: "user-current",
+    actorId: "employee-1",
+    goalId: null,
+    taskId: "task-1",
+    title: "اكتملت المهمة",
+    message: "تم الإنجاز",
+    readAt: null,
+    createdAt: "2026-08-29T09:00:00.000Z",
+  };
+  const snapshot = snapshotWithNotifications([unread]);
+
+  const current = applyReadNotificationReconciliation(snapshot, {
+    ...unread,
+    readAt: "2026-08-29T09:02:00.000Z",
+  });
+  const incomingReadAt = "2026-08-29T09:03:00.000Z";
+  const incoming = applyReadNotificationReconciliation(snapshot, {
+    ...unread,
+    readAt: incomingReadAt,
+  });
+  const refreshed = mergeSnapshotPreservingConfirmedNotificationReads(current, incoming);
+
+  assert.equal(
+    refreshed.notifications.find((notification) => notification.id === unread.id)?.readAt,
+    incomingReadAt,
+  );
+});
+
+test("حماية حالة القراءة لا تنقل إشعارات بين مستخدمين مختلفين", () => {
+  const unread: AppNotification = {
+    id: "notification-unread",
+    type: "task_completed",
+    recipientId: "user-current",
+    actorId: "employee-1",
+    goalId: null,
+    taskId: "task-1",
+    title: "اكتملت المهمة",
+    message: "تم الإنجاز",
+    readAt: null,
+    createdAt: "2026-08-29T09:00:00.000Z",
+  };
+  const current = snapshotWithNotifications([unread]);
+  const incoming = snapshotWithNotifications([unread], "user-next");
+  const locallyRead = applyReadNotificationReconciliation(current, {
+    ...unread,
+    readAt: "2026-08-29T09:02:00.000Z",
+  });
+
+  assert.equal(
+    mergeSnapshotPreservingConfirmedNotificationReads(locallyRead, incoming),
+    incoming,
+  );
+});
+
+test("التحديث الدوري يدمج القراءة المؤكدة ولا يكرر كتابة الإشعار", () => {
+  const refreshFlow = providerSource.slice(
+    providerSource.indexOf("const refreshSnapshot"),
+    providerSource.indexOf("useEffect(() => {", providerSource.indexOf("const refreshSnapshot")),
+  );
+
+  assert.match(refreshFlow, /mergeSnapshotPreservingConfirmedNotificationReads/);
+  assert.doesNotMatch(refreshFlow, /markNotificationRead/);
+  assert.doesNotMatch(refreshFlow, /\.from\("notifications"\)/);
 });
 
 test("تحديد الكل كمقروء يبقى على مساره الحالي", () => {

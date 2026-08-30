@@ -224,6 +224,31 @@ export function applyReadNotificationReconciliation<
   };
 }
 
+export function mergeSnapshotPreservingConfirmedNotificationReads(
+  current: SupabaseDataSnapshot,
+  incoming: SupabaseDataSnapshot,
+): SupabaseDataSnapshot {
+  if (current.currentUser.id !== incoming.currentUser.id) return incoming;
+
+  const confirmedReadAt = new Map(
+    current.notifications
+      .filter((notification) => notification.readAt)
+      .map((notification) => [notification.id, notification.readAt] as const),
+  );
+  let preservedReadState = false;
+  const notifications = incoming.notifications.map((notification) => {
+    if (notification.readAt) return notification;
+
+    const readAt = confirmedReadAt.get(notification.id);
+    if (!readAt) return notification;
+
+    preservedReadState = true;
+    return { ...notification, readAt };
+  });
+
+  return preservedReadState ? { ...incoming, notifications } : incoming;
+}
+
 /**
  * مزود الإنتاج. لا ينسخ بيانات Supabase إلى localStorage؛ الجلسة وحدها يديرها
  * عميل Supabase، بينما كل قراءة وكتابة تمر عبر RLS ثم يعاد تحميل snapshot متسق.
@@ -283,7 +308,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     try {
       const next = await adapter.loadSnapshot();
       if (sequence === loadSequence.current) {
-        setSnapshot(next);
+        setSnapshot((current) =>
+          current
+            ? mergeSnapshotPreservingConfirmedNotificationReads(current, next)
+            : next,
+        );
         setLoadedUserId(next.currentUser.id);
         setOperationError(null);
       }
