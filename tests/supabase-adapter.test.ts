@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { Session } from "@supabase/supabase-js";
 
 import {
   createSupabaseDataAdapter,
   SupabaseValidationError,
   type MirsadSupabaseClient,
 } from "../src/data/supabase/adapter";
+import { rememberValidatedSupabaseIdentity } from "../src/data/supabase/auth";
 import type {
   DepartmentRow,
   GoalRow,
@@ -16,7 +18,11 @@ import type {
   TaskActivityEventRow,
   TaskRow,
 } from "../src/data/supabase/database";
-import { mapDatabaseTaskStatus, mapTaskStatusToDatabase } from "../src/data/supabase/mappers";
+import {
+  mapDatabaseTaskStatus,
+  mapProfileRow,
+  mapTaskStatusToDatabase,
+} from "../src/data/supabase/mappers";
 
 const now = "2026-07-14T08:00:00.000Z";
 const department: DepartmentRow = {
@@ -164,6 +170,7 @@ function readClient(options: {
       { code: string; message: string; details: string | null; hint: string | null }
     >
   >;
+  session?: Session | null;
 } = {}) {
   const tables = {
     departments: [department],
@@ -189,9 +196,17 @@ function readClient(options: {
   };
   const rpcCalls: string[] = [];
   const tableCalls: string[] = [];
+  const authCalls: string[] = [];
   const client = {
     auth: {
-      getUser: async () => ({ data: { user: { id: profile.id } }, error: null }),
+      getSession: async () => {
+        authCalls.push("getSession");
+        return { data: { session: options.session ?? null }, error: null };
+      },
+      getUser: async () => {
+        authCalls.push("getUser");
+        return { data: { user: { id: profile.id } }, error: null };
+      },
     },
     from(table: keyof typeof tables) {
       tableCalls.push(table);
@@ -244,7 +259,12 @@ function readClient(options: {
       return Promise.resolve({ data, error: null });
     },
   };
-  return { client: client as unknown as MirsadSupabaseClient, rpcCalls, tableCalls };
+  return {
+    client: client as unknown as MirsadSupabaseClient,
+    authCalls,
+    rpcCalls,
+    tableCalls,
+  };
 }
 
 test("loadSnapshot maps each Promise result to the correct collection", async () => {
@@ -289,6 +309,27 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
     "system_settings",
   ]);
   assert.deepEqual(rpcCalls, ["app_current_date"]);
+});
+
+test("loadSnapshot reuses one validated login identity before fallback profile requests", async () => {
+  const activeSession = {
+    access_token: "session-current",
+    refresh_token: "refresh-current",
+    expires_in: 3600,
+    expires_at: 1_800_000_000,
+    token_type: "bearer",
+    user: { id: profile.id },
+  } as Session;
+  const { client, authCalls, tableCalls } = readClient({ session: activeSession });
+  const authenticatedUser = mapProfileRow(profile, [department.id]);
+  rememberValidatedSupabaseIdentity(client, activeSession, authenticatedUser);
+
+  const snapshot = await createSupabaseDataAdapter(client).loadSnapshot();
+
+  assert.equal(snapshot.currentUser.id, authenticatedUser.id);
+  assert.deepEqual(authCalls, ["getSession"]);
+  assert.equal(tableCalls.filter((table) => table === "profiles").length, 1);
+  assert.equal(tableCalls.filter((table) => table === "profile_departments").length, 1);
 });
 
 test("loadSnapshot preserves the failing query operation", async () => {

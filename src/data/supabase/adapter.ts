@@ -82,6 +82,7 @@ import {
   loadSupabaseSnapshot,
   type SupabaseDataSnapshot,
 } from "./snapshot";
+import { consumeValidatedSupabaseIdentity } from "./auth";
 
 export type { SupabaseDataSnapshot } from "./snapshot";
 
@@ -352,6 +353,13 @@ export class SupabaseDataAdapter {
   }
 
   async getCurrentProfile(): Promise<User | null> {
+    const sessionResult = await this.client.auth.getSession();
+    const handedOffIdentity = consumeValidatedSupabaseIdentity(
+      this.client,
+      sessionResult.data.session,
+    );
+    if (handedOffIdentity) return handedOffIdentity;
+
     const auth = await this.client.auth.getUser();
     if (!auth.data.user) {
       if (auth.error && auth.error.name !== "AuthSessionMissingError") {
