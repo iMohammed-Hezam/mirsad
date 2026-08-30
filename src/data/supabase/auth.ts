@@ -14,7 +14,7 @@ import {
 import { shouldRefreshSessionInBackground } from "@/lib/auth-session";
 
 const PROFILE_COLUMNS =
-  "id, full_name, email, username, role, department_id, job_title, avatar_url, task_timer_enabled, is_active, last_login_at, created_at, updated_at";
+  "id, full_name, email, username, role, department_id, job_title, avatar_url, task_timer_enabled, cross_department_routing_override, direct_routing_department_ids, is_active, last_login_at, created_at, updated_at";
 
 const USER_ROLES = new Set<UserRole>([
   "super_admin",
@@ -41,6 +41,98 @@ interface SupabaseProfileRow {
   last_login_at: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface SupabaseProfileDepartmentRow {
+  department_id: string;
+}
+
+interface PendingProfileValidation {
+  userId: string;
+  accessToken: string;
+  promise: Promise<User>;
+}
+
+interface ValidatedIdentityHandoff {
+  userId: string;
+  accessToken: string;
+  user: User;
+}
+
+const pendingProfileValidations = new WeakMap<SupabaseClient, PendingProfileValidation>();
+const validatedIdentityHandoffs = new WeakMap<SupabaseClient, ValidatedIdentityHandoff>();
+
+function sessionMatches(
+  session: Session | null,
+  candidate: Pick<ValidatedIdentityHandoff, "userId" | "accessToken">,
+): boolean {
+  return Boolean(
+    session &&
+    session.user.id === candidate.userId &&
+    session.access_token === candidate.accessToken,
+  );
+}
+
+function rememberPendingProfileValidation(
+  client: SupabaseClient,
+  session: Session,
+  promise: Promise<User>,
+): void {
+  pendingProfileValidations.set(client, {
+    userId: session.user.id,
+    accessToken: session.access_token,
+    promise,
+  });
+}
+
+function takePendingProfileValidation(
+  client: SupabaseClient,
+  session: Session,
+): Promise<User> | null {
+  const pending = pendingProfileValidations.get(client);
+  if (!pending) return null;
+  pendingProfileValidations.delete(client);
+  return sessionMatches(session, pending) ? pending.promise : null;
+}
+
+function clearPendingProfileValidation(
+  client: SupabaseClient,
+  promise: Promise<User>,
+): void {
+  if (pendingProfileValidations.get(client)?.promise === promise) {
+    pendingProfileValidations.delete(client);
+  }
+}
+
+export function rememberValidatedSupabaseIdentity(
+  client: SupabaseClient,
+  session: Session,
+  user: User,
+): void {
+  if (user.id !== session.user.id) {
+    validatedIdentityHandoffs.delete(client);
+    return;
+  }
+  validatedIdentityHandoffs.set(client, {
+    userId: session.user.id,
+    accessToken: session.access_token,
+    user,
+  });
+}
+
+export function consumeValidatedSupabaseIdentity(
+  client: SupabaseClient,
+  session: Session | null,
+): User | null {
+  const handoff = validatedIdentityHandoffs.get(client);
+  if (!handoff) return null;
+  validatedIdentityHandoffs.delete(client);
+  return sessionMatches(session, handoff) ? handoff.user : null;
+}
+
+export function clearSupabaseIdentityHandoffs(client: SupabaseClient): void {
+  pendingProfileValidations.delete(client);
+  validatedIdentityHandoffs.delete(client);
 }
 
 export type SupabaseAuthErrorCode =
@@ -103,7 +195,10 @@ function requireSupabaseClient(): SupabaseClient {
   return client;
 }
 
-function mapProfile(row: SupabaseProfileRow): User {
+function mapProfile(
+  row: SupabaseProfileRow,
+  departmentIds: readonly string[] = [],
+): User {
   if (!isUserRole(row.role)) {
     throw new SupabaseAuthError(
       "دور المستخدم غير صالح. تواصل مع مدير النظام",
@@ -121,6 +216,9 @@ function mapProfile(row: SupabaseProfileRow): User {
     );
   }
 
+  const memberships = new Set(departmentIds);
+  if (row.department_id) memberships.add(row.department_id);
+
   return {
     id: row.id,
     fullName: row.full_name,
@@ -128,7 +226,7 @@ function mapProfile(row: SupabaseProfileRow): User {
     username: row.username,
     role: row.role,
     departmentId: row.department_id,
-    departmentIds: row.department_id ? [row.department_id] : [],
+    departmentIds: [...memberships],
     jobTitle: row.job_title ?? undefined,
     avatarUrl: row.avatar_url,
     taskTimerEnabled: row.task_timer_enabled,
@@ -171,11 +269,19 @@ export async function fetchActiveSupabaseProfile(
   client: SupabaseClient,
   authUserId: string,
 ): Promise<User> {
-  const { data, error } = await client
-    .from("profiles")
-    .select(PROFILE_COLUMNS)
-    .eq("id", authUserId)
-    .maybeSingle<SupabaseProfileRow>();
+  const [profileResult, membershipsResult] = await Promise.all([
+    client
+      .from("profiles")
+      .select(PROFILE_COLUMNS)
+      .eq("id", authUserId)
+      .maybeSingle<SupabaseProfileRow>(),
+    client
+      .from("profile_departments")
+      .select("department_id")
+      .eq("profile_id", authUserId),
+  ]);
+
+  const { data, error } = profileResult;
 
   if (error) {
     throw new SupabaseAuthError(
@@ -201,7 +307,37 @@ export async function fetchActiveSupabaseProfile(
     );
   }
 
-  return mapProfile(data);
+  if (membershipsResult.error) {
+    throw new SupabaseAuthError(
+      "تعذر تحميل عضويات الحساب",
+      "PROFILE_NOT_FOUND",
+      membershipsResult.error,
+    );
+  }
+
+  const departmentIds = (
+    (membershipsResult.data ?? []) as SupabaseProfileDepartmentRow[]
+  ).map((membership) => membership.department_id);
+  const user = mapProfile(data, departmentIds);
+  if (user.role !== "super_admin") return user;
+
+  const supportResult = await client
+    .from("support_access_sessions")
+    .select("id")
+    .eq("super_admin_id", user.id)
+    .is("ended_at", null)
+    .gt("expires_at", new Date().toISOString())
+    .order("started_at", { ascending: false })
+    .limit(1)
+    .maybeSingle<{ id: string }>();
+  if (supportResult.error) {
+    throw new SupabaseAuthError(
+      "تعذر التحقق من جلسة الدعم",
+      "PROFILE_NOT_FOUND",
+      supportResult.error,
+    );
+  }
+  return { ...user, supportAccessActive: Boolean(supportResult.data) };
 }
 
 export async function signInToSupabase(
@@ -218,14 +354,22 @@ export async function signInToSupabase(
     throw toArabicSignInError(error);
   }
 
+  const profilePromise = fetchActiveSupabaseProfile(client, data.user.id);
+  rememberPendingProfileValidation(client, data.session, profilePromise);
   try {
-    const user = await fetchActiveSupabaseProfile(client, data.user.id);
+    const user = await profilePromise;
+    rememberValidatedSupabaseIdentity(client, data.session, user);
     return { session: data.session, user };
   } catch (error) {
     // Do not leave a valid Auth session on the device when its application
     // profile is disabled, missing, or malformed.
+    clearSupabaseIdentityHandoffs(client);
     await client.auth.signOut({ scope: "local" });
     throw error;
+  } finally {
+    // SIGNED_IN is deferred with setTimeout below. Remove an unconsumed
+    // in-flight handoff on the next turn so it can never become a stale cache.
+    globalThis.setTimeout(() => clearPendingProfileValidation(client, profilePromise), 0);
   }
 }
 
@@ -239,6 +383,7 @@ export async function signOutFromSupabase(): Promise<void> {
       error,
     );
   }
+  clearSupabaseIdentityHandoffs(client);
 }
 
 /**
@@ -257,6 +402,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
   });
   const loadSequence = useRef(0);
   const validatedUserId = useRef<string | null>(null);
+  const activeProfileValidation = useRef<PendingProfileValidation | null>(null);
 
   const applySession = useCallback(
     async (
@@ -265,6 +411,9 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
     ): Promise<User | null> => {
       const sequence = ++loadSequence.current;
       if (!session) {
+        const client = getSupabaseBrowserClient();
+        if (client) clearSupabaseIdentityHandoffs(client);
+        activeProfileValidation.current = null;
         validatedUserId.current = null;
         setState({
           isEnabled,
@@ -293,8 +442,25 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
 
       try {
         const client = requireSupabaseClient();
-        const user = await fetchActiveSupabaseProfile(client, session.user.id);
+        const pendingProfile = takePendingProfileValidation(client, session);
+        let validation = activeProfileValidation.current;
+        if (!validation || !sessionMatches(session, validation)) {
+          validation = {
+            userId: session.user.id,
+            accessToken: session.access_token,
+            promise:
+              pendingProfile ?? fetchActiveSupabaseProfile(client, session.user.id),
+          };
+          activeProfileValidation.current = validation;
+        }
+        const user = await validation.promise;
+        if (activeProfileValidation.current === validation) {
+          activeProfileValidation.current = null;
+        }
         if (sequence !== loadSequence.current) return user;
+        if (!options.background) {
+          rememberValidatedSupabaseIdentity(client, session, user);
+        }
         validatedUserId.current = user.id;
         setState({
           isEnabled,
@@ -306,6 +472,9 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
         return user;
       } catch (error) {
         if (sequence !== loadSequence.current) return null;
+        const client = getSupabaseBrowserClient();
+        if (client) clearSupabaseIdentityHandoffs(client);
+        activeProfileValidation.current = null;
         validatedUserId.current = null;
         const message =
           error instanceof Error ? error.message : "تعذر التحقق من جلسة المستخدم";
@@ -316,7 +485,6 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           user: null,
           error: message,
         });
-        const client = getSupabaseBrowserClient();
         if (client) await client.auth.signOut({ scope: "local" });
         return null;
       }
@@ -381,6 +549,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
     return () => {
       active = false;
       loadSequence.current += 1;
+      activeProfileValidation.current = null;
       data.subscription.unsubscribe();
     };
   }, [applySession, isEnabled]);
@@ -418,6 +587,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
   const signOut = useCallback(async (): Promise<void> => {
     await signOutFromSupabase();
     loadSequence.current += 1;
+    activeProfileValidation.current = null;
     validatedUserId.current = null;
     setState({
       isEnabled,
