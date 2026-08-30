@@ -69,13 +69,13 @@ test("التحديث الأمامي يستمر في رفع حالة تحميل s
 });
 
 test("كل mutation ناجحة تطلب refreshSnapshot مرة واحدة", () => {
-  assert.equal(mutateFlow.match(/refreshSnapshot\(\)/g)?.length, 1);
+  assert.equal(mutateFlow.match(/refreshSnapshot\(\{ trigger: "mutation" \}\)/g)?.length, 1);
   assert.match(mutateFlow, /const result = await operation\(\)/);
-  assert.match(mutateFlow, /await refreshSnapshot\(\)/);
+  assert.match(mutateFlow, /await refreshSnapshot\(\{ trigger: "mutation" \}\)/);
 });
 
 test("التحديث الخلفي لا يشغل حالة التحميل العام", () => {
-  assert.match(backgroundFlow, /refreshSnapshot\(\{ background: true \}\)/);
+  assert.match(backgroundFlow, /refreshSnapshot\(\{ background: true, trigger \}\)/);
   assert.doesNotMatch(backgroundFlow, /setSnapshotLoading/);
 });
 
@@ -96,7 +96,7 @@ test("mutation refresh مع snapshot صالح يبقي مساحة العمل و�
       isRefreshing: true,
     },
   );
-  assert.equal(mutateFlow.match(/refreshSnapshot\(\)/g)?.length, 1);
+  assert.equal(mutateFlow.match(/refreshSnapshot\(\{ trigger: "mutation" \}\)/g)?.length, 1);
 });
 
 test("التحديث الخلفي مع snapshot صالح لا يشغل الحاجز الكامل", () => {
@@ -109,7 +109,7 @@ test("التحديث الخلفي مع snapshot صالح لا يشغل الحا�
       isRefreshing: false,
     },
   );
-  assert.match(backgroundFlow, /refreshSnapshot\(\{ background: true \}\)/);
+  assert.match(backgroundFlow, /refreshSnapshot\(\{ background: true, trigger \}\)/);
   assert.doesNotMatch(backgroundFlow, /setSnapshotLoading/);
 });
 

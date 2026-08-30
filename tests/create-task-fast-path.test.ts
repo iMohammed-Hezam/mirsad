@@ -48,7 +48,7 @@ test("مسار الـAdapter يحفظ كتابة المهمة ثم الإسنا�
 
 test("generic mutate يبقى مسار Full Snapshot لبقية العمليات", () => {
   assert.match(mutateFlow, /const result = await operation\(\)/);
-  assert.match(mutateFlow, /await refreshSnapshot\(\)/);
+  assert.match(mutateFlow, /await refreshSnapshot\(\{ trigger: "mutation" \}\)/);
 });
 
 test("createTask لا يستخدم mutate أو refreshSnapshot", () => {

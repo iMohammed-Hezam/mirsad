@@ -97,7 +97,7 @@ test("واجهة الإشعارات تحدث حساب الموظف في الخل
     provider.indexOf("const refreshInBackground"),
     provider.indexOf("const source: DataStore"),
   );
-  assert.match(backgroundRefresh, /setInterval\(refreshInBackground, 30_000\)/);
+  assert.match(backgroundRefresh, /setInterval\(refreshOnPoll, 30_000\)/);
   assert.doesNotMatch(backgroundRefresh, /currentUser\.role === "employee"/);
   assert.match(shell, /async function playNotificationChime/);
   assert.match(shell, /latestId !== latestNotificationIdRef\.current/);

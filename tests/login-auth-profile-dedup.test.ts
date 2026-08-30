@@ -232,7 +232,8 @@ test("INITIAL_SESSION يبقى قادرًا على التحقق من الملف 
 });
 
 test("يوثق بقاء Snapshot الأولي جزءًا من مسار الدخول", () => {
-  assert.match(snapshotSource, /const currentUser = await getCurrentProfile\(\)/);
+  assert.match(snapshotSource, /SNAPSHOT_OPERATIONS\.currentProfile/);
+  assert.match(snapshotSource, /getCurrentProfile\(\)/);
   assert.match(snapshotSource, /client\.from\("profiles"\)\.select\("\*"\)/);
   assert.match(snapshotSource, /client\.from\("profile_departments"\)\.select\("\*"\)/);
 });

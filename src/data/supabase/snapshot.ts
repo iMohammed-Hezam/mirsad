@@ -29,6 +29,10 @@ import {
   mapTaskThreadReadRow,
   mapTaskTimeEntryRow,
 } from "./mappers";
+import {
+  SNAPSHOT_OPERATIONS,
+  withSnapshotOperation,
+} from "./snapshot-diagnostics";
 
 export interface SupabaseDataSnapshot extends DataStore {
   currentUser: User;
@@ -64,7 +68,10 @@ export async function loadSupabaseSnapshot({
   mapSupportAccessSession,
   setOnHoldDatabaseValue,
 }: SupabaseSnapshotDependencies): Promise<SupabaseDataSnapshot> {
-  const currentUser = await getCurrentProfile();
+  const currentUser = await withSnapshotOperation(
+    SNAPSHOT_OPERATIONS.currentProfile,
+    getCurrentProfile(),
+  );
   if (!currentUser) throw createAuthenticationError();
 
   // تقرير الموارد البشرية مقيد في قاعدة البيانات بدوري HR ومدير المنصة.
@@ -72,8 +79,14 @@ export async function loadSupabaseSnapshot({
   // المستخدمين والأقسام المسموح بها لمسؤول النظام أو مساحة العمل.
   const hrPerformanceRequest =
     currentUser.role === "hr" || currentUser.role === "super_admin"
-      ? client.rpc("get_hr_performance_summary")
-      : Promise.resolve({ data: [], error: null });
+      ? withSnapshotOperation(
+          SNAPSHOT_OPERATIONS.hrPerformanceSummary,
+          client.rpc("get_hr_performance_summary"),
+        )
+      : withSnapshotOperation(
+          SNAPSHOT_OPERATIONS.hrPerformanceSummary,
+          Promise.resolve({ data: [], error: null }),
+        );
 
   const [
     departmentsResult,
@@ -99,85 +112,151 @@ export async function loadSupabaseSnapshot({
     settingsResult,
     currentDateResult,
   ] = await Promise.all([
-    client.from("departments").select("*").order("display_order"),
-    client.from("profiles").select("*").order("full_name"),
-    client.from("profile_departments").select("*").order("created_at"),
-    client.from("goals").select("*").order("created_at"),
-    client.from("goal_approval_events").select("*").order("created_at"),
-    client.from("goal_approvers").select("*").order("created_at"),
-    client.from("notifications").select("*").order("created_at"),
-    client.from("tasks").select("*").order("created_at"),
-    client.from("task_assignees").select("*").order("created_at"),
-    client.from("task_time_entries").select("*").order("created_at"),
-    client.from("task_time_pauses").select("*").order("created_at"),
-    client.from("task_non_completion_reports").select("*").order("created_at"),
-    client.from("task_activity_events").select("*").order("occurred_at"),
-    client.from("task_approval_events").select("*").order("created_at"),
-    client.from("task_routing_events").select("*").order("created_at"),
-    client.from("task_messages").select("*").order("created_at"),
-    client.from("task_message_mentions").select("*").order("created_at"),
-    client.from("task_thread_reads").select("*").order("last_read_at"),
-    client.from("support_access_sessions").select("*").order("started_at"),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.departments,
+      client.from("departments").select("*").order("display_order"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.profiles,
+      client.from("profiles").select("*").order("full_name"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.profileDepartments,
+      client.from("profile_departments").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.goals,
+      client.from("goals").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.goalApprovalEvents,
+      client.from("goal_approval_events").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.goalApprovers,
+      client.from("goal_approvers").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.notifications,
+      client.from("notifications").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.tasks,
+      client.from("tasks").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskAssignees,
+      client.from("task_assignees").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskTimeEntries,
+      client.from("task_time_entries").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskTimePauses,
+      client.from("task_time_pauses").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskNonCompletionReports,
+      client.from("task_non_completion_reports").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskActivityEvents,
+      client.from("task_activity_events").select("*").order("occurred_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskApprovalEvents,
+      client.from("task_approval_events").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskRoutingEvents,
+      client.from("task_routing_events").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskMessages,
+      client.from("task_messages").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskMessageMentions,
+      client.from("task_message_mentions").select("*").order("created_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.taskThreadReads,
+      client.from("task_thread_reads").select("*").order("last_read_at"),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.supportAccessSessions,
+      client.from("support_access_sessions").select("*").order("started_at"),
+    ),
     hrPerformanceRequest,
-    client
-      .from("system_settings")
-      .select("*")
-      .eq("singleton", true)
-      .limit(1)
-      .maybeSingle(),
-    client.rpc("app_current_date"),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.settings,
+      client
+        .from("system_settings")
+        .select("*")
+        .eq("singleton", true)
+        .limit(1)
+        .maybeSingle(),
+    ),
+    withSnapshotOperation(
+      SNAPSHOT_OPERATIONS.applicationDate,
+      client.rpc("app_current_date"),
+    ),
   ]);
 
-  const departmentRows = requireData("load-departments", departmentsResult);
-  const profileRows = requireData("load-profiles", profilesResult);
+  const departmentRows = requireData(SNAPSHOT_OPERATIONS.departments, departmentsResult);
+  const profileRows = requireData(SNAPSHOT_OPERATIONS.profiles, profilesResult);
   const profileDepartmentRows = membershipData(
-    "load-profile-departments",
+    SNAPSHOT_OPERATIONS.profileDepartments,
     profileDepartmentsResult,
   );
-  const goalRows = requireData("load-goals", goalsResult);
+  const goalRows = requireData(SNAPSHOT_OPERATIONS.goals, goalsResult);
   const goalApprovalEventRows = requireData(
-    "load-goal-approval-events",
+    SNAPSHOT_OPERATIONS.goalApprovalEvents,
     goalApprovalEventsResult,
   );
-  const goalApproverRows = requireData("load-goal-approvers", goalApproversResult);
-  const notificationRows = requireData("load-notifications", notificationsResult);
-  const taskRows = requireData("load-tasks", tasksResult);
-  const assigneeRows = requireData("load-task-assignees", assigneesResult);
-  const timeEntryRows = requireData("load-task-time-entries", timeEntriesResult);
-  const timePauseRows = requireData("load-task-time-pauses", timePausesResult);
+  const goalApproverRows = requireData(SNAPSHOT_OPERATIONS.goalApprovers, goalApproversResult);
+  const notificationRows = requireData(SNAPSHOT_OPERATIONS.notifications, notificationsResult);
+  const taskRows = requireData(SNAPSHOT_OPERATIONS.tasks, tasksResult);
+  const assigneeRows = requireData(SNAPSHOT_OPERATIONS.taskAssignees, assigneesResult);
+  const timeEntryRows = requireData(SNAPSHOT_OPERATIONS.taskTimeEntries, timeEntriesResult);
+  const timePauseRows = requireData(SNAPSHOT_OPERATIONS.taskTimePauses, timePausesResult);
   const nonCompletionReportRows = requireData(
-    "load-task-non-completion-reports",
+    SNAPSHOT_OPERATIONS.taskNonCompletionReports,
     nonCompletionReportsResult,
   );
   const taskActivityEventRows = requireData(
-    "load-task-activity-events",
+    SNAPSHOT_OPERATIONS.taskActivityEvents,
     taskActivityEventsResult,
   );
   const taskApprovalEventRows = requireData(
-    "load-task-approval-events",
+    SNAPSHOT_OPERATIONS.taskApprovalEvents,
     taskApprovalEventsResult,
   );
   const taskRoutingEventRows = requireData(
-    "load-task-routing-events",
+    SNAPSHOT_OPERATIONS.taskRoutingEvents,
     taskRoutingEventsResult,
   );
-  const taskMessageRows = requireData("load-task-messages", taskMessagesResult);
+  const taskMessageRows = requireData(SNAPSHOT_OPERATIONS.taskMessages, taskMessagesResult);
   const taskMessageMentionRows = requireData(
-    "load-task-message-mentions",
+    SNAPSHOT_OPERATIONS.taskMessageMentions,
     taskMessageMentionsResult,
   );
-  const taskThreadReadRows = requireData("load-task-thread-reads", taskThreadReadsResult);
+  const taskThreadReadRows = requireData(
+    SNAPSHOT_OPERATIONS.taskThreadReads,
+    taskThreadReadsResult,
+  );
   const supportAccessSessionRows = requireData(
-    "load-support-access-sessions",
+    SNAPSHOT_OPERATIONS.supportAccessSessions,
     supportAccessSessionsResult,
   );
   const hrPerformanceRows = requireData(
-    "load-hr-performance-summary",
+    SNAPSHOT_OPERATIONS.hrPerformanceSummary,
     hrPerformanceResult,
   );
-  const settingsRow = requireData("load-settings", settingsResult);
+  const settingsRow = requireData(SNAPSHOT_OPERATIONS.settings, settingsResult);
   const applicationNow = dateAtLocalNoon(
-    requireData("load-application-date", currentDateResult),
+    requireData(SNAPSHOT_OPERATIONS.applicationDate, currentDateResult),
   );
 
   if (taskRows.some((row) => row.status === "paused")) {
