@@ -41,7 +41,7 @@ function loadingState(overrides: Partial<Parameters<typeof getSupabaseLoadingSta
   });
 }
 
-test("التحميل الأولي والجلسة يمران عبر حاجز التحميل العام", () => {
+test("التحقق من الجلسة والهوية فقط يمر عبر حاجز التحميل العام", () => {
   assert.deepEqual(
     loadingState({
       authLoading: true,
@@ -49,7 +49,12 @@ test("التحميل الأولي والجلسة يمران عبر حاجز ال
       snapshotUserId: null,
       loadedUserId: null,
     }),
-    { initialLoading: true, isRefreshing: false },
+    {
+      authBootstrapReady: false,
+      fullSnapshotReady: false,
+      initialLoading: true,
+      isRefreshing: false,
+    },
   );
   assert.match(loadingFlow, /authLoading: auth\.isLoading/);
   assert.match(appShellSource, /isLoading: initialLoading/);
@@ -84,7 +89,12 @@ test("refreshSnapshot يحتفظ بالـsnapshot الحالي حتى وصول �
 test("mutation refresh مع snapshot صالح يبقي مساحة العمل ويكشف حالة refresh", () => {
   assert.deepEqual(
     loadingState({ snapshotLoading: true }),
-    { initialLoading: false, isRefreshing: true },
+    {
+      authBootstrapReady: true,
+      fullSnapshotReady: true,
+      initialLoading: false,
+      isRefreshing: true,
+    },
   );
   assert.equal(mutateFlow.match(/refreshSnapshot\(\)/g)?.length, 1);
 });
@@ -92,13 +102,18 @@ test("mutation refresh مع snapshot صالح يبقي مساحة العمل و�
 test("التحديث الخلفي مع snapshot صالح لا يشغل الحاجز الكامل", () => {
   assert.deepEqual(
     loadingState(),
-    { initialLoading: false, isRefreshing: false },
+    {
+      authBootstrapReady: true,
+      fullSnapshotReady: true,
+      initialLoading: false,
+      isRefreshing: false,
+    },
   );
   assert.match(backgroundFlow, /refreshSnapshot\(\{ background: true \}\)/);
   assert.doesNotMatch(backgroundFlow, /setSnapshotLoading/);
 });
 
-test("تغيير مستخدم الجلسة يعيد تفعيل bootstrap loader", () => {
+test("تغيير مستخدم الجلسة يبقي الهوية الجديدة ويعزل snapshot المستخدم السابق", () => {
   assert.deepEqual(
     loadingState({
       authUserId: "user-next",
@@ -106,7 +121,12 @@ test("تغيير مستخدم الجلسة يعيد تفعيل bootstrap loader"
       loadedUserId: "user-previous",
       snapshotLoading: true,
     }),
-    { initialLoading: true, isRefreshing: false },
+    {
+      authBootstrapReady: true,
+      fullSnapshotReady: false,
+      initialLoading: false,
+      isRefreshing: false,
+    },
   );
 });
 
@@ -114,11 +134,16 @@ test("فشل refresh يحتفظ بالـsnapshot الحالي ولا يعيد ا
   assert.doesNotMatch(refreshFlow, /setSnapshot\(null\)/);
   assert.deepEqual(
     loadingState({ snapshotLoading: false }),
-    { initialLoading: false, isRefreshing: false },
+    {
+      authBootstrapReady: true,
+      fullSnapshotReady: true,
+      initialLoading: false,
+      isRefreshing: false,
+    },
   );
 });
 
-test("AppShell يحجب children اعتمادًا على initialLoading فقط", () => {
+test("AppShell يحجب الهيكل اعتمادًا على auth bootstrap ويعزل children حتى اكتمال snapshot", () => {
   const loadingGateIndex = appShellSource.indexOf(
     "if (initialLoading || !isAuthenticated || !currentUser)",
   );
@@ -127,4 +152,7 @@ test("AppShell يحجب children اعتمادًا على initialLoading فقط",
   assert.ok(loadingGateIndex >= 0);
   assert.ok(shellContentIndex > loadingGateIndex);
   assert.doesNotMatch(appShellSource, /if \(isLoading \|\| !isAuthenticated/);
+  assert.match(appShellSource, /isHydrated: fullSnapshotReady/);
+  assert.match(appShellSource, /\{fullSnapshotReady \? children : dataError \?/);
+  assert.match(appShellSource, /جارٍ تحميل بيانات مساحة العمل/);
 });
