@@ -164,6 +164,8 @@ export function getSupabaseLoadingState({
   loadedUserId,
   snapshotLoading,
 }: SupabaseLoadingStateInput): {
+  authBootstrapReady: boolean;
+  fullSnapshotReady: boolean;
   initialLoading: boolean;
   isRefreshing: boolean;
 } {
@@ -174,8 +176,9 @@ export function getSupabaseLoadingState({
   );
 
   return {
-    initialLoading:
-      authLoading || Boolean(authUserId && !hasCurrentSnapshot),
+    authBootstrapReady: Boolean(authUserId && !authLoading),
+    fullSnapshotReady: hasCurrentSnapshot,
+    initialLoading: authLoading,
     isRefreshing: snapshotLoading && hasCurrentSnapshot,
   };
 }
@@ -346,14 +349,19 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return () => window.clearTimeout(timer);
   }, [auth.user?.id, refreshSnapshot]);
 
+  const currentSnapshot = useMemo(
+    () => auth.user && snapshot?.currentUser.id === auth.user.id ? snapshot : null,
+    [auth.user, snapshot],
+  );
+
   const currentUser = useMemo(() => {
     if (!auth.user) return null;
     return (
-      (snapshot?.currentUser.id === auth.user.id ? snapshot.currentUser : null) ??
-      snapshot?.users.find((user) => user.id === auth.user?.id && user.isActive) ??
+      currentSnapshot?.currentUser ??
+      currentSnapshot?.users.find((user) => user.id === auth.user?.id && user.isActive) ??
       auth.user
     );
-  }, [auth.user, snapshot]);
+  }, [auth.user, currentSnapshot]);
 
   useEffect(() => {
     if (
@@ -374,7 +382,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     };
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
-  const source: DataStore = snapshot ?? {
+  const source: DataStore = currentSnapshot ?? {
     schemaVersion: 16,
     users: [],
     departments: [],
@@ -1180,7 +1188,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const loadingState = getSupabaseLoadingState({
     authLoading: auth.isLoading,
     authUserId: auth.user?.id ?? null,
-    snapshotUserId: snapshot?.currentUser.id ?? null,
+    snapshotUserId: currentSnapshot?.currentUser.id ?? null,
     loadedUserId,
     snapshotLoading,
   });
@@ -1194,7 +1202,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   const value: DataContextValue = {
     isLoading,
-    isHydrated: !isLoading,
+    isHydrated: loadingState.fullSnapshotReady,
     error: combinedError,
     dataMode: "supabase",
     connectionStatus,

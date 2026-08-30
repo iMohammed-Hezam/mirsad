@@ -209,6 +209,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     currentUser,
     isAuthenticated,
     isLoading: initialLoading,
+    isHydrated: fullSnapshotReady,
+    error: dataError,
     logout,
     settings,
     departments,
@@ -237,6 +239,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [pageTitle, systemName]);
 
   useEffect(() => {
+    if (!fullSnapshotReady) return;
     const latestNotification = [...notifications].sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt),
     )[0];
@@ -250,7 +253,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       void playNotificationChime();
     }
     latestNotificationIdRef.current = latestId;
-  }, [notifications]);
+  }, [fullSnapshotReady, notifications]);
+
+  useEffect(() => {
+    pendingNotificationReadsRef.current.clear();
+    latestNotificationIdRef.current = null;
+    notificationSoundReadyRef.current = false;
+  }, [currentUser?.id]);
 
   const supervisorDepartment = useMemo(
     () => departments.find((department) => department.id === currentUser?.departmentId),
@@ -341,7 +350,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               : item,
           )
       : mainNav;
-  const visibleMainNav = canApproveGoals(currentUser, settings)
+  const visibleMainNav = fullSnapshotReady && canApproveGoals(currentUser, settings)
     ? roleMainNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
     : roleMainNav;
   const navigationWithTaskApprovals = (currentUser.role === "super_admin" && Boolean(activeSupportSession)) || currentUser.role === "department_supervisor"
@@ -462,8 +471,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="relative" ref={notificationMenuRef}>
               <button
                 aria-expanded={notificationOpen}
-                aria-label={`الإشعارات${unreadNotificationCount ? `، ${unreadNotificationCount} غير مقروءة` : ""}`}
-                className="focus-ring relative rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50"
+                aria-label={fullSnapshotReady
+                  ? `الإشعارات${unreadNotificationCount ? `، ${unreadNotificationCount} غير مقروءة` : ""}`
+                  : "الإشعارات، جارٍ التحميل"}
+                className="focus-ring relative rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-50"
+                disabled={!fullSnapshotReady}
                 onClick={() => {
                   setNotificationOpen((value) => !value);
                   setUserOpen(false);
@@ -607,7 +619,34 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
 
-        <main className="page-enter mx-auto w-full max-w-[1700px] p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="page-enter mx-auto w-full max-w-[1700px] p-4 sm:p-6 lg:p-8">
+          {fullSnapshotReady ? children : dataError ? (
+            <div className="mx-auto mt-10 max-w-xl rounded-2xl border border-red-100 bg-white p-8 text-center shadow-sm">
+              <span className="mx-auto grid h-12 w-12 place-items-center rounded-xl bg-red-50 text-[#D64545]">
+                <Database className="h-5 w-5" />
+              </span>
+              <h1 className="mt-4 text-lg font-black text-[#123F5D]">تعذر تحميل بيانات مساحة العمل</h1>
+              <p className="mt-2 text-xs leading-6 text-slate-500">ما زال حسابك مسجلًا بأمان. تحقق من الاتصال ثم أعد المحاولة.</p>
+              <button
+                className="focus-ring mt-5 rounded-xl bg-[#123F5D] px-5 py-2.5 text-xs font-black text-white hover:bg-[#0d334d]"
+                onClick={() => window.location.reload()}
+                type="button"
+              >
+                إعادة المحاولة
+              </button>
+            </div>
+          ) : (
+            <div aria-label="جارٍ تحميل بيانات مساحة العمل" className="animate-pulse space-y-5">
+              <div className="h-24 rounded-2xl border border-slate-100 bg-white shadow-sm" />
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                {Array.from({ length: 4 }, (_, index) => (
+                  <div className="h-32 rounded-2xl border border-slate-100 bg-white shadow-sm" key={index} />
+                ))}
+              </div>
+              <div className="h-80 rounded-2xl border border-slate-100 bg-white shadow-sm" />
+            </div>
+          )}
+        </main>
       </div>
     </div>
   );
