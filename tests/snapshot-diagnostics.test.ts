@@ -10,8 +10,9 @@ import {
   createSnapshotDiagnosticEvent,
   emitSnapshotDiagnostic,
   getInitialSnapshotTrigger,
+  serializeSnapshotDiagnostic,
   withSnapshotOperation,
-  type SnapshotDiagnosticEvent,
+  type SnapshotTrigger,
 } from "@/data/supabase/snapshot-diagnostics";
 
 const providerSource = readFileSync(
@@ -27,7 +28,7 @@ const appShellSource = readFileSync(
   "utf8",
 );
 
-function failureEvent(error: unknown, trigger = "initial" as const) {
+function failureEvent(error: unknown, trigger: SnapshotTrigger = "initial") {
   return createSnapshotDiagnosticEvent({
     attemptId: createSnapshotAttemptId(1),
     trigger,
@@ -110,28 +111,80 @@ test("الحمولة التشخيصية لا تنقل credentials أو rows أو
 });
 
 test("الـlogger يستقبل metadata الآمنة فقط ويستخدم failure channel", () => {
-  const emitted: Array<{ channel: string; event: SnapshotDiagnosticEvent }> = [];
+  const emitted: Array<{ channel: string; message: string }> = [];
   const event = failureEvent(new SupabaseAdapterError("load-goals", "generic", {
     code: "23514",
     cause: { rows: ["private"] },
   }));
   emitSnapshotDiagnostic(event, {
-    debug: (_label, payload) => emitted.push({ channel: "debug", event: payload }),
-    error: (_label, payload) => emitted.push({ channel: "error", event: payload }),
+    debug: (message) => emitted.push({ channel: "debug", message }),
+    error: (message) => emitted.push({ channel: "error", message }),
   });
 
-  assert.deepEqual(emitted, [{ channel: "error", event }]);
-  assert.deepEqual(Object.keys(event).sort(), [
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0]?.channel, "error");
+  assert.match(emitted[0]?.message ?? "", /^\[munjaz:snapshot\] \{/);
+
+  const payload = JSON.parse(
+    (emitted[0]?.message ?? "").slice("[munjaz:snapshot] ".length),
+  ) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(payload).sort(), [
     "attemptId",
     "errorClass",
-    "errorClassification",
     "errorCode",
     "loadSequence",
     "operation",
-    "status",
     "superseded",
     "trigger",
   ]);
+  assert.equal(payload.operation, "load-goals");
+  assert.equal(payload.errorCode, "23514");
+  assert.equal(payload.trigger, "initial");
+  assert.equal(Object.values(payload).every((value) => value === null || [
+    "string",
+    "number",
+    "boolean",
+  ].includes(typeof value)), true);
+});
+
+test("السطر التشخيصي JSON مسطح ولا يطبع Error object أو حقولًا حساسة", () => {
+  const rawError = Object.assign(new Error("must-not-appear"), {
+    operation: SNAPSHOT_OPERATIONS.taskMessages,
+    code: "FETCH_ERROR",
+    access_token: "must-not-appear",
+    refresh_token: "must-not-appear",
+    authorization: "must-not-appear",
+    cookie: "must-not-appear",
+    password: "must-not-appear",
+    service_role: "must-not-appear",
+    secret: "must-not-appear",
+    email: "must-not-appear@example.invalid",
+    user_id: "must-not-appear",
+    details: "must-not-appear",
+    hint: "must-not-appear",
+    cause: { rows: ["must-not-appear"] },
+  });
+  const event = failureEvent(rawError, "focus");
+  const serialized = serializeSnapshotDiagnostic(event);
+
+  assert.match(serialized, /^\[munjaz:snapshot\] \{/);
+  const payload = JSON.parse(serialized.slice("[munjaz:snapshot] ".length)) as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual(Object.keys(payload).sort(), [
+    "attemptId",
+    "errorClass",
+    "errorCode",
+    "loadSequence",
+    "operation",
+    "superseded",
+    "trigger",
+  ]);
+  assert.equal(payload.operation, "load-task-messages");
+  assert.equal(payload.errorCode, "FETCH_ERROR");
+  assert.equal(payload.trigger, "focus");
+  assert.doesNotMatch(serialized.toLowerCase(), /access_token|refresh_token|authorization|cookie|password|service_role|secret|email|user_id|details|hint|cause|must-not-appear/);
 });
 
 test("trigger classification تغطي initial وmanual retry وfocus وpoll وmutation", () => {

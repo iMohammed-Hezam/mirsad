@@ -61,8 +61,8 @@ export interface SnapshotDiagnosticEvent {
 }
 
 export interface SnapshotDiagnosticSink {
-  debug: (label: string, event: SnapshotDiagnosticEvent) => void;
-  error: (label: string, event: SnapshotDiagnosticEvent) => void;
+  debug: (message: string) => void;
+  error: (message: string) => void;
 }
 
 const SNAPSHOT_DIAGNOSTIC_LABEL = "[munjaz:snapshot]";
@@ -205,9 +205,24 @@ export function emitSnapshotDiagnostic(
   event: SnapshotDiagnosticEvent,
   sink: SnapshotDiagnosticSink = console,
 ): void {
+  const serialized = serializeSnapshotDiagnostic(event);
   if (event.status === "failure") {
-    sink.error(SNAPSHOT_DIAGNOSTIC_LABEL, event);
+    sink.error(serialized);
     return;
   }
-  sink.debug(SNAPSHOT_DIAGNOSTIC_LABEL, event);
+  sink.debug(serialized);
+}
+
+export function serializeSnapshotDiagnostic(event: SnapshotDiagnosticEvent): string {
+  const payload = {
+    attemptId: event.attemptId,
+    trigger: event.trigger,
+    operation: event.operation,
+    errorClass: event.errorClass,
+    errorCode: event.errorCode,
+    loadSequence: event.loadSequence,
+    superseded: event.superseded,
+  };
+
+  return `${SNAPSHOT_DIAGNOSTIC_LABEL} ${JSON.stringify(payload)}`;
 }
