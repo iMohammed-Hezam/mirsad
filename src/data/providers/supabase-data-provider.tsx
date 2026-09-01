@@ -42,6 +42,7 @@ import {
 } from "@/lib/employee-tasks";
 import { applyCreatedTaskMessage } from "@/lib/task-conversation-state";
 import {
+  TASK_REMINDER_COOLDOWN_MS,
   canSendTaskReminder,
   getTaskReminderCooldownRemainingMs,
   validateTaskReminderMessage,
@@ -76,6 +77,7 @@ import type {
 import { createSeedData } from "@/data/mock/seed";
 import {
   createSupabaseDataAdapter,
+  TASK_EXECUTION_ACTIVITY_EVENT_TYPES,
   type MirsadSupabaseClient,
   type PublicBranding,
   type SupabaseDataSnapshot,
@@ -249,7 +251,72 @@ export function mergeSnapshotPreservingConfirmedNotificationReads(
     return { ...notification, readAt };
   });
 
-  return preservedReadState ? { ...incoming, notifications } : incoming;
+  return {
+    ...incoming,
+    notifications: preservedReadState ? notifications : incoming.notifications,
+    // Full snapshots intentionally omit activity history. Keep only activity
+    // that a targeted consumer has already loaded for this authenticated user.
+    taskActivityEvents: current.taskActivityEvents,
+  };
+}
+
+function sortedActivityEvents(events: TaskActivityEvent[]): TaskActivityEvent[] {
+  return [...events].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+}
+
+export function replaceTaskActivityEventsForTasks<
+  T extends Pick<SupabaseDataSnapshot, "taskActivityEvents">,
+>(state: T, taskIds: readonly string[], events: TaskActivityEvent[]): T {
+  const scopedTaskIds = new Set(taskIds);
+  return {
+    ...state,
+    taskActivityEvents: sortedActivityEvents([
+      ...state.taskActivityEvents.filter((event) => !scopedTaskIds.has(event.taskId)),
+      ...events,
+    ]),
+  };
+}
+
+export function replaceTaskExecutionActivityEventsForTasks<
+  T extends Pick<SupabaseDataSnapshot, "taskActivityEvents">,
+>(state: T, taskIds: readonly string[], events: TaskActivityEvent[]): T {
+  const scopedTaskIds = new Set(taskIds);
+  const executionTypes = new Set(TASK_EXECUTION_ACTIVITY_EVENT_TYPES);
+  return {
+    ...state,
+    taskActivityEvents: sortedActivityEvents([
+      ...state.taskActivityEvents.filter(
+        (event) =>
+          !scopedTaskIds.has(event.taskId) || !executionTypes.has(event.eventType),
+      ),
+      ...events,
+    ]),
+  };
+}
+
+export function replaceRecentTaskReminderEventsForTasks<
+  T extends Pick<SupabaseDataSnapshot, "taskActivityEvents">,
+>(
+  state: T,
+  taskIds: readonly string[],
+  since: string,
+  events: TaskActivityEvent[],
+): T {
+  const scopedTaskIds = new Set(taskIds);
+  return {
+    ...state,
+    taskActivityEvents: sortedActivityEvents([
+      ...state.taskActivityEvents.filter(
+        (event) =>
+          !(
+            scopedTaskIds.has(event.taskId) &&
+            event.eventType === "reminder_sent" &&
+            event.occurredAt >= since
+          ),
+      ),
+      ...events,
+    ]),
+  };
 }
 
 /**
@@ -625,6 +692,69 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return allTasks.find((task) => task.id === id);
   }
 
+  async function loadTaskActivityEvents(taskId: string): Promise<TaskActivityEvent[]> {
+    const events = await requireAdapter().getTaskActivityEvents(taskId);
+    setSnapshot((current) =>
+      current
+        ? replaceTaskActivityEventsForTasks(current, [taskId], events)
+        : current,
+    );
+    return events;
+  }
+
+  async function loadTaskExecutionActivityEvents(
+    taskIds: readonly string[],
+  ): Promise<TaskActivityEvent[]> {
+    const scopedTaskIds = [...new Set(taskIds.filter(Boolean))];
+    if (scopedTaskIds.length === 0) return [];
+    const events = await requireAdapter().getTaskExecutionActivityEvents(scopedTaskIds);
+    setSnapshot((current) =>
+      current
+        ? replaceTaskExecutionActivityEventsForTasks(
+            current,
+            scopedTaskIds,
+            events,
+          )
+        : current,
+    );
+    return events;
+  }
+
+  async function loadRecentTaskReminderEvents(
+    taskIds: readonly string[],
+  ): Promise<TaskActivityEvent[]> {
+    const scopedTaskIds = [...new Set(taskIds.filter(Boolean))];
+    if (scopedTaskIds.length === 0) return [];
+    const since = new Date(Date.now() - TASK_REMINDER_COOLDOWN_MS).toISOString();
+    const events = await requireAdapter().getRecentTaskReminderEvents(
+      scopedTaskIds,
+      since,
+    );
+    setSnapshot((current) =>
+      current
+        ? replaceRecentTaskReminderEventsForTasks(
+            current,
+            scopedTaskIds,
+            since,
+            events,
+          )
+        : current,
+    );
+    return events;
+  }
+
+  async function mutateWithTargetedTaskActivity<T>(
+    taskId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    const result = await mutate(operation);
+    // Activity reconciliation is deliberately detached from mutation success.
+    // A local timeline failure must never turn a successful database mutation
+    // into a false operation error for the user.
+    void loadTaskActivityEvents(taskId).catch(() => undefined);
+    return result;
+  }
+
   function getUserById(id: string) {
     return allUsers.find((user) => user.id === id);
   }
@@ -906,7 +1036,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === id);
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
-    return mutate(() => requireAdapter().updateTask(id, input));
+    return mutateWithTargetedTaskActivity(id, () => requireAdapter().updateTask(id, input));
   }
 
   async function deleteTask(id: string): Promise<void> {
@@ -948,17 +1078,23 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       if (!canTaskExecutorUpdateStatus(actor, existing, status)) {
         throw new AuthorizationError();
       }
-      return mutate(() => requireAdapter().setEmployeeTaskStatus(id, status));
+      return mutateWithTargetedTaskActivity(id, () =>
+        requireAdapter().setEmployeeTaskStatus(id, status),
+      );
     }
     if (!canEditTask(actor, existing)) throw new AuthorizationError();
-    return mutate(() => requireAdapter().setTaskStatus(id, status));
+    return mutateWithTargetedTaskActivity(id, () =>
+      requireAdapter().setTaskStatus(id, status),
+    );
   }
 
   async function toggleTaskCompletion(id: string) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === id);
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
-    return mutate(() => requireAdapter().toggleTaskCompletion(id));
+    return mutateWithTargetedTaskActivity(id, () =>
+      requireAdapter().toggleTaskCompletion(id),
+    );
   }
 
   async function startTaskTimer(taskId: string) {
@@ -967,7 +1103,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().startTaskTimer(taskId));
+    return mutateWithTargetedTaskActivity(taskId, () =>
+      requireAdapter().startTaskTimer(taskId),
+    );
   }
 
   async function pauseTaskTimer(taskId: string) {
@@ -976,7 +1114,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().pauseTaskTimer(taskId));
+    return mutateWithTargetedTaskActivity(taskId, () =>
+      requireAdapter().pauseTaskTimer(taskId),
+    );
   }
 
   async function markTaskNotCompleted(taskId: string, reason: string) {
@@ -990,7 +1130,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     ) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().markTaskNotCompleted(taskId, reason));
+    return mutateWithTargetedTaskActivity(taskId, () =>
+      requireAdapter().markTaskNotCompleted(taskId, reason),
+    );
   }
 
   async function recordTaskFirstView(taskId: string) {
@@ -1246,6 +1388,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     endSupportAccess,
     getGoalById,
     getTaskById,
+    loadTaskActivityEvents,
+    loadTaskExecutionActivityEvents,
+    loadRecentTaskReminderEvents,
     getUserById,
     getDepartmentById,
     getUsersForDepartment,

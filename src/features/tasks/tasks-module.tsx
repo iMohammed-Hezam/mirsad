@@ -125,11 +125,20 @@ function activityDescription(
   return `${actorName} — ${TASK_ACTIVITY_EVENT_LABELS[event.eventType]}`;
 }
 
-function TaskActivityTimeline({ task }: { task: Task }) {
-  const { currentUser, taskActivityEvents, users } = useData();
-  const events = taskActivityEvents
-    .filter((event) => event.taskId === task.id)
-    .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+type TaskActivityLoadState = "loading" | "loaded" | "error";
+
+function TaskActivityTimeline({
+  task,
+  events,
+  loadState,
+  onRetry,
+}: {
+  task: Task;
+  events: TaskActivityEvent[];
+  loadState: TaskActivityLoadState;
+  onRetry: () => void;
+}) {
+  const { currentUser, users } = useData();
   const iconForEvent = (event: TaskActivityEvent) => {
     if (event.eventType === "assigned" || event.eventType === "unassigned") return UsersRound;
     if (event.eventType === "first_viewed") return Eye;
@@ -164,7 +173,21 @@ function TaskActivityTimeline({ task }: { task: Task }) {
         <Badge variant="outline">{events.length} أحداث</Badge>
       </CardHeader>
       <CardContent>
-        {events.length ? (
+        {loadState === "loading" ? (
+          <div className="space-y-3" aria-live="polite">
+            {[0, 1, 2].map((item) => (
+              <div key={item} className="h-16 animate-pulse rounded-xl bg-slate-100" />
+            ))}
+            <p className="text-center text-xs text-slate-400">جارٍ تحميل سجل المهمة...</p>
+          </div>
+        ) : loadState === "error" ? (
+          <div className="rounded-xl border border-red-100 bg-red-50/50 px-4 py-6 text-center">
+            <p className="text-xs font-bold text-[#D64545]">تعذر تحميل الخط الزمني لهذه المهمة.</p>
+            <Button className="mt-3" size="sm" variant="outline" onClick={onRetry}>
+              إعادة المحاولة
+            </Button>
+          </div>
+        ) : events.length ? (
           <ol className="relative space-y-0 before:absolute before:bottom-5 before:right-4 before:top-5 before:w-px before:bg-slate-200">
             {events.map((event) => {
               const Icon = iconForEvent(event);
@@ -200,12 +223,20 @@ function TaskActivityTimeline({ task }: { task: Task }) {
   );
 }
 
-function TaskExecutionSummary({ task }: { task: Task }) {
-  const { users, timeEntries, timePauses, taskActivityEvents } = useData();
+function TaskExecutionSummary({
+  task,
+  events,
+  loadState,
+}: {
+  task: Task;
+  events: TaskActivityEvent[];
+  loadState: TaskActivityLoadState;
+}) {
+  const { users, timeEntries, timePauses } = useData();
   const [now, setNow] = useState(() => new Date());
   const taskEntries = timeEntries.filter((entry) => entry.taskId === task.id);
   const taskPauses = timePauses.filter((pause) => pause.taskId === task.id);
-  const taskEvents = taskActivityEvents.filter((event) => event.taskId === task.id);
+  const taskEvents = events;
   const executions = task.assigneeIds.map((assigneeId) => ({
     assigneeId,
     snapshot: getTaskExecutionSnapshot(
@@ -235,6 +266,12 @@ function TaskExecutionSummary({ task }: { task: Task }) {
     const interval = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(interval);
   }, [shouldTick]);
+
+  if (loadState === "loading") {
+    return <div className="h-40 animate-pulse rounded-2xl border border-slate-100 bg-slate-50" />;
+  }
+
+  if (loadState === "error") return null;
 
   if (
     !task.timerEnabled &&
@@ -1292,6 +1329,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
     taskActivityEvents,
     taskApprovalEvents,
     taskRoutingEvents,
+    loadTaskActivityEvents,
     recordTaskFirstView,
     setTaskStatus,
     toggleTaskCompletion,
@@ -1299,6 +1337,17 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
     archiveTask,
   } = useData();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [activityLoadResult, setActivityLoadResult] = useState<{
+    key: string;
+    status: Exclude<TaskActivityLoadState, "loading">;
+  } | null>(null);
+  const [activityReloadKey, setActivityReloadKey] = useState(0);
+  const activityRequestKey = `${taskId}:${activityReloadKey}`;
+  const activityLoadState: TaskActivityLoadState =
+    activityLoadResult?.key === activityRequestKey
+      ? activityLoadResult.status
+      : "loading";
+  const activityLoaderRef = useRef(loadTaskActivityEvents);
   const firstViewAttemptRef = useRef<string | null>(null);
   const task = allTasks.find((item) => item.id === taskId);
   const parentTask = task?.parentTaskId
@@ -1313,18 +1362,44 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
       task.approvalStatus === "approved" &&
       task.assigneeIds.includes(currentUser.id),
   );
+  const taskEvents = taskActivityEvents
+    .filter((event) => event.taskId === taskId)
+    .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
   const hasRecordedFirstView = Boolean(
     currentUser &&
-      taskActivityEvents.some(
+      taskEvents.some(
         (event) =>
-          event.taskId === taskId &&
           event.eventType === "first_viewed" &&
           event.actorId === currentUser.id,
       ),
   );
 
   useEffect(() => {
-    if (!currentUser || !canRecordFirstView || hasRecordedFirstView) return;
+    activityLoaderRef.current = loadTaskActivityEvents;
+  }, [loadTaskActivityEvents]);
+
+  useEffect(() => {
+    let active = true;
+    const requestKey = activityRequestKey;
+    void Promise.resolve(activityLoaderRef.current(taskId))
+      .then(() => {
+        if (active) setActivityLoadResult({ key: requestKey, status: "loaded" });
+      })
+      .catch(() => {
+        if (active) setActivityLoadResult({ key: requestKey, status: "error" });
+      });
+    return () => {
+      active = false;
+    };
+  }, [activityRequestKey, taskId]);
+
+  useEffect(() => {
+    if (
+      !currentUser ||
+      activityLoadState !== "loaded" ||
+      !canRecordFirstView ||
+      hasRecordedFirstView
+    ) return;
     const attemptKey = `${taskId}:${currentUser.id}`;
     if (firstViewAttemptRef.current === attemptKey) return;
     firstViewAttemptRef.current = attemptKey;
@@ -1332,7 +1407,14 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
     void Promise.resolve(recordTaskFirstView(taskId)).catch(() => {
       firstViewAttemptRef.current = null;
     });
-  }, [canRecordFirstView, currentUser, hasRecordedFirstView, recordTaskFirstView, taskId]);
+  }, [
+    activityLoadState,
+    canRecordFirstView,
+    currentUser,
+    hasRecordedFirstView,
+    recordTaskFirstView,
+    taskId,
+  ]);
 
   if (!task) return <MissingTask />;
   const department = departments.find((item) => item.id === task.departmentId);
@@ -1454,9 +1536,22 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
           </Card> : null}
 
           {canExecuteDirectly ? <TaskTimerPanel task={task} /> : null}
-          {!awaitingApproval && !awaitingRouting && canViewExecutionSummary ? <TaskExecutionSummary task={task} /> : null}
+          {!awaitingApproval && !awaitingRouting && canViewExecutionSummary ? (
+            <TaskExecutionSummary
+              task={task}
+              events={taskEvents}
+              loadState={activityLoadState}
+            />
+          ) : null}
           {!awaitingApproval && !awaitingRouting && task.parentTaskId === null ? <TaskDelegationPanel task={task} detailTasks={childTasks} /> : null}
-          {!awaitingApproval && !awaitingRouting ? <TaskActivityTimeline task={task} /> : null}
+          {!awaitingApproval && !awaitingRouting ? (
+            <TaskActivityTimeline
+              task={task}
+              events={taskEvents}
+              loadState={activityLoadState}
+              onRetry={() => setActivityReloadKey((value) => value + 1)}
+            />
+          ) : null}
           {!awaitingApproval && !awaitingRouting ? <TaskConversation task={task} childTasks={childTasks} /> : null}
 
           {taskReports.length ? (

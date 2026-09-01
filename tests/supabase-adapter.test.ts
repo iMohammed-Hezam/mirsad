@@ -196,6 +196,12 @@ function readClient(options: {
   };
   const rpcCalls: string[] = [];
   const tableCalls: string[] = [];
+  const queryCalls: Array<{
+    table: string;
+    columns: string;
+    filters: Array<{ kind: "eq" | "in" | "gte"; column: string; value: unknown }>;
+    order: { column: string; ascending: boolean } | null;
+  }> = [];
   const authCalls: string[] = [];
   const client = {
     auth: {
@@ -210,33 +216,55 @@ function readClient(options: {
     },
     from(table: keyof typeof tables) {
       tableCalls.push(table);
-      const filters: Record<string, unknown> = {};
+      const call = {
+        table,
+        columns: "*",
+        filters: [] as Array<{
+          kind: "eq" | "in" | "gte";
+          column: string;
+          value: unknown;
+        }>,
+        order: null as { column: string; ascending: boolean } | null,
+      };
+      queryCalls.push(call);
+      const matches = (row: unknown) => call.filters.every((filter) => {
+        const rowValue = (row as Record<string, unknown>)[filter.column];
+        if (filter.kind === "eq") return rowValue === filter.value;
+        if (filter.kind === "in") return (filter.value as unknown[]).includes(rowValue);
+        return String(rowValue) >= String(filter.value);
+      });
       const query = {
-        select: () => query,
-        eq: (column: string, value: unknown) => {
-          filters[column] = value;
+        select: (columns = "*") => {
+          call.columns = columns;
           return query;
         },
-        order: () => query,
+        eq: (column: string, value: unknown) => {
+          call.filters.push({ kind: "eq", column, value });
+          return query;
+        },
+        in: (column: string, value: unknown[]) => {
+          call.filters.push({ kind: "in", column, value });
+          return query;
+        },
+        gte: (column: string, value: unknown) => {
+          call.filters.push({ kind: "gte", column, value });
+          return query;
+        },
+        order: (column: string, options?: { ascending?: boolean }) => {
+          call.order = { column, ascending: options?.ascending ?? true };
+          return query;
+        },
         limit: () => query,
         maybeSingle: async () => {
           const error = options.tableErrors?.[table] ?? null;
           if (error) return { data: null, error };
-          const rows = tables[table].filter((row) =>
-            Object.entries(filters).every(
-              ([column, value]) => (row as unknown as Record<string, unknown>)[column] === value,
-            ),
-          );
+          const rows = tables[table].filter(matches);
           return { data: rows[0] ?? null, error: null };
         },
         then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
           const error = options.tableErrors?.[table] ?? null;
           if (error) return Promise.resolve({ data: null, error }).then(resolve, reject);
-          const rows = tables[table].filter((row) =>
-            Object.entries(filters).every(
-              ([column, value]) => (row as unknown as Record<string, unknown>)[column] === value,
-            ),
-          );
+          const rows = tables[table].filter(matches);
           return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
         },
       };
@@ -264,6 +292,7 @@ function readClient(options: {
     authCalls,
     rpcCalls,
     tableCalls,
+    queryCalls,
   };
 }
 
@@ -278,7 +307,7 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
   assert.deepEqual(snapshot.notifications, []);
   assert.deepEqual(snapshot.tasks[0].assigneeIds, [profile.id]);
   assert.equal(snapshot.tasks[0].status, "on_hold");
-  assert.deepEqual(snapshot.taskActivityEvents.map((item) => item.id), [activityEvent.id]);
+  assert.deepEqual(snapshot.taskActivityEvents, []);
   assert.deepEqual(snapshot.taskMessages, []);
   assert.deepEqual(snapshot.taskThreadReads, []);
   assert.deepEqual(snapshot.taskRoutingEvents, []);
@@ -299,7 +328,6 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
     "task_time_entries",
     "task_time_pauses",
     "task_non_completion_reports",
-    "task_activity_events",
     "task_approval_events",
     "task_routing_events",
     "task_messages",
@@ -309,6 +337,61 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
     "system_settings",
   ]);
   assert.deepEqual(rpcCalls, ["app_current_date"]);
+});
+
+test("loadSnapshot excludes task activity so its failure cannot abort workspace data", async () => {
+  const { client, tableCalls } = readClient({
+    tableErrors: {
+      task_activity_events: {
+        code: "57014",
+        message: "canceling statement due to statement timeout",
+        details: null,
+        hint: null,
+      },
+    },
+  });
+
+  const snapshot = await createSupabaseDataAdapter(client).loadSnapshot();
+
+  assert.equal(snapshot.tasks.length, 1);
+  assert.deepEqual(snapshot.taskActivityEvents, []);
+  assert.equal(tableCalls.includes("task_activity_events"), false);
+});
+
+test("task activity loaders use bounded projections and consumer-specific filters", async () => {
+  const { client, queryCalls } = readClient();
+  const adapter = createSupabaseDataAdapter(client);
+
+  const detailEvents = await adapter.getTaskActivityEvents(task.id);
+  const executionEvents = await adapter.getTaskExecutionActivityEvents([task.id]);
+  const reminderEvents = await adapter.getRecentTaskReminderEvents(
+    [task.id],
+    "2026-07-14T06:00:00.000Z",
+  );
+
+  assert.equal(detailEvents[0].id, activityEvent.id);
+  assert.deepEqual(executionEvents, []);
+  assert.deepEqual(reminderEvents, []);
+
+  const activityCalls = queryCalls.filter((call) => call.table === "task_activity_events");
+  assert.equal(activityCalls.length, 3);
+  for (const call of activityCalls) {
+    assert.equal(call.columns.includes("created_at"), false);
+    assert.equal(call.columns === "*", false);
+    assert.deepEqual(call.order, { column: "occurred_at", ascending: true });
+  }
+  assert.deepEqual(activityCalls[0].filters, [
+    { kind: "eq", column: "task_id", value: task.id },
+  ]);
+  assert.deepEqual(activityCalls[1].filters.map((filter) => [filter.kind, filter.column]), [
+    ["in", "task_id"],
+    ["in", "event_type"],
+  ]);
+  assert.deepEqual(activityCalls[2].filters, [
+    { kind: "in", column: "task_id", value: [task.id] },
+    { kind: "eq", column: "event_type", value: "reminder_sent" },
+    { kind: "gte", column: "occurred_at", value: "2026-07-14T06:00:00.000Z" },
+  ]);
 });
 
 test("loadSnapshot reuses one validated login identity before fallback profile requests", async () => {

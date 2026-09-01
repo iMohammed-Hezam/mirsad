@@ -19,7 +19,6 @@ import {
   mapGoalRow,
   mapProfileRow,
   mapSystemSettingsRow,
-  mapTaskActivityEventRow,
   mapTaskApprovalEventRow,
   mapTaskMessageRows,
   mapTaskNonCompletionReportRow,
@@ -88,7 +87,6 @@ export async function loadSupabaseSnapshot({
     timeEntriesResult,
     timePausesResult,
     nonCompletionReportsResult,
-    taskActivityEventsResult,
     taskApprovalEventsResult,
     taskRoutingEventsResult,
     taskMessagesResult,
@@ -111,7 +109,6 @@ export async function loadSupabaseSnapshot({
     client.from("task_time_entries").select("*").order("created_at"),
     client.from("task_time_pauses").select("*").order("created_at"),
     client.from("task_non_completion_reports").select("*").order("created_at"),
-    client.from("task_activity_events").select("*").order("occurred_at"),
     client.from("task_approval_events").select("*").order("created_at"),
     client.from("task_routing_events").select("*").order("created_at"),
     client.from("task_messages").select("*").order("created_at"),
@@ -148,10 +145,6 @@ export async function loadSupabaseSnapshot({
   const nonCompletionReportRows = requireData(
     "load-task-non-completion-reports",
     nonCompletionReportsResult,
-  );
-  const taskActivityEventRows = requireData(
-    "load-task-activity-events",
-    taskActivityEventsResult,
   );
   const taskApprovalEventRows = requireData(
     "load-task-approval-events",
@@ -235,7 +228,9 @@ export async function loadSupabaseSnapshot({
     timeEntries: timeEntryRows.map(mapTaskTimeEntryRow),
     timePauses: timePauseRows.map(mapTaskPauseEntryRow),
     nonCompletionReports: nonCompletionReportRows.map(mapTaskNonCompletionReportRow),
-    taskActivityEvents: taskActivityEventRows.map(mapTaskActivityEventRow),
+    // Compatibility boundary: activity history is loaded by the consumer that
+    // needs it, never as part of the critical workspace snapshot.
+    taskActivityEvents: [],
     taskApprovalEvents: taskApprovalEventRows.map(mapTaskApprovalEventRow),
     taskRoutingEvents: taskRoutingEventRows.map(mapTaskRoutingEventRow),
     taskMessages: mapTaskMessageRows(taskMessageRows, taskMessageMentionRows),

@@ -110,10 +110,12 @@ test("المصالحة المستهدفة تستخدم الموارد المرت
   assert.doesNotMatch(providerCreateTaskFlow, /loadSnapshot/);
 });
 
-test("بقية Task mutations تستمر عبر المسار العام", () => {
+test("بقية Task mutations تستمر عبر المسار العام ثم تصالح النشاط بصورة منفصلة", () => {
   const updateTaskFlow = providerSource.slice(
     providerSource.indexOf("async function updateTask("),
     providerSource.indexOf("async function deleteTask("),
   );
-  assert.match(updateTaskFlow, /return mutate\(/);
+  assert.match(updateTaskFlow, /return mutateWithTargetedTaskActivity\(id/);
+  assert.match(providerSource, /const result = await mutate\(operation\)/);
+  assert.match(providerSource, /void loadTaskActivityEvents\(taskId\)\.catch/);
 });

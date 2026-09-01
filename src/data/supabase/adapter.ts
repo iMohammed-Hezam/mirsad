@@ -32,6 +32,7 @@ import type {
   ActivateReturnedTaskInput,
   Task,
   TaskActivityEvent,
+  TaskActivityEventType,
   TaskMessage,
   TaskThreadRead,
   TaskTimeEntry,
@@ -261,6 +262,18 @@ function uniqueIds(ids: readonly string[]): string[] {
   return [...new Set(ids.filter(Boolean))];
 }
 
+const TASK_ACTIVITY_EVENT_FIELDS =
+  "id,task_id,event_type,actor_id,subject_profile_id,occurred_at,metadata";
+
+export const TASK_EXECUTION_ACTIVITY_EVENT_TYPES: readonly TaskActivityEventType[] = [
+  "started",
+  "paused",
+  "resumed",
+  "completed",
+  "not_completed",
+  "reopened",
+];
+
 interface GoalPeriodInput {
   type: GoalType;
   startDate: string;
@@ -411,6 +424,51 @@ export class SupabaseDataAdapter {
         this.onHoldDatabaseValue = value;
       },
     });
+  }
+
+  async getTaskActivityEvents(taskId: string): Promise<TaskActivityEvent[]> {
+    const response = await this.client
+      .from("task_activity_events")
+      .select(TASK_ACTIVITY_EVENT_FIELDS)
+      .eq("task_id", taskId)
+      .order("occurred_at", { ascending: true });
+    return requireData("load-task-activity-events", response).map(mapTaskActivityEventRow);
+  }
+
+  async getTaskExecutionActivityEvents(
+    taskIds: readonly string[],
+  ): Promise<TaskActivityEvent[]> {
+    const scopedTaskIds = uniqueIds(taskIds);
+    if (scopedTaskIds.length === 0) return [];
+
+    const response = await this.client
+      .from("task_activity_events")
+      .select(TASK_ACTIVITY_EVENT_FIELDS)
+      .in("task_id", scopedTaskIds)
+      .in("event_type", [...TASK_EXECUTION_ACTIVITY_EVENT_TYPES])
+      .order("occurred_at", { ascending: true });
+    return requireData("load-task-execution-activity-events", response).map(
+      mapTaskActivityEventRow,
+    );
+  }
+
+  async getRecentTaskReminderEvents(
+    taskIds: readonly string[],
+    since: string,
+  ): Promise<TaskActivityEvent[]> {
+    const scopedTaskIds = uniqueIds(taskIds);
+    if (scopedTaskIds.length === 0) return [];
+
+    const response = await this.client
+      .from("task_activity_events")
+      .select(TASK_ACTIVITY_EVENT_FIELDS)
+      .in("task_id", scopedTaskIds)
+      .eq("event_type", "reminder_sent")
+      .gte("occurred_at", since)
+      .order("occurred_at", { ascending: true });
+    return requireData("load-recent-task-reminder-events", response).map(
+      mapTaskActivityEventRow,
+    );
   }
 
   async getDepartment(id: string): Promise<Department> {
