@@ -321,7 +321,18 @@ export function mapTaskNonCompletionReportRow(
   };
 }
 
-export function mapTaskActivityEventRow(row: TaskActivityEventRow): TaskActivityEvent {
+type TaskActivityEventProjection = Pick<
+  TaskActivityEventRow,
+  | "id"
+  | "task_id"
+  | "event_type"
+  | "actor_id"
+  | "subject_profile_id"
+  | "occurred_at"
+  | "metadata"
+>;
+
+export function mapTaskActivityEventRow(row: TaskActivityEventProjection): TaskActivityEvent {
   return {
     id: row.id,
     taskId: row.task_id,

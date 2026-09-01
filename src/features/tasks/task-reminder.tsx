@@ -1,7 +1,7 @@
 "use client";
 
 import { BellRing, Send } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Badge, Button, Modal, Textarea } from "@/components/ui";
@@ -37,23 +37,53 @@ export function TaskReminderButton({
     currentUser,
     users,
     taskActivityEvents,
+    loadRecentTaskReminderEvents,
     sendTaskReminder,
   } = useData();
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState<string>(TASK_REMINDER_PRESETS[0]);
   const [sending, setSending] = useState(false);
+  const [activityLoadResult, setActivityLoadResult] = useState<{
+    taskId: string;
+    status: "loaded" | "error";
+  } | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const reminderLoaderRef = useRef(loadRecentTaskReminderEvents);
   const recipients = useMemo(
     () => getTaskReminderRecipients(task, users),
     [task, users],
   );
   const visible = canSendTaskReminder(currentUser, task, users);
+  const activityState = !visible
+    ? "loaded"
+    : activityLoadResult?.taskId === task.id
+      ? activityLoadResult.status
+      : "loading";
   const latestReminder = getLatestTaskReminder(task.id, taskActivityEvents);
   const cooldownRemaining = getTaskReminderCooldownRemainingMs(
     task.id,
     taskActivityEvents,
     now,
   );
+
+  useEffect(() => {
+    reminderLoaderRef.current = loadRecentTaskReminderEvents;
+  }, [loadRecentTaskReminderEvents]);
+
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void Promise.resolve(reminderLoaderRef.current([task.id]))
+      .then(() => {
+        if (active) setActivityLoadResult({ taskId: task.id, status: "loaded" });
+      })
+      .catch(() => {
+        if (active) setActivityLoadResult({ taskId: task.id, status: "error" });
+      });
+    return () => {
+      active = false;
+    };
+  }, [task.id, visible]);
 
   useEffect(() => {
     if (!cooldownRemaining) return;
@@ -67,6 +97,7 @@ export function TaskReminderButton({
     setSending(true);
     try {
       await sendTaskReminder(task.id, message);
+      setActivityLoadResult({ taskId: task.id, status: "loaded" });
       toast.success(
         recipients.length === 1
           ? `أُرسل التنبيه إلى ${recipients[0].fullName}`
@@ -80,17 +111,23 @@ export function TaskReminderButton({
     }
   }
 
-  const buttonTitle = cooldownRemaining
-    ? `يمكن إرسال تنبيه جديد بعد ${cooldownLabel(cooldownRemaining)}`
-    : "تنبيه الموظف لمتابعة المهمة";
+  const buttonTitle = activityState === "loading"
+    ? "جارٍ التحقق من آخر تنبيه..."
+    : activityState === "error"
+      ? "تعذر تحميل آخر تنبيه؛ ستتحقق قاعدة البيانات عند الإرسال."
+      : cooldownRemaining
+        ? `يمكن إرسال تنبيه جديد بعد ${cooldownLabel(cooldownRemaining)}`
+        : "تنبيه الموظف لمتابعة المهمة";
 
   return (
     <>
       {compact ? (
         <button
           aria-label={buttonTitle}
-          className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-45"
-          disabled={cooldownRemaining > 0}
+          className={`focus-ring rounded-lg p-2 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-45 ${
+            activityState === "error" ? "text-[#D64545]" : "text-[#D99A1E]"
+          }`}
+          disabled={activityState === "loading" || cooldownRemaining > 0}
           onClick={() => setOpen(true)}
           title={buttonTitle}
           type="button"
@@ -101,11 +138,15 @@ export function TaskReminderButton({
         <Button
           variant="warning"
           leadingIcon={<BellRing className="h-4 w-4" />}
-          disabled={cooldownRemaining > 0}
+          disabled={activityState === "loading" || cooldownRemaining > 0}
           onClick={() => setOpen(true)}
           title={buttonTitle}
         >
-          {cooldownRemaining ? `تنبيه بعد ${cooldownLabel(cooldownRemaining)}` : "تنبيه الموظف"}
+          {activityState === "loading"
+            ? "جارٍ التحقق..."
+            : cooldownRemaining
+              ? `تنبيه بعد ${cooldownLabel(cooldownRemaining)}`
+              : "تنبيه الموظف"}
         </Button>
       )}
 

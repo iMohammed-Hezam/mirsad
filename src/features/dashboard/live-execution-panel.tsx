@@ -2,7 +2,7 @@
 
 import { Activity, ArrowLeft, Clock3 } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Card, CardContent, CardHeader, CardTitle } from "@/components/ui";
 import { useData } from "@/data/providers/data-provider";
 import { formatArabicDate } from "@/lib/date-utils";
@@ -13,7 +13,16 @@ import {
 } from "@/lib/task-execution";
 import { formatTrackedDuration } from "@/lib/task-timer";
 import { initials } from "@/lib/utils";
-import type { Task } from "@/types";
+import type { Task, TaskActivityEventType } from "@/types";
+
+const EXECUTION_EVENT_TYPES = new Set<TaskActivityEventType>([
+  "started",
+  "paused",
+  "resumed",
+  "completed",
+  "not_completed",
+  "reopened",
+]);
 
 function executionStatePresentation(state: TaskExecutionState) {
   if (state === "working_now") return { label: "يعمل الآن", variant: "green" as const };
@@ -32,10 +41,63 @@ export function LiveExecutionPanel({
   showDepartment?: boolean;
   description?: string;
 }) {
-  const { users, departments, timeEntries, timePauses, taskActivityEvents } = useData();
+  const {
+    users,
+    departments,
+    timeEntries,
+    timePauses,
+    taskActivityEvents,
+    loadTaskExecutionActivityEvents,
+  } = useData();
   const [now, setNow] = useState(() => new Date());
-  const rows = tasks
-    .filter((task) => ["in_progress", "overdue", "on_hold"].includes(task.status))
+  const [activityLoadResult, setActivityLoadResult] = useState<{
+    key: string;
+    status: "loaded" | "error";
+  } | null>(null);
+  const [activityReloadKey, setActivityReloadKey] = useState(0);
+  const activityLoaderRef = useRef(loadTaskExecutionActivityEvents);
+  const activeTasks = useMemo(
+    () => tasks.filter((task) => ["in_progress", "overdue", "on_hold"].includes(task.status)),
+    [tasks],
+  );
+  const activeTaskIdsKey = activeTasks.map((task) => task.id).sort().join(":");
+  const activeTaskIds = useMemo(
+    () => activeTaskIdsKey ? activeTaskIdsKey.split(":") : [],
+    [activeTaskIdsKey],
+  );
+  const activityRequestKey = `${activeTaskIdsKey}:${activityReloadKey}`;
+  const activityState = activeTaskIds.length === 0
+    ? "loaded"
+    : activityLoadResult?.key === activityRequestKey
+      ? activityLoadResult.status
+      : "loading";
+  const activeTaskIdSet = useMemo(() => new Set(activeTaskIds), [activeTaskIds]);
+  const executionActivityEvents = taskActivityEvents.filter(
+    (event) =>
+      activeTaskIdSet.has(event.taskId) && EXECUTION_EVENT_TYPES.has(event.eventType),
+  );
+
+  useEffect(() => {
+    activityLoaderRef.current = loadTaskExecutionActivityEvents;
+  }, [loadTaskExecutionActivityEvents]);
+
+  useEffect(() => {
+    let active = true;
+    if (activeTaskIds.length === 0) return;
+    const requestKey = activityRequestKey;
+    void Promise.resolve(activityLoaderRef.current(activeTaskIds))
+      .then(() => {
+        if (active) setActivityLoadResult({ key: requestKey, status: "loaded" });
+      })
+      .catch(() => {
+        if (active) setActivityLoadResult({ key: requestKey, status: "error" });
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTaskIds, activityRequestKey]);
+
+  const rows = activeTasks
     .flatMap((task) => {
       const taskRows = task.assigneeIds.map((profileId) => ({
         task,
@@ -45,7 +107,7 @@ export function LiveExecutionPanel({
           profileId,
           timeEntries,
           timePauses,
-          taskActivityEvents,
+          executionActivityEvents,
           now,
         ),
       }));
@@ -83,6 +145,40 @@ export function LiveExecutionPanel({
     const interval = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(interval);
   }, [shouldTick]);
+
+  if (activityState === "loading") {
+    return (
+      <section className="mt-6">
+        <Card className="overflow-hidden border-blue-100">
+          <CardHeader><CardTitle>التنفيذ الآن</CardTitle></CardHeader>
+          <CardContent className="space-y-3" aria-live="polite">
+            <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+            <p className="text-center text-xs text-slate-400">جارٍ تحميل حالة التنفيذ...</p>
+          </CardContent>
+        </Card>
+      </section>
+    );
+  }
+
+  if (activityState === "error") {
+    return (
+      <section className="mt-6">
+        <Card className="border-red-100">
+          <CardHeader><CardTitle>التنفيذ الآن</CardTitle></CardHeader>
+          <CardContent className="text-center">
+            <p className="text-xs font-bold text-[#D64545]">تعذر تحميل حالة التنفيذ الحية فقط.</p>
+            <button
+              className="focus-ring mt-3 rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-[#123F5D]"
+              onClick={() => setActivityReloadKey((value) => value + 1)}
+              type="button"
+            >
+              إعادة المحاولة
+            </button>
+          </CardContent>
+        </Card>
+      </section>
+    );
+  }
 
   const workingNow = rows.filter(({ snapshot }) => snapshot.state === "working_now").length;
   const withoutTimer = new Set(

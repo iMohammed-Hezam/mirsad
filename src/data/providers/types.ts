@@ -165,6 +165,13 @@ export interface TasksContext {
   allTasks: Task[];
 
   getTaskById: (id: string) => Task | undefined;
+  loadTaskActivityEvents: (taskId: string) => DataActionResult<TaskActivityEvent[]>;
+  loadTaskExecutionActivityEvents: (
+    taskIds: readonly string[],
+  ) => DataActionResult<TaskActivityEvent[]>;
+  loadRecentTaskReminderEvents: (
+    taskIds: readonly string[],
+  ) => DataActionResult<TaskActivityEvent[]>;
   createTaskMessage: (
     taskId: string,
     body: string,

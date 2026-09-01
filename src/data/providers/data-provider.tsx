@@ -1032,6 +1032,44 @@ export function DataProvider({
     return allTasks.find((task) => task.id === id);
   }
 
+  function loadTaskActivityEvents(taskId: string): TaskActivityEvent[] {
+    return taskActivityEvents
+      .filter((event) => event.taskId === taskId)
+      .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+  }
+
+  function loadTaskExecutionActivityEvents(
+    taskIds: readonly string[],
+  ): TaskActivityEvent[] {
+    const scopedTaskIds = new Set(taskIds);
+    const executionTypes = new Set<TaskActivityEvent["eventType"]>([
+      "started",
+      "paused",
+      "resumed",
+      "completed",
+      "not_completed",
+      "reopened",
+    ]);
+    return taskActivityEvents
+      .filter(
+        (event) =>
+          scopedTaskIds.has(event.taskId) && executionTypes.has(event.eventType),
+      )
+      .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+  }
+
+  function loadRecentTaskReminderEvents(
+    taskIds: readonly string[],
+  ): TaskActivityEvent[] {
+    const scopedTaskIds = new Set(taskIds);
+    return taskActivityEvents
+      .filter(
+        (event) =>
+          scopedTaskIds.has(event.taskId) && event.eventType === "reminder_sent",
+      )
+      .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+  }
+
   function getUserById(id: string): User | undefined {
     return allUsers.find((user) => user.id === id);
   }
@@ -3237,6 +3275,9 @@ export function DataProvider({
     endSupportAccess,
     getGoalById,
     getTaskById,
+    loadTaskActivityEvents,
+    loadTaskExecutionActivityEvents,
+    loadRecentTaskReminderEvents,
     getUserById,
     getDepartmentById,
     getUsersForDepartment,

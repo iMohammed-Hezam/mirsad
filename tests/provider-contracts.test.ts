@@ -92,6 +92,9 @@ const expectedDataContextMembers = [
   "endSupportAccess",
   "getGoalById",
   "getTaskById",
+  "loadTaskActivityEvents",
+  "loadTaskExecutionActivityEvents",
+  "loadRecentTaskReminderEvents",
   "getUserById",
   "getDepartmentById",
   "getUsersForDepartment",
@@ -223,6 +226,9 @@ const expectedDomainMembers = {
     "archivedTasks",
     "allTasks",
     "getTaskById",
+    "loadTaskActivityEvents",
+    "loadTaskExecutionActivityEvents",
+    "loadRecentTaskReminderEvents",
     "createTaskMessage",
     "markTaskThreadRead",
     "createTask",
@@ -319,15 +325,15 @@ test("DataContextValue المركب يحافظ على كامل العقد الح
     left.localeCompare(right),
   );
 
-  assert.equal(snapshot.length, 92);
-  assert.equal(new Set(snapshot.map(({ name }) => name)).size, 92);
+  assert.equal(snapshot.length, 95);
+  assert.equal(new Set(snapshot.map(({ name }) => name)).size, 95);
   assert.deepEqual(
     sortedSnapshot.map(({ name }) => name),
     [...expectedDataContextMembers].sort((left, right) => left.localeCompare(right)),
   );
   assert.equal(
     digest(sortedSnapshot),
-    "78dcd08969d48c1bbe2a8c63fb7b25c2b9d495da414c8f157e613ae9534d6525",
+    "4c63b91981fd44a6d4ba242f5e79f7b7797a94f00c3400aa547d858fb56b3df6",
   );
   assert.deepEqual(
     snapshot.filter(({ optional }) => optional).map(({ name }) => name),
