@@ -77,17 +77,24 @@ import type {
 import { createSeedData } from "@/data/mock/seed";
 import {
   createSupabaseDataAdapter,
+  type DashboardCoreRole,
+  type DashboardCoreSnapshot,
   TASK_EXECUTION_ACTIVITY_EVENT_TYPES,
   type MirsadSupabaseClient,
   type PublicBranding,
   type SupabaseDataSnapshot,
 } from "@/data/supabase/adapter";
+import { isDashboardCoreRole } from "@/data/supabase/dashboard-core";
 import { useSupabaseAuth } from "@/data/supabase/auth";
 import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
 } from "@/data/supabase/client";
 import { DataContext } from "./context";
+import {
+  DashboardCoreStateProvider,
+  type DashboardCoreState,
+} from "./dashboard-core-state";
 import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
 import { applyGoalFilters, applyTaskFilters } from "./filters";
 import type { DataContextValue, DataFilters, DataProviderProps } from "./types";
@@ -157,6 +164,50 @@ interface SupabaseLoadingStateInput {
   snapshotUserId: string | null;
   loadedUserId: string | null;
   snapshotLoading: boolean;
+}
+
+interface DashboardCoreLoadState {
+  status: "idle" | "pending" | "ready" | "error";
+  userId: string | null;
+  role: DashboardCoreRole | null;
+  error: string | null;
+}
+
+const EMPTY_DASHBOARD_CORE_LOAD_STATE: DashboardCoreLoadState = {
+  status: "idle",
+  userId: null,
+  role: null,
+  error: null,
+};
+
+function createCoreCompatibleStore(
+  core: DashboardCoreSnapshot | null,
+  fallbackSettings: SystemSettings,
+  publicBranding: PublicBranding | null,
+): DataStore {
+  return {
+    schemaVersion: 16,
+    users: core?.users ?? [],
+    departments: core?.departments ?? [],
+    goals: [],
+    goalApprovalEvents: [],
+    notifications: [],
+    tasks: [],
+    timeEntries: [],
+    timePauses: [],
+    nonCompletionReports: [],
+    taskActivityEvents: [],
+    taskMessages: [],
+    taskThreadReads: [],
+    taskApprovalEvents: [],
+    taskRoutingEvents: [],
+    supportAccessSessions: core?.supportAccessSessions ?? [],
+    settings:
+      core?.settings ??
+      (publicBranding
+        ? { ...fallbackSettings, ...publicBranding }
+        : fallbackSettings),
+  };
 }
 
 export function getSupabaseLoadingState({
@@ -326,12 +377,23 @@ export function replaceRecentTaskReminderEventsForTasks<
 export function SupabaseDataProvider({ children }: DataProviderProps) {
   const fallbackSettings = useMemo<SystemSettings>(() => createSeedData().settings, []);
   const auth = useSupabaseAuth();
+  const authUserRef = useRef(auth.user);
+  const authUserId = auth.user?.id ?? null;
+  const authUserRole = auth.user?.role ?? null;
   const [snapshot, setSnapshot] = useState<SupabaseDataSnapshot | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
   const [publicBranding, setPublicBranding] = useState<PublicBranding | null>(null);
+  const [dashboardCore, setDashboardCore] = useState<DashboardCoreSnapshot | null>(null);
+  const [dashboardCoreLoad, setDashboardCoreLoad] =
+    useState<DashboardCoreLoadState>(EMPTY_DASHBOARD_CORE_LOAD_STATE);
   const loadSequence = useRef(0);
+  const dashboardCoreSequence = useRef(0);
+
+  useEffect(() => {
+    authUserRef.current = auth.user;
+  }, [auth.user]);
 
   const adapterResult = useMemo(() => {
     try {
@@ -365,7 +427,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [adapter]);
 
   const refreshSnapshot = useCallback(async (
-    options: { background?: boolean } = {},
+    options: { background?: boolean; recordError?: boolean } = {},
   ): Promise<SupabaseDataSnapshot> => {
     if (!adapter) {
       throw new DataProviderError(
@@ -390,7 +452,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     } catch (error) {
       if (sequence === loadSequence.current) {
         setLoadedUserId(auth.user?.id ?? null);
-        if (!options.background) setOperationError(errorMessage(error));
+        if (!options.background || options.recordError) {
+          setOperationError(errorMessage(error));
+        }
       }
       throw error;
     } finally {
@@ -398,9 +462,76 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }, [adapter, adapterResult.error, auth.user?.id]);
 
+  const loadDashboardCore = useCallback(async (user: User): Promise<void> => {
+    if (!adapter) {
+      setDashboardCore(null);
+      setDashboardCoreLoad({
+        status: "error",
+        userId: user.id,
+        role: isDashboardCoreRole(user.role) ? user.role : null,
+        error: adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل",
+      });
+      return;
+    }
+    if (!isDashboardCoreRole(user.role)) return;
+
+    const sequence = ++dashboardCoreSequence.current;
+    setDashboardCore(null);
+    setDashboardCoreLoad({
+      status: "pending",
+      userId: user.id,
+      role: user.role,
+      error: null,
+    });
+    try {
+      const next = await adapter.loadDashboardCore(user.role, { currentUser: user });
+      if (sequence !== dashboardCoreSequence.current) return;
+      setDashboardCore(next);
+      setDashboardCoreLoad({
+        status: "ready",
+        userId: user.id,
+        role: user.role,
+        error: null,
+      });
+      setOperationError(null);
+      void refreshSnapshot({ background: true, recordError: true }).catch(
+        () => undefined,
+      );
+    } catch (error) {
+      if (sequence !== dashboardCoreSequence.current) return;
+      setDashboardCore(null);
+      setDashboardCoreLoad({
+        status: "error",
+        userId: user.id,
+        role: user.role,
+        error: errorMessage(error),
+      });
+    }
+  }, [adapter, adapterResult.error, refreshSnapshot]);
+
   useEffect(() => {
-    const authUserId = auth.user?.id ?? null;
-    if (!authUserId) {
+    const authUser = authUserRef.current;
+    if (!authUser || !isDashboardCoreRole(authUser.role)) {
+      dashboardCoreSequence.current += 1;
+      queueMicrotask(() => {
+        setDashboardCore(null);
+        setDashboardCoreLoad(EMPTY_DASHBOARD_CORE_LOAD_STATE);
+      });
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void loadDashboardCore(authUser);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      dashboardCoreSequence.current += 1;
+    };
+  }, [authUserId, authUserRole, loadDashboardCore]);
+
+  useEffect(() => {
+    const authUser = authUserRef.current;
+    if (!authUser) {
       loadSequence.current += 1;
       queueMicrotask(() => {
         setSnapshot(null);
@@ -410,15 +541,27 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       return;
     }
 
+    if (isDashboardCoreRole(authUser.role)) return;
+
     const timer = window.setTimeout(() => {
       void refreshSnapshot().catch(() => undefined);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [auth.user?.id, refreshSnapshot]);
+  }, [authUserId, authUserRole, refreshSnapshot]);
 
   const currentSnapshot = useMemo(
     () => auth.user && snapshot?.currentUser.id === auth.user.id ? snapshot : null,
     [auth.user, snapshot],
+  );
+
+  const currentDashboardCore = useMemo(
+    () =>
+      auth.user &&
+      dashboardCore?.currentUser.id === auth.user.id &&
+      dashboardCore.role === auth.user.role
+        ? dashboardCore
+        : null,
+    [auth.user, dashboardCore],
   );
 
   const currentUser = useMemo(() => {
@@ -449,27 +592,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     };
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
-  const source: DataStore = currentSnapshot ?? {
-    schemaVersion: 16,
-    users: [],
-    departments: [],
-    goals: [],
-    goalApprovalEvents: [],
-    notifications: [],
-    tasks: [],
-    timeEntries: [],
-    timePauses: [],
-    nonCompletionReports: [],
-    taskActivityEvents: [],
-    taskMessages: [],
-    taskThreadReads: [],
-    taskApprovalEvents: [],
-    taskRoutingEvents: [],
-    supportAccessSessions: [],
-    settings: publicBranding
-      ? { ...fallbackSettings, ...publicBranding }
-      : fallbackSettings,
-  };
+  const source: DataStore = currentSnapshot ?? createCoreCompatibleStore(
+    currentDashboardCore,
+    fallbackSettings,
+    publicBranding,
+  );
   const activeSupportSession = currentUser?.role === "super_admin"
     ? source.supportAccessSessions
         .filter(
@@ -674,6 +801,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }
 
   async function logout(): Promise<void> {
+    dashboardCoreSequence.current += 1;
+    setDashboardCore(null);
+    setDashboardCoreLoad(EMPTY_DASHBOARD_CORE_LOAD_STATE);
     try {
       await auth.signOut();
     } finally {
@@ -813,7 +943,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }
 
   function getAssigneePerformance(filters: DataFilters = {}) {
-    if (currentUser?.role === "hr") return snapshot?.hrPerformance ?? [];
+    if (currentUser?.role === "hr") {
+      return currentSnapshot?.hrPerformance ?? currentDashboardCore?.hrPerformance ?? [];
+    }
     return calculateAssigneePerformance(users, applyTaskFilters(allTasks, filters));
   }
 
@@ -1334,6 +1466,20 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     loadedUserId,
     snapshotLoading,
   });
+  const retryDashboardCore = useCallback(() => {
+    const user = authUserRef.current;
+    if (user && isDashboardCoreRole(user.role)) {
+      void loadDashboardCore(user);
+    }
+  }, [loadDashboardCore]);
+  const dashboardCoreState = useMemo<DashboardCoreState>(() => ({
+    enabled: Boolean(authUserRole && isDashboardCoreRole(authUserRole)),
+    status: dashboardCoreLoad.status,
+    userId: dashboardCoreLoad.userId,
+    role: dashboardCoreLoad.role,
+    error: dashboardCoreLoad.error,
+    retry: retryDashboardCore,
+  }), [authUserRole, dashboardCoreLoad, retryDashboardCore]);
   const isLoading = loadingState.initialLoading;
   const combinedError = operationError ?? auth.error ?? adapterResult.error;
   const connectionStatus = !isSupabaseConfigured()
@@ -1445,5 +1591,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     updateSettings,
   };
 
-  return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
+  return (
+    <DashboardCoreStateProvider value={dashboardCoreState}>
+      <DataContext.Provider value={value}>{children}</DataContext.Provider>
+    </DashboardCoreStateProvider>
+  );
 }

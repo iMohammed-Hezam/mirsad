@@ -7,6 +7,9 @@ export {
   SupabaseValidationError,
 } from "./adapter";
 export type {
+  DashboardCoreContext,
+  DashboardCoreRole,
+  DashboardCoreSnapshot,
   MirsadSupabaseClient,
   SupabaseAdapterFetch,
   SupabaseAdapterOptions,

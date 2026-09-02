@@ -32,6 +32,10 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useData } from "@/data/providers/data-provider";
+import {
+  getDashboardContentGate,
+  useDashboardCoreState,
+} from "@/data/providers/dashboard-core-state";
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
 import { cn, initials } from "@/lib/utils";
 import { canAccessRoute, canApproveGoals, getDefaultRouteForUser } from "@/lib/permissions";
@@ -205,6 +209,7 @@ function SidebarLink({ item, pathname, onNavigate }: { item: NavItem; pathname: 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const dashboardCoreState = useDashboardCoreState();
   const {
     currentUser,
     isAuthenticated,
@@ -328,6 +333,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       </div>
     );
   }
+
+  const contentGate = getDashboardContentGate({
+    currentUser,
+    pathname,
+    dashboardCore: dashboardCoreState,
+    fullSnapshotReady,
+    fullSnapshotError: dataError,
+  });
 
   const roleLabel = currentUser.role === "department_supervisor"
     ? `مشرف ${supervisorDepartment?.name ?? "القسم"}`
@@ -620,23 +633,42 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="page-enter mx-auto w-full max-w-[1700px] p-4 sm:p-6 lg:p-8">
-          {fullSnapshotReady ? children : dataError ? (
+          {contentGate.status === "ready" ? children : contentGate.status === "error" ? (
             <div className="mx-auto mt-10 max-w-xl rounded-2xl border border-red-100 bg-white p-8 text-center shadow-sm">
               <span className="mx-auto grid h-12 w-12 place-items-center rounded-xl bg-red-50 text-[#D64545]">
                 <Database className="h-5 w-5" />
               </span>
-              <h1 className="mt-4 text-lg font-black text-[#123F5D]">تعذر تحميل بيانات مساحة العمل</h1>
-              <p className="mt-2 text-xs leading-6 text-slate-500">ما زال حسابك مسجلًا بأمان. تحقق من الاتصال ثم أعد المحاولة.</p>
+              <h1 className="mt-4 text-lg font-black text-[#123F5D]">
+                {contentGate.source === "dashboard-core"
+                  ? "تعذر تحميل بيانات لوحة البداية"
+                  : "تعذر تحميل بيانات مساحة العمل"}
+              </h1>
+              <p className="mt-2 text-xs leading-6 text-slate-500">
+                ما زال حسابك مسجلًا بأمان. تحقق من الاتصال ثم أعد المحاولة.
+              </p>
               <button
                 className="focus-ring mt-5 rounded-xl bg-[#123F5D] px-5 py-2.5 text-xs font-black text-white hover:bg-[#0d334d]"
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  if (contentGate.source === "dashboard-core") {
+                    dashboardCoreState.retry();
+                  } else {
+                    window.location.reload();
+                  }
+                }}
                 type="button"
               >
                 إعادة المحاولة
               </button>
             </div>
           ) : (
-            <div aria-label="جارٍ تحميل بيانات مساحة العمل" className="animate-pulse space-y-5">
+            <div
+              aria-label={
+                contentGate.source === "dashboard-core"
+                  ? "جارٍ تحميل بيانات لوحة البداية"
+                  : "جارٍ تحميل بيانات مساحة العمل"
+              }
+              className="animate-pulse space-y-5"
+            >
               <div className="h-24 rounded-2xl border border-slate-100 bg-white shadow-sm" />
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {Array.from({ length: 4 }, (_, index) => (

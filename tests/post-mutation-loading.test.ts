@@ -143,7 +143,7 @@ test("فشل refresh يحتفظ بالـsnapshot الحالي ولا يعيد ا
   );
 });
 
-test("AppShell يحجب الهيكل اعتمادًا على auth bootstrap ويعزل children حتى اكتمال snapshot", () => {
+test("AppShell يحجب الهيكل اعتمادًا على auth bootstrap ويفوض جاهزية المحتوى إلى البوابة", () => {
   const loadingGateIndex = appShellSource.indexOf(
     "if (initialLoading || !isAuthenticated || !currentUser)",
   );
@@ -153,6 +153,6 @@ test("AppShell يحجب الهيكل اعتمادًا على auth bootstrap وي
   assert.ok(shellContentIndex > loadingGateIndex);
   assert.doesNotMatch(appShellSource, /if \(isLoading \|\| !isAuthenticated/);
   assert.match(appShellSource, /isHydrated: fullSnapshotReady/);
-  assert.match(appShellSource, /\{fullSnapshotReady \? children : dataError \?/);
+  assert.match(appShellSource, /contentGate\.status === "ready" \? children/);
   assert.match(appShellSource, /جارٍ تحميل بيانات مساحة العمل/);
 });
