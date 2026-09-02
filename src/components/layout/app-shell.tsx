@@ -341,6 +341,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     fullSnapshotReady,
     fullSnapshotError: dataError,
   });
+  const dashboardCoreLoadingLabel = currentUser.role === "management"
+    ? "جارٍ تحميل لوحة الإدارة"
+    : currentUser.role === "department_supervisor"
+      ? "جارٍ تحميل لوحة القسم"
+      : currentUser.role === "employee"
+        ? "جارٍ تحميل لوحة الموظف"
+        : "جارٍ تحميل بيانات لوحة البداية";
 
   const roleLabel = currentUser.role === "department_supervisor"
     ? `مشرف ${supervisorDepartment?.name ?? "القسم"}`
@@ -664,12 +671,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div
               aria-label={
                 contentGate.source === "dashboard-core"
-                  ? "جارٍ تحميل بيانات لوحة البداية"
+                  ? dashboardCoreLoadingLabel
                   : "جارٍ تحميل بيانات مساحة العمل"
               }
               className="animate-pulse space-y-5"
             >
               <div className="h-24 rounded-2xl border border-slate-100 bg-white shadow-sm" />
+              {contentGate.source === "dashboard-core" ? (
+                <p className="text-center text-xs font-bold text-slate-400">
+                  {dashboardCoreLoadingLabel}...
+                </p>
+              ) : null}
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 {Array.from({ length: 4 }, (_, index) => (
                   <div className="h-32 rounded-2xl border border-slate-100 bg-white shadow-sm" key={index} />

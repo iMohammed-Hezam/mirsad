@@ -54,7 +54,7 @@ function coreState(
   };
 }
 
-test("P3A landing route gate is role-aware and exact", () => {
+test("Dashboard core landing route gate is role-aware and exact", () => {
   assert.equal(isDashboardCoreLandingRoute(user("admin"), "/admin/users"), true);
   assert.equal(isDashboardCoreLandingRoute(user("hr"), "/hr"), true);
   assert.equal(isDashboardCoreLandingRoute(user("super_admin"), "/platform"), true);
@@ -62,9 +62,9 @@ test("P3A landing route gate is role-aware and exact", () => {
   assert.equal(isDashboardCoreLandingRoute(user("admin"), "/admin/settings"), false);
   assert.equal(isDashboardCoreLandingRoute(user("hr"), "/profile"), false);
   assert.equal(isDashboardCoreLandingRoute(user("super_admin"), "/admin/users"), false);
-  assert.equal(isDashboardCoreLandingRoute(user("management"), "/dashboard"), false);
-  assert.equal(isDashboardCoreLandingRoute(user("department_supervisor"), "/department"), false);
-  assert.equal(isDashboardCoreLandingRoute(user("employee"), "/employee"), false);
+  assert.equal(isDashboardCoreLandingRoute(user("management"), "/dashboard"), true);
+  assert.equal(isDashboardCoreLandingRoute(user("department_supervisor"), "/department"), true);
+  assert.equal(isDashboardCoreLandingRoute(user("employee"), "/employee"), true);
 });
 
 test("P3A core gate represents pending, ready, error and retry locally", () => {
@@ -140,7 +140,8 @@ test("P3A keeps a ready landing dashboard visible across background snapshot sta
   assert.equal(afterFailure.status, "ready");
   assert.equal(afterHydration.status, "ready");
   assert.equal(afterHydration.source, "dashboard-core");
-  assert.match(providerSource, /currentSnapshot \?\? createCoreCompatibleStore/);
+  assert.match(providerSource, /const source: DataStore = currentSnapshot/);
+  assert.match(providerSource, /: createCoreCompatibleStore\(/);
   assert.match(providerSource, /refreshSnapshot\(\{ background: true, recordError: true \}\)/);
 });
 
@@ -152,10 +153,14 @@ test("P3A legacy routes and unsupported roles retain the Full Snapshot gate", ()
     fullSnapshotReady: false,
     fullSnapshotError: null,
   });
-  const supervisorLanding = getDashboardContentGate({
+  const supervisorLegacy = getDashboardContentGate({
     currentUser: user("department_supervisor"),
-    pathname: "/department",
-    dashboardCore: coreState({ enabled: false, userId: null, role: null }),
+    pathname: "/tasks",
+    dashboardCore: coreState({
+      status: "ready",
+      userId: "user-department_supervisor",
+      role: "department_supervisor",
+    }),
     fullSnapshotReady: false,
     fullSnapshotError: "snapshot failed",
   });
@@ -165,7 +170,7 @@ test("P3A legacy routes and unsupported roles retain the Full Snapshot gate", ()
     status: "pending",
     error: null,
   });
-  assert.deepEqual(supervisorLanding, {
+  assert.deepEqual(supervisorLegacy, {
     source: "full-snapshot",
     status: "error",
     error: "snapshot failed",
@@ -235,4 +240,157 @@ test("P3A does not restart Core loading for same-user token refresh objects", ()
     /\}, \[authUserId, authUserRole, refreshSnapshot\]\);/,
   );
   assert.doesNotMatch(providerSource, /\}, \[auth\.user, loadDashboardCore\]\);/);
+});
+
+test("P3B operational landings render from ready core before Full Snapshot", () => {
+  const cases = [
+    ["management", "/dashboard"],
+    ["department_supervisor", "/department"],
+    ["employee", "/employee"],
+  ] as const;
+
+  for (const [role, pathname] of cases) {
+    const currentUser = user(role);
+    const ready = getDashboardContentGate({
+      currentUser,
+      pathname,
+      dashboardCore: coreState({
+        status: "ready",
+        userId: currentUser.id,
+        role,
+      }),
+      fullSnapshotReady: false,
+      fullSnapshotError: "background snapshot failed",
+    });
+    const pending = getDashboardContentGate({
+      currentUser,
+      pathname,
+      dashboardCore: coreState({
+        status: "pending",
+        userId: currentUser.id,
+        role,
+      }),
+      fullSnapshotReady: false,
+      fullSnapshotError: null,
+    });
+    const failed = getDashboardContentGate({
+      currentUser,
+      pathname,
+      dashboardCore: coreState({
+        status: "error",
+        userId: currentUser.id,
+        role,
+        error: "core failed",
+      }),
+      fullSnapshotReady: false,
+      fullSnapshotError: null,
+    });
+    assert.deepEqual(ready, {
+      source: "dashboard-core",
+      status: "ready",
+      error: null,
+    });
+    assert.equal(pending.status, "pending");
+    assert.deepEqual(failed, {
+      source: "dashboard-core",
+      status: "error",
+      error: "core failed",
+    });
+  }
+});
+
+test("P3B operational legacy routes never treat partial Core as a Full Snapshot", () => {
+  const cases = [
+    ["management", "/reports"],
+    ["department_supervisor", "/tasks"],
+    ["employee", "/my-tasks"],
+  ] as const;
+
+  for (const [role, pathname] of cases) {
+    const currentUser = user(role);
+    const gate = getDashboardContentGate({
+      currentUser,
+      pathname,
+      dashboardCore: coreState({
+        status: "ready",
+        userId: currentUser.id,
+        role,
+      }),
+      fullSnapshotReady: false,
+      fullSnapshotError: null,
+    });
+    assert.deepEqual(gate, {
+      source: "full-snapshot",
+      status: "pending",
+      error: null,
+    });
+  }
+});
+
+test("P3B isolates operational Core and secondary failures without fake landing values", () => {
+  const supervisor = user("department_supervisor", "supervisor-a");
+  const employee = user("employee", "employee-b");
+  const staleSupervisorCore = coreState({
+    status: "ready",
+    userId: supervisor.id,
+    role: "department_supervisor",
+  });
+
+  assert.equal(
+    getDashboardContentGate({
+      currentUser: employee,
+      pathname: "/employee",
+      dashboardCore: staleSupervisorCore,
+      fullSnapshotReady: false,
+      fullSnapshotError: null,
+    }).status,
+    "pending",
+  );
+  assert.equal(
+    getDashboardContentGate({
+      currentUser: user("management", "management-c"),
+      pathname: "/dashboard",
+      dashboardCore: coreState({
+        status: "ready",
+        userId: employee.id,
+        role: "employee",
+      }),
+      fullSnapshotReady: false,
+      fullSnapshotError: null,
+    }).status,
+    "pending",
+  );
+  assert.match(providerSource, /secondaryStatus: "pending"/);
+  assert.match(providerSource, /secondaryStatus: "error"/);
+  assert.match(providerSource, /loadDashboardSecondary\(next, sequence\)/);
+  assert.match(providerSource, /dashboardCore\?\.currentUser\.id === auth\.user\.id/);
+  assert.match(appShellSource, /contentGate\.status === "ready" \? children/);
+  assert.match(appShellSource, /جارٍ تحميل لوحة الإدارة/);
+  assert.match(appShellSource, /جارٍ تحميل لوحة القسم/);
+  assert.match(appShellSource, /جارٍ تحميل لوحة الموظف/);
+});
+
+test("P3B keeps notifications deferred and task execution activity targeted", () => {
+  assert.match(providerSource, /notifications: \[\]/);
+  assert.match(appShellSource, /if \(!fullSnapshotReady\) return/);
+  assert.match(providerSource, /getTaskExecutionActivityEvents\(scopedTaskIds\)/);
+  assert.match(providerSource, /getTaskExecutionTimeEntries\(scopedTaskIds\)/);
+  assert.match(providerSource, /getTaskExecutionTimePauses\(scopedTaskIds\)/);
+  assert.doesNotMatch(snapshotSource, /from\("task_activity_events"\)/);
+});
+
+test("P3B leaves established mutation and targeted detail paths in place", () => {
+  for (const operation of [
+    "createTask",
+    "startTaskTimer",
+    "pauseTaskTimer",
+    "setTaskStatus",
+    "markNotificationRead",
+    "createTaskMessage",
+    "recordTaskFirstView",
+  ]) {
+    assert.match(providerSource, new RegExp(`async function ${operation}\\b`));
+  }
+  assert.match(providerSource, /mutateWithTargetedTaskActivity/);
+  assert.match(providerSource, /loadTaskActivityEvents\(taskId\)\.catch/);
 });

@@ -13,7 +13,10 @@ export interface DashboardCoreState {
   userId: string | null;
   role: DashboardCoreRole | null;
   error: string | null;
+  secondaryStatus?: DashboardCoreStatus;
+  secondaryError?: string | null;
   retry: () => void;
+  retrySecondary?: () => void;
 }
 
 export type DashboardContentGate = {
@@ -28,7 +31,10 @@ const disabledDashboardCoreState: DashboardCoreState = {
   userId: null,
   role: null,
   error: null,
+  secondaryStatus: "idle",
+  secondaryError: null,
   retry: () => undefined,
+  retrySecondary: () => undefined,
 };
 
 const DashboardCoreStateContext = createContext<DashboardCoreState>(
@@ -60,7 +66,10 @@ export function isDashboardCoreLandingRoute(
   return (
     (user.role === "admin" && pathname === "/admin/users") ||
     (user.role === "hr" && pathname === "/hr") ||
-    (user.role === "super_admin" && pathname === "/platform")
+    (user.role === "super_admin" && pathname === "/platform") ||
+    (user.role === "management" && pathname === "/dashboard") ||
+    (user.role === "department_supervisor" && pathname === "/department") ||
+    (user.role === "employee" && pathname === "/employee")
   );
 }
 

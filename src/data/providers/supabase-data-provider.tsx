@@ -84,7 +84,10 @@ import {
   type PublicBranding,
   type SupabaseDataSnapshot,
 } from "@/data/supabase/adapter";
-import { isDashboardCoreRole } from "@/data/supabase/dashboard-core";
+import {
+  isDashboardCoreRole,
+  isOperationalDashboardCoreRole,
+} from "@/data/supabase/dashboard-core";
 import { useSupabaseAuth } from "@/data/supabase/auth";
 import {
   getSupabaseBrowserClient,
@@ -171,6 +174,8 @@ interface DashboardCoreLoadState {
   userId: string | null;
   role: DashboardCoreRole | null;
   error: string | null;
+  secondaryStatus: "idle" | "pending" | "ready" | "error";
+  secondaryError: string | null;
 }
 
 const EMPTY_DASHBOARD_CORE_LOAD_STATE: DashboardCoreLoadState = {
@@ -178,6 +183,8 @@ const EMPTY_DASHBOARD_CORE_LOAD_STATE: DashboardCoreLoadState = {
   userId: null,
   role: null,
   error: null,
+  secondaryStatus: "idle",
+  secondaryError: null,
 };
 
 function createCoreCompatibleStore(
@@ -189,14 +196,14 @@ function createCoreCompatibleStore(
     schemaVersion: 16,
     users: core?.users ?? [],
     departments: core?.departments ?? [],
-    goals: [],
+    goals: core?.goals ?? [],
     goalApprovalEvents: [],
     notifications: [],
-    tasks: [],
-    timeEntries: [],
-    timePauses: [],
-    nonCompletionReports: [],
-    taskActivityEvents: [],
+    tasks: core?.tasks ?? [],
+    timeEntries: core?.timeEntries ?? [],
+    timePauses: core?.timePauses ?? [],
+    nonCompletionReports: core?.nonCompletionReports ?? [],
+    taskActivityEvents: core?.taskActivityEvents ?? [],
     taskMessages: [],
     taskThreadReads: [],
     taskApprovalEvents: [],
@@ -250,6 +257,18 @@ export function applyRecordedTaskFirstView<
 
 function upsertById<T extends { id: string }>(items: T[], item: T): T[] {
   return [...items.filter((candidate) => candidate.id !== item.id), item];
+}
+
+function replaceTaskScopedItems<T extends { taskId: string }>(
+  current: readonly T[],
+  taskIds: readonly string[],
+  items: readonly T[],
+): T[] {
+  const scopedTaskIds = new Set(taskIds);
+  return [
+    ...current.filter((item) => !scopedTaskIds.has(item.taskId)),
+    ...items,
+  ];
 }
 
 export function applyCreatedTaskReconciliation<
@@ -462,6 +481,55 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }, [adapter, adapterResult.error, auth.user?.id]);
 
+  const loadDashboardSecondary = useCallback(async (
+    core: DashboardCoreSnapshot,
+    sequence: number,
+  ): Promise<void> => {
+    if (
+      !adapter ||
+      (core.role !== "management" && core.role !== "department_supervisor")
+    ) return;
+    const taskIds = core.tasks.map((task) => task.id);
+    setDashboardCoreLoad((current) =>
+      current.userId === core.currentUser.id && current.role === core.role
+        ? {
+            ...current,
+            secondaryStatus: "pending",
+            secondaryError: null,
+          }
+        : current,
+    );
+    try {
+      const reports = await adapter.getTaskNonCompletionReports(taskIds);
+      if (sequence !== dashboardCoreSequence.current) return;
+      setDashboardCore((current) =>
+        current?.currentUser.id === core.currentUser.id && current.role === core.role
+          ? { ...current, nonCompletionReports: reports }
+          : current,
+      );
+      setDashboardCoreLoad((current) =>
+        current.userId === core.currentUser.id && current.role === core.role
+          ? {
+              ...current,
+              secondaryStatus: "ready",
+              secondaryError: null,
+            }
+          : current,
+      );
+    } catch (error) {
+      if (sequence !== dashboardCoreSequence.current) return;
+      setDashboardCoreLoad((current) =>
+        current.userId === core.currentUser.id && current.role === core.role
+          ? {
+              ...current,
+              secondaryStatus: "error",
+              secondaryError: errorMessage(error),
+            }
+          : current,
+      );
+    }
+  }, [adapter]);
+
   const loadDashboardCore = useCallback(async (user: User): Promise<void> => {
     if (!adapter) {
       setDashboardCore(null);
@@ -470,6 +538,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         userId: user.id,
         role: isDashboardCoreRole(user.role) ? user.role : null,
         error: adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل",
+        secondaryStatus: "idle",
+        secondaryError: null,
       });
       return;
     }
@@ -482,6 +552,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       userId: user.id,
       role: user.role,
       error: null,
+      secondaryStatus: "idle",
+      secondaryError: null,
     });
     try {
       const next = await adapter.loadDashboardCore(user.role, { currentUser: user });
@@ -492,8 +564,18 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         userId: user.id,
         role: user.role,
         error: null,
+        secondaryStatus:
+          user.role === "management" || user.role === "department_supervisor"
+            ? "pending"
+            : isOperationalDashboardCoreRole(user.role)
+              ? "ready"
+              : "idle",
+        secondaryError: null,
       });
       setOperationError(null);
+      if (user.role === "management" || user.role === "department_supervisor") {
+        void loadDashboardSecondary(next, sequence);
+      }
       void refreshSnapshot({ background: true, recordError: true }).catch(
         () => undefined,
       );
@@ -505,9 +587,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         userId: user.id,
         role: user.role,
         error: errorMessage(error),
+        secondaryStatus: "idle",
+        secondaryError: null,
       });
     }
-  }, [adapter, adapterResult.error, refreshSnapshot]);
+  }, [adapter, adapterResult.error, loadDashboardSecondary, refreshSnapshot]);
 
   useEffect(() => {
     const authUser = authUserRef.current;
@@ -592,11 +676,19 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     };
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
-  const source: DataStore = currentSnapshot ?? createCoreCompatibleStore(
-    currentDashboardCore,
-    fallbackSettings,
-    publicBranding,
-  );
+  const source: DataStore = currentSnapshot
+    ? currentDashboardCore?.taskActivityEvents.length
+      ? replaceTaskActivityEventsForTasks(
+          currentSnapshot,
+          currentDashboardCore.taskActivityEvents.map((event) => event.taskId),
+          currentDashboardCore.taskActivityEvents,
+        )
+      : currentSnapshot
+    : createCoreCompatibleStore(
+        currentDashboardCore,
+        fallbackSettings,
+        publicBranding,
+      );
   const activeSupportSession = currentUser?.role === "super_admin"
     ? source.supportAccessSessions
         .filter(
@@ -837,14 +929,52 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   ): Promise<TaskActivityEvent[]> {
     const scopedTaskIds = [...new Set(taskIds.filter(Boolean))];
     if (scopedTaskIds.length === 0) return [];
-    const events = await requireAdapter().getTaskExecutionActivityEvents(scopedTaskIds);
+    const dataAdapter = requireAdapter();
+    const [events, entries, pauses] = await Promise.all([
+      dataAdapter.getTaskExecutionActivityEvents(scopedTaskIds),
+      dataAdapter.getTaskExecutionTimeEntries(scopedTaskIds),
+      dataAdapter.getTaskExecutionTimePauses(scopedTaskIds),
+    ]);
+    setDashboardCore((current) =>
+      current && isOperationalDashboardCoreRole(current.role)
+        ? {
+            ...replaceTaskExecutionActivityEventsForTasks(
+              current,
+              scopedTaskIds,
+              events,
+            ),
+            timeEntries: replaceTaskScopedItems(
+              current.timeEntries,
+              scopedTaskIds,
+              entries,
+            ),
+            timePauses: replaceTaskScopedItems(
+              current.timePauses,
+              scopedTaskIds,
+              pauses,
+            ),
+          }
+        : current,
+    );
     setSnapshot((current) =>
       current
-        ? replaceTaskExecutionActivityEventsForTasks(
-            current,
-            scopedTaskIds,
-            events,
-          )
+        ? {
+            ...replaceTaskExecutionActivityEventsForTasks(
+              current,
+              scopedTaskIds,
+              events,
+            ),
+            timeEntries: replaceTaskScopedItems(
+              current.timeEntries,
+              scopedTaskIds,
+              entries,
+            ),
+            timePauses: replaceTaskScopedItems(
+              current.timePauses,
+              scopedTaskIds,
+              pauses,
+            ),
+          }
         : current,
     );
     return events;
@@ -1472,14 +1602,30 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       void loadDashboardCore(user);
     }
   }, [loadDashboardCore]);
+  const retryDashboardSecondary = useCallback(() => {
+    if (currentDashboardCore) {
+      void loadDashboardSecondary(
+        currentDashboardCore,
+        dashboardCoreSequence.current,
+      );
+    }
+  }, [currentDashboardCore, loadDashboardSecondary]);
   const dashboardCoreState = useMemo<DashboardCoreState>(() => ({
     enabled: Boolean(authUserRole && isDashboardCoreRole(authUserRole)),
     status: dashboardCoreLoad.status,
     userId: dashboardCoreLoad.userId,
     role: dashboardCoreLoad.role,
     error: dashboardCoreLoad.error,
+    secondaryStatus: dashboardCoreLoad.secondaryStatus,
+    secondaryError: dashboardCoreLoad.secondaryError,
     retry: retryDashboardCore,
-  }), [authUserRole, dashboardCoreLoad, retryDashboardCore]);
+    retrySecondary: retryDashboardSecondary,
+  }), [
+    authUserRole,
+    dashboardCoreLoad,
+    retryDashboardCore,
+    retryDashboardSecondary,
+  ]);
   const isLoading = loadingState.initialLoading;
   const combinedError = operationError ?? auth.error ?? adapterResult.error;
   const connectionStatus = !isSupabaseConfigured()

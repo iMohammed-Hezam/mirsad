@@ -34,6 +34,8 @@ import type {
   TaskActivityEvent,
   TaskActivityEventType,
   TaskMessage,
+  TaskNonCompletionReport,
+  TaskPauseEntry,
   TaskThreadRead,
   TaskTimeEntry,
   TaskStatus,
@@ -65,6 +67,8 @@ import type {
   TaskRow,
   TaskUpdate,
   TaskTimeEntryRow,
+  TaskPauseEntryRow,
+  TaskNonCompletionReportRow,
 } from "./database";
 import {
   mapAppNotificationRow,
@@ -75,6 +79,8 @@ import {
   mapTaskRow,
   mapTaskActivityEventRow,
   mapTaskMessageRows,
+  mapTaskNonCompletionReportRow,
+  mapTaskPauseEntryRow,
   mapTaskTimeEntryRow,
   mapTaskThreadReadRow,
   mapTaskStatusToDatabase,
@@ -447,6 +453,7 @@ export class SupabaseDataAdapter {
       context,
       requireData,
       membershipData,
+      dateAtLocalNoon,
       mapSupportAccessSession,
       createRoleMismatchError: () =>
         new SupabaseValidationError(
@@ -479,6 +486,51 @@ export class SupabaseDataAdapter {
       .order("occurred_at", { ascending: true });
     return requireData("load-task-execution-activity-events", response).map(
       mapTaskActivityEventRow,
+    );
+  }
+
+  async getTaskExecutionTimeEntries(
+    taskIds: readonly string[],
+  ): Promise<TaskTimeEntry[]> {
+    const scopedTaskIds = uniqueIds(taskIds);
+    if (scopedTaskIds.length === 0) return [];
+    const response = await this.client
+      .from("task_time_entries")
+      .select("*")
+      .in("task_id", scopedTaskIds)
+      .order("created_at", { ascending: true });
+    return requireData("load-task-execution-time-entries", response).map(
+      (row: TaskTimeEntryRow) => mapTaskTimeEntryRow(row),
+    );
+  }
+
+  async getTaskExecutionTimePauses(
+    taskIds: readonly string[],
+  ): Promise<TaskPauseEntry[]> {
+    const scopedTaskIds = uniqueIds(taskIds);
+    if (scopedTaskIds.length === 0) return [];
+    const response = await this.client
+      .from("task_time_pauses")
+      .select("*")
+      .in("task_id", scopedTaskIds)
+      .order("created_at", { ascending: true });
+    return requireData("load-task-execution-time-pauses", response).map(
+      (row: TaskPauseEntryRow) => mapTaskPauseEntryRow(row),
+    );
+  }
+
+  async getTaskNonCompletionReports(
+    taskIds: readonly string[],
+  ): Promise<TaskNonCompletionReport[]> {
+    const scopedTaskIds = uniqueIds(taskIds);
+    if (scopedTaskIds.length === 0) return [];
+    const response = await this.client
+      .from("task_non_completion_reports")
+      .select("*")
+      .in("task_id", scopedTaskIds)
+      .order("created_at", { ascending: false });
+    return requireData("load-task-non-completion-reports", response).map(
+      (row: TaskNonCompletionReportRow) => mapTaskNonCompletionReportRow(row),
     );
   }
 
