@@ -88,7 +88,7 @@ test("Login P2: Snapshot المؤجل يبقي الهيكل مرئيًا ويع�
 
   assert.equal(loadingState({ snapshotUserId: resolvedSnapshotUserId }).initialLoading, false);
   assert.equal(loadingState({ snapshotUserId: resolvedSnapshotUserId }).fullSnapshotReady, false);
-  assert.match(appShellSource, /\{fullSnapshotReady \? children : dataError \?/);
+  assert.match(appShellSource, /contentGate\.status === "ready" \? children/);
   assert.match(appShellSource, /جارٍ تحميل بيانات مساحة العمل/);
   assert.doesNotMatch(appShellSource, /fullSnapshotReady \|\| !isAuthenticated/);
 

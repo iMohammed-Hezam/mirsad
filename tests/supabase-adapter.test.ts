@@ -23,6 +23,7 @@ import {
   mapProfileRow,
   mapTaskStatusToDatabase,
 } from "../src/data/supabase/mappers";
+import { isDashboardCoreRole } from "../src/data/supabase/dashboard-core";
 
 const now = "2026-07-14T08:00:00.000Z";
 const department: DepartmentRow = {
@@ -337,6 +338,84 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
     "system_settings",
   ]);
   assert.deepEqual(rpcCalls, ["app_current_date"]);
+});
+
+test("Admin dashboard core loads only its five landing collections", async () => {
+  const { client, rpcCalls, tableCalls } = readClient();
+  const currentUser = mapProfileRow({ ...profile, role: "admin" }, [department.id]);
+
+  const core = await createSupabaseDataAdapter(client).loadDashboardCore("admin", {
+    currentUser,
+  });
+
+  assert.equal(core.role, "admin");
+  assert.deepEqual(core.users.map((item) => item.id), [profile.id]);
+  assert.deepEqual(core.departments.map((item) => item.id), [department.id]);
+  assert.equal(core.settings?.systemName, settings.system_name);
+  assert.deepEqual(core.hrPerformance, []);
+  assert.deepEqual(core.supportAccessSessions, []);
+  assert.deepEqual(tableCalls, [
+    "profiles",
+    "profile_departments",
+    "departments",
+    "system_settings",
+    "goal_approvers",
+  ]);
+  assert.deepEqual(rpcCalls, []);
+});
+
+test("HR dashboard core loads performance without operational collections", async () => {
+  const { client, rpcCalls, tableCalls } = readClient();
+  const currentUser = mapProfileRow({ ...profile, role: "hr" }, [department.id]);
+
+  const core = await createSupabaseDataAdapter(client).loadDashboardCore("hr", {
+    currentUser,
+  });
+
+  assert.equal(core.role, "hr");
+  assert.equal(core.settings, null);
+  assert.deepEqual(core.supportAccessSessions, []);
+  assert.deepEqual(tableCalls, ["profiles", "profile_departments", "departments"]);
+  assert.deepEqual(rpcCalls, ["get_hr_performance_summary"]);
+});
+
+test("Super Admin dashboard core excludes HR and operational requests", async () => {
+  const { client, rpcCalls, tableCalls } = readClient();
+  const currentUser = mapProfileRow(
+    { ...profile, role: "super_admin" },
+    [department.id],
+  );
+
+  const core = await createSupabaseDataAdapter(client).loadDashboardCore(
+    "super_admin",
+    { currentUser },
+  );
+
+  assert.equal(core.role, "super_admin");
+  assert.equal(core.settings, null);
+  assert.deepEqual(core.hrPerformance, []);
+  assert.deepEqual(tableCalls, [
+    "profiles",
+    "departments",
+    "support_access_sessions",
+  ]);
+  assert.deepEqual(rpcCalls, []);
+});
+
+test("P3A dashboard core is limited to lightweight roles and verified role context", async () => {
+  assert.equal(isDashboardCoreRole("admin"), true);
+  assert.equal(isDashboardCoreRole("hr"), true);
+  assert.equal(isDashboardCoreRole("super_admin"), true);
+  assert.equal(isDashboardCoreRole("management"), false);
+  assert.equal(isDashboardCoreRole("department_supervisor"), false);
+  assert.equal(isDashboardCoreRole("employee"), false);
+
+  const { client } = readClient();
+  const currentUser = mapProfileRow({ ...profile, role: "hr" }, [department.id]);
+  await assert.rejects(
+    createSupabaseDataAdapter(client).loadDashboardCore("admin", { currentUser }),
+    /هوية المستخدم لا تطابق دور لوحة البداية/,
+  );
 });
 
 test("loadSnapshot excludes task activity so its failure cannot abort workspace data", async () => {

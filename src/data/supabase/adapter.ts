@@ -83,9 +83,20 @@ import {
   loadSupabaseSnapshot,
   type SupabaseDataSnapshot,
 } from "./snapshot";
+import {
+  loadSupabaseDashboardCore,
+  type DashboardCoreContext,
+  type DashboardCoreRole,
+  type DashboardCoreSnapshot,
+} from "./dashboard-core";
 import { consumeValidatedSupabaseIdentity } from "./auth";
 
 export type { SupabaseDataSnapshot } from "./snapshot";
+export type {
+  DashboardCoreContext,
+  DashboardCoreRole,
+  DashboardCoreSnapshot,
+} from "./dashboard-core";
 
 export type MirsadSupabaseClient = SupabaseClient<Database>;
 
@@ -423,6 +434,25 @@ export class SupabaseDataAdapter {
       setOnHoldDatabaseValue: (value) => {
         this.onHoldDatabaseValue = value;
       },
+    });
+  }
+
+  async loadDashboardCore(
+    role: DashboardCoreRole,
+    context: DashboardCoreContext,
+  ): Promise<DashboardCoreSnapshot> {
+    return loadSupabaseDashboardCore({
+      client: this.client,
+      role,
+      context,
+      requireData,
+      membershipData,
+      mapSupportAccessSession,
+      createRoleMismatchError: () =>
+        new SupabaseValidationError(
+          "load-dashboard-core",
+          "هوية المستخدم لا تطابق دور لوحة البداية.",
+        ),
     });
   }
 
