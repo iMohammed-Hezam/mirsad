@@ -169,7 +169,8 @@ test("Login P2: المسار الافتراضي والتنقل المحمي يع
 
 test("Login P2: Full Snapshot باقٍ ويستمر بعد bootstrap دون تغيير الاستعلامات", () => {
   assert.match(providerSource, /const next = await adapter\.loadSnapshot\(\)/);
-  assert.match(providerSource, /void refreshSnapshot\(\)\.catch\(\(\) => undefined\)/);
+  assert.match(providerSource, /trigger: getInitialSnapshotTrigger\(navigationEntry\?\.type\)/);
+  assert.match(providerSource, /\}\)\.catch\(\(\) => undefined\)/);
   assert.match(providerSource, /isHydrated: loadingState\.fullSnapshotReady/);
   assert.match(providerSource, /isLoading,\n\s+isHydrated/);
 });

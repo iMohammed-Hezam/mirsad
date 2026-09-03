@@ -141,7 +141,7 @@ test("P3A keeps a ready landing dashboard visible across background snapshot sta
   assert.equal(afterHydration.status, "ready");
   assert.equal(afterHydration.source, "dashboard-core");
   assert.match(providerSource, /currentSnapshot \?\? createCoreCompatibleStore/);
-  assert.match(providerSource, /refreshSnapshot\(\{ background: true, recordError: true \}\)/);
+  assert.match(providerSource, /recordError: true,\n\s+trigger: "core-background"/);
 });
 
 test("P3A legacy routes and unsupported roles retain the Full Snapshot gate", () => {

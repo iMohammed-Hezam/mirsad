@@ -90,6 +90,13 @@ import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
 } from "@/data/supabase/client";
+import {
+  createSnapshotAttemptId,
+  createSnapshotDiagnosticEvent,
+  emitSnapshotDiagnostic,
+  getInitialSnapshotTrigger,
+  type SnapshotTrigger,
+} from "@/data/supabase/snapshot-diagnostics";
 import { DataContext } from "./context";
 import {
   DashboardCoreStateProvider,
@@ -427,7 +434,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [adapter]);
 
   const refreshSnapshot = useCallback(async (
-    options: { background?: boolean; recordError?: boolean } = {},
+    options: {
+      background?: boolean;
+      recordError?: boolean;
+      trigger: SnapshotTrigger;
+    },
   ): Promise<SupabaseDataSnapshot> => {
     if (!adapter) {
       throw new DataProviderError(
@@ -436,10 +447,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
 
     const sequence = ++loadSequence.current;
+    const attemptId = createSnapshotAttemptId(sequence);
     if (!options.background) setSnapshotLoading(true);
     try {
       const next = await adapter.loadSnapshot();
-      if (sequence === loadSequence.current) {
+      const superseded = sequence !== loadSequence.current;
+      if (!superseded) {
         setSnapshot((current) =>
           current
             ? mergeSnapshotPreservingConfirmedNotificationReads(current, next)
@@ -450,7 +463,15 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       }
       return next;
     } catch (error) {
-      if (sequence === loadSequence.current) {
+      const superseded = sequence !== loadSequence.current;
+      emitSnapshotDiagnostic(createSnapshotDiagnosticEvent({
+        attemptId,
+        trigger: options.trigger,
+        loadSequence: sequence,
+        superseded,
+        error,
+      }));
+      if (!superseded) {
         setLoadedUserId(auth.user?.id ?? null);
         if (!options.background || options.recordError) {
           setOperationError(errorMessage(error));
@@ -494,7 +515,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         error: null,
       });
       setOperationError(null);
-      void refreshSnapshot({ background: true, recordError: true }).catch(
+      void refreshSnapshot({
+        background: true,
+        recordError: true,
+        trigger: "core-background",
+      }).catch(
         () => undefined,
       );
     } catch (error) {
@@ -544,7 +569,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (isDashboardCoreRole(authUser.role)) return;
 
     const timer = window.setTimeout(() => {
-      void refreshSnapshot().catch(() => undefined);
+      const navigationEntry = performance
+        .getEntriesByType("navigation")
+        .at(0) as PerformanceNavigationTiming | undefined;
+      void refreshSnapshot({
+        trigger: getInitialSnapshotTrigger(navigationEntry?.type),
+      }).catch(() => undefined);
     }, 0);
     return () => window.clearTimeout(timer);
   }, [authUserId, authUserRole, refreshSnapshot]);
@@ -580,15 +610,17 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       loadedUserId !== auth.user.id
     ) return;
 
-    const refreshInBackground = () => {
+    const refreshInBackground = (trigger: "focus" | "poll") => {
       if (document.visibilityState !== "visible") return;
-      void refreshSnapshot({ background: true }).catch(() => undefined);
+      void refreshSnapshot({ background: true, trigger }).catch(() => undefined);
     };
-    const interval = window.setInterval(refreshInBackground, 30_000);
-    window.addEventListener("focus", refreshInBackground);
+    const refreshOnPoll = () => refreshInBackground("poll");
+    const refreshOnFocus = () => refreshInBackground("focus");
+    const interval = window.setInterval(refreshOnPoll, 30_000);
+    window.addEventListener("focus", refreshOnFocus);
     return () => {
       window.clearInterval(interval);
-      window.removeEventListener("focus", refreshInBackground);
+      window.removeEventListener("focus", refreshOnFocus);
     };
   }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
 
@@ -751,7 +783,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     try {
       setOperationError(null);
       const result = await operation();
-      await refreshSnapshot();
+      await refreshSnapshot({ trigger: "mutation" });
       return result;
     } catch (error) {
       setOperationError(errorMessage(error));
@@ -1315,7 +1347,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
           ...events,
         ],
       } : current);
-      void refreshSnapshot({ background: true }).catch(() => undefined);
+      void refreshSnapshot({ background: true, trigger: "mutation" }).catch(
+        () => undefined,
+      );
       return events;
     } catch (error) {
       setOperationError(errorMessage(error));

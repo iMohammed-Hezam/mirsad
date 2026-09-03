@@ -96,9 +96,9 @@ test("أخطاء الفتح والإرسال تستمر في تحديث خطأ �
 });
 
 test("polling والتركيز والتحميل الأولي تبقى شبكة المصالحة", () => {
-  assert.match(providerSource, /window\.setInterval\(refreshInBackground, 30_000\)/);
-  assert.match(providerSource, /window\.addEventListener\("focus", refreshInBackground\)/);
-  assert.match(providerSource, /void refreshSnapshot\(\)\.catch\(\(\) => undefined\)/);
+  assert.match(providerSource, /window\.setInterval\(refreshOnPoll, 30_000\)/);
+  assert.match(providerSource, /window\.addEventListener\("focus", refreshOnFocus\)/);
+  assert.match(providerSource, /trigger: getInitialSnapshotTrigger\(navigationEntry\?\.type\)/);
 });
 
 test("حدث الفتح المرتجع يضاف محليًا بصورة idempotent", () => {
