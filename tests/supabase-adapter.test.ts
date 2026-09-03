@@ -172,14 +172,19 @@ function readClient(options: {
     >
   >;
   session?: Session | null;
+  additionalProfiles?: ProfileRow[];
+  additionalDepartments?: DepartmentRow[];
+  additionalMemberships?: ProfileDepartmentRow[];
+  additionalTasks?: TaskRow[];
+  additionalAssignees?: TaskAssigneeRow[];
 } = {}) {
   const tables = {
-    departments: [department],
-    profiles: [profile],
-    profile_departments: [profileDepartment],
+    departments: [department, ...(options.additionalDepartments ?? [])],
+    profiles: [profile, ...(options.additionalProfiles ?? [])],
+    profile_departments: [profileDepartment, ...(options.additionalMemberships ?? [])],
     goals: [goal],
-    tasks: [task],
-    task_assignees: [assignee],
+    tasks: [task, ...(options.additionalTasks ?? [])],
+    task_assignees: [assignee, ...(options.additionalAssignees ?? [])],
     task_time_entries: [],
     task_time_pauses: [],
     task_non_completion_reports: [],
@@ -200,7 +205,7 @@ function readClient(options: {
   const queryCalls: Array<{
     table: string;
     columns: string;
-    filters: Array<{ kind: "eq" | "in" | "gte"; column: string; value: unknown }>;
+    filters: Array<{ kind: "eq" | "in" | "gte" | "or"; column: string; value: unknown }>;
     order: { column: string; ascending: boolean } | null;
   }> = [];
   const authCalls: string[] = [];
@@ -221,7 +226,7 @@ function readClient(options: {
         table,
         columns: "*",
         filters: [] as Array<{
-          kind: "eq" | "in" | "gte";
+          kind: "eq" | "in" | "gte" | "or";
           column: string;
           value: unknown;
         }>,
@@ -230,6 +235,18 @@ function readClient(options: {
       queryCalls.push(call);
       const matches = (row: unknown) => call.filters.every((filter) => {
         const rowValue = (row as Record<string, unknown>)[filter.column];
+        if (filter.kind === "or") {
+          return String(filter.value)
+            .split(/,(?![^()]*\))/)
+            .some((clause) => {
+              const inMatch = clause.match(/^([^.]+)\.in\.\(([^)]*)\)$/);
+              if (inMatch) {
+                return inMatch[2].split(",").includes(String((row as Record<string, unknown>)[inMatch[1]]));
+              }
+              const eqMatch = clause.match(/^([^.]+)\.eq\.(.+)$/);
+              return Boolean(eqMatch && String((row as Record<string, unknown>)[eqMatch[1]]) === eqMatch[2]);
+            });
+        }
         if (filter.kind === "eq") return rowValue === filter.value;
         if (filter.kind === "in") return (filter.value as unknown[]).includes(rowValue);
         return String(rowValue) >= String(filter.value);
@@ -245,6 +262,10 @@ function readClient(options: {
         },
         in: (column: string, value: unknown[]) => {
           call.filters.push({ kind: "in", column, value });
+          return query;
+        },
+        or: (value: string) => {
+          call.filters.push({ kind: "or", column: "", value });
           return query;
         },
         gte: (column: string, value: unknown) => {
@@ -402,13 +423,13 @@ test("Super Admin dashboard core excludes HR and operational requests", async ()
   assert.deepEqual(rpcCalls, []);
 });
 
-test("P3A dashboard core is limited to lightweight roles and verified role context", async () => {
+test("Dashboard core supports P3A and operational roles with verified role context", async () => {
   assert.equal(isDashboardCoreRole("admin"), true);
   assert.equal(isDashboardCoreRole("hr"), true);
   assert.equal(isDashboardCoreRole("super_admin"), true);
-  assert.equal(isDashboardCoreRole("management"), false);
-  assert.equal(isDashboardCoreRole("department_supervisor"), false);
-  assert.equal(isDashboardCoreRole("employee"), false);
+  assert.equal(isDashboardCoreRole("management"), true);
+  assert.equal(isDashboardCoreRole("department_supervisor"), true);
+  assert.equal(isDashboardCoreRole("employee"), true);
 
   const { client } = readClient();
   const currentUser = mapProfileRow({ ...profile, role: "hr" }, [department.id]);
@@ -416,6 +437,191 @@ test("P3A dashboard core is limited to lightweight roles and verified role conte
     createSupabaseDataAdapter(client).loadDashboardCore("admin", { currentUser }),
     /هوية المستخدم لا تطابق دور لوحة البداية/,
   );
+});
+
+test("Management dashboard core loads only the nine operational landing sources", async () => {
+  const { client, rpcCalls, tableCalls } = readClient();
+  const currentUser = mapProfileRow({ ...profile, role: "management" }, []);
+
+  const core = await createSupabaseDataAdapter(client).loadDashboardCore(
+    "management",
+    { currentUser },
+  );
+
+  assert.equal(core.role, "management");
+  assert.deepEqual(core.users.map((item) => item.id), [profile.id]);
+  assert.deepEqual(core.departments.map((item) => item.id), [department.id]);
+  assert.deepEqual(core.goals.map((item) => item.id), [goal.id]);
+  assert.deepEqual(core.tasks.map((item) => item.id), [task.id]);
+  assert.equal(core.applicationDate, "2026-07-14");
+  assert.equal(core.settings?.systemName, settings.system_name);
+  assert.deepEqual(core.nonCompletionReports, []);
+  assert.deepEqual(core.taskActivityEvents, []);
+  assert.deepEqual(tableCalls, [
+    "profiles",
+    "profile_departments",
+    "departments",
+    "goals",
+    "tasks",
+    "task_assignees",
+    "system_settings",
+    "goal_approvers",
+  ]);
+  assert.deepEqual(rpcCalls, ["app_current_date"]);
+});
+
+test("Department Supervisor core scopes landing work by verified membership and task visibility", async () => {
+  const otherDepartment: DepartmentRow = {
+    ...department,
+    id: "department-2",
+    name: "التسويق",
+    slug: "marketing",
+    display_order: 2,
+  };
+  const otherProfile: ProfileRow = {
+    ...profile,
+    id: "user-2",
+    full_name: "موظف التسويق",
+    email: "employee@example.com",
+    username: "employee",
+    role: "employee",
+    department_id: otherDepartment.id,
+  };
+  const sharedTask: TaskRow = {
+    ...task,
+    id: "task-shared",
+    title: "مهمة مشتركة",
+    department_id: otherDepartment.id,
+    requesting_department_id: department.id,
+    executing_department_id: otherDepartment.id,
+    responsible_supervisor_id: profile.id,
+    created_by: otherProfile.id,
+  };
+  const unrelatedTask: TaskRow = {
+    ...task,
+    id: "task-unrelated",
+    title: "مهمة غير مرتبطة",
+    department_id: otherDepartment.id,
+    requesting_department_id: otherDepartment.id,
+    executing_department_id: otherDepartment.id,
+    created_by: otherProfile.id,
+  };
+  const { client, rpcCalls, tableCalls, queryCalls } = readClient({
+    additionalDepartments: [otherDepartment],
+    additionalProfiles: [otherProfile],
+    additionalTasks: [sharedTask, unrelatedTask],
+    additionalAssignees: [
+      { ...assignee, id: "assignment-shared", task_id: sharedTask.id, profile_id: otherProfile.id },
+      { ...assignee, id: "assignment-unrelated", task_id: unrelatedTask.id, profile_id: otherProfile.id },
+    ],
+  });
+  const currentUser = mapProfileRow(
+    { ...profile, role: "department_supervisor", department_id: department.id },
+    [department.id],
+  );
+
+  const core = await createSupabaseDataAdapter(client).loadDashboardCore(
+    "department_supervisor",
+    { currentUser },
+  );
+
+  assert.equal(core.role, "department_supervisor");
+  assert.deepEqual(core.goals.map((item) => item.id), [goal.id]);
+  assert.deepEqual(core.tasks.map((item) => item.id), [task.id, sharedTask.id]);
+  assert.equal(core.tasks.some((item) => item.id === unrelatedTask.id), false);
+  assert.equal(core.tasks.find((item) => item.id === sharedTask.id)?.requestingDepartmentId, department.id);
+  assert.deepEqual(core.tasks[0].assigneeIds, [profile.id]);
+  assert.equal(core.applicationDate, "2026-07-14");
+  assert.equal(core.settings?.goalApprovalEnabled, true);
+  assert.deepEqual(core.taskActivityEvents, []);
+  assert.equal(tableCalls.includes("task_messages"), false);
+  assert.equal(tableCalls.includes("task_routing_events"), false);
+  assert.equal(tableCalls.includes("task_activity_events"), false);
+  assert.equal(tableCalls.length, 8);
+  assert.deepEqual(rpcCalls, ["app_current_date"]);
+
+  const taskQuery = queryCalls.find((call) => call.table === "tasks");
+  assert.ok(taskQuery?.filters.some(
+    (filter) => filter.kind === "or" && String(filter.value).includes(`department_id.eq.${department.id}`),
+  ));
+  const membershipQuery = queryCalls.find((call) => call.table === "profile_departments");
+  assert.ok(membershipQuery?.filters.some(
+    (filter) => filter.kind === "in" && filter.column === "department_id",
+  ));
+});
+
+test("Employee dashboard core loads only related tasks, identities, departments and timer state", async () => {
+  const unrelatedDepartment: DepartmentRow = {
+    ...department,
+    id: "department-unrelated",
+    name: "قسم غير مرتبط",
+    slug: "unrelated",
+    display_order: 9,
+  };
+  const unrelatedProfile: ProfileRow = {
+    ...profile,
+    id: "user-unrelated",
+    full_name: "مستخدم غير مرتبط",
+    email: "unrelated@example.com",
+    username: "unrelated",
+    role: "employee",
+    department_id: unrelatedDepartment.id,
+  };
+  const unrelatedTask: TaskRow = {
+    ...task,
+    id: "task-unrelated",
+    department_id: unrelatedDepartment.id,
+    requesting_department_id: unrelatedDepartment.id,
+    executing_department_id: unrelatedDepartment.id,
+    created_by: unrelatedProfile.id,
+  };
+  const { client, rpcCalls, tableCalls, queryCalls } = readClient({
+    additionalDepartments: [unrelatedDepartment],
+    additionalProfiles: [unrelatedProfile],
+    additionalTasks: [unrelatedTask],
+    additionalAssignees: [{
+      ...assignee,
+      id: "assignment-unrelated",
+      task_id: unrelatedTask.id,
+      profile_id: unrelatedProfile.id,
+    }],
+  });
+  const currentUser = mapProfileRow(
+    { ...profile, role: "employee", department_id: department.id },
+    [department.id],
+  );
+
+  const core = await createSupabaseDataAdapter(client).loadDashboardCore(
+    "employee",
+    { currentUser },
+  );
+
+  assert.equal(core.role, "employee");
+  assert.deepEqual(core.tasks.map((item) => item.id), [task.id]);
+  assert.equal(core.tasks.some((item) => item.id === unrelatedTask.id), false);
+  assert.deepEqual(core.tasks[0].assigneeIds, [profile.id]);
+  assert.deepEqual(core.users.map((item) => item.id), [profile.id]);
+  assert.equal(core.users.some((item) => item.id === unrelatedProfile.id), false);
+  assert.deepEqual(core.departments.map((item) => item.id), [department.id]);
+  assert.equal(core.departments.some((item) => item.id === unrelatedDepartment.id), false);
+  assert.equal(core.settings?.taskTimerEnabled, settings.task_timer_enabled);
+  assert.equal(core.applicationDate, "2026-07-14");
+  assert.deepEqual(core.taskActivityEvents, []);
+  assert.equal(tableCalls.includes("goals"), false);
+  assert.equal(tableCalls.includes("notifications"), false);
+  assert.equal(tableCalls.includes("task_messages"), false);
+  assert.equal(tableCalls.includes("task_activity_events"), false);
+  assert.equal(tableCalls.length, 7);
+  assert.deepEqual(rpcCalls, ["app_current_date"]);
+
+  const taskQuery = queryCalls.find((call) => call.table === "tasks");
+  assert.ok(taskQuery?.filters.some(
+    (filter) => filter.kind === "or" && String(filter.value).includes(`created_by.eq.${profile.id}`),
+  ));
+  const profileQuery = queryCalls.find((call) => call.table === "profiles");
+  assert.ok(profileQuery?.filters.some(
+    (filter) => filter.kind === "in" && filter.column === "id",
+  ));
 });
 
 test("loadSnapshot excludes task activity so its failure cannot abort workspace data", async () => {

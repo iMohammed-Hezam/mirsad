@@ -24,6 +24,7 @@ import Link from "next/link";
 import { useMemo, useState } from "react";
 import { parseISO } from "date-fns";
 import { useData } from "@/data/providers/data-provider";
+import { useDashboardCoreState } from "@/data/providers/dashboard-core-state";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { Badge, Card, CardContent, CardHeader, CardTitle, Progress, Select, StatusBadge } from "@/components/ui";
@@ -46,7 +47,8 @@ function priorityVariant(priority: Task["priority"]) {
 }
 
 export function DepartmentDashboard() {
-  const { currentUser, departments, goals, tasks, allTasks, users, nonCompletionReports } = useData();
+  const { currentUser, departments, goals, tasks, allTasks, users, nonCompletionReports, isHydrated } = useData();
+  const dashboardCoreState = useDashboardCoreState();
   const canSwitchDepartment = currentUser?.role !== "department_supervisor";
   const defaultDepartment = currentUser?.departmentId ?? departments.find((department) => department.isActive)?.id ?? "";
   const [selectedDepartment, setSelectedDepartment] = useState(defaultDepartment);
@@ -218,7 +220,23 @@ export function DepartmentDashboard() {
 
       <LiveExecutionPanel tasks={departmentTasks} />
 
-      {currentNonCompletionReports.length ? (
+      {!isHydrated && dashboardCoreState.secondaryStatus === "pending" ? (
+        <section className="mt-6" aria-label="جارٍ تحميل تقارير عدم الإنجاز">
+          <Card className="border-red-100">
+            <CardHeader><CardTitle>تحتاج متابعة المشرف</CardTitle></CardHeader>
+            <CardContent><div className="h-24 animate-pulse rounded-xl bg-slate-100" /></CardContent>
+          </Card>
+        </section>
+      ) : !isHydrated && dashboardCoreState.secondaryStatus === "error" ? (
+        <section className="mt-6">
+          <Card className="border-red-100">
+            <CardContent className="py-6 text-center">
+              <p className="text-xs font-bold text-[#D64545]">تعذر تحميل أسباب عدم الإنجاز فقط.</p>
+              <button className="focus-ring mt-3 rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-[#123F5D]" onClick={() => dashboardCoreState.retrySecondary?.()} type="button">إعادة المحاولة</button>
+            </CardContent>
+          </Card>
+        </section>
+      ) : currentNonCompletionReports.length ? (
         <section className="mt-6">
           <Card className="border-red-100">
             <CardHeader className="flex-row items-center justify-between">
