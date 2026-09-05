@@ -233,7 +233,7 @@ test("expired sessions keep the established login redirect without an auth loop"
 test("session failure has one protected-route login redirect and no restoration redirect", () => {
   assert.match(
     appShellSource,
-    /if \(!isAuthenticated \|\| !currentUser\) \{[\s\S]{0,120}router\.replace\("\/login"\)/,
+    /if \(!isAuthenticated \|\| !currentUser\) \{[\s\S]{0,1200}router\.replace\("\/login"\)/,
   );
   assert.doesNotMatch(restorationSource, /useRouter|router\.replace|router\.push/);
 });

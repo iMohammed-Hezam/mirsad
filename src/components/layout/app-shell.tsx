@@ -37,6 +37,12 @@ import {
   useDashboardCoreState,
 } from "@/data/providers/dashboard-core-state";
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
+import {
+  createAuthRestoreAttemptId,
+  emitAuthRestoreDiagnostic,
+  getAuthRestoreRouteCategory,
+  getLatestAuthRestoreAttemptId,
+} from "@/lib/auth-restore-diagnostics";
 import { cn, initials } from "@/lib/utils";
 import { canAccessRoute, canApproveGoals, getDefaultRouteForUser } from "@/lib/permissions";
 import {
@@ -286,6 +292,21 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (initialLoading) return;
     if (!isAuthenticated || !currentUser) {
+      emitAuthRestoreDiagnostic({
+        attemptId: getLatestAuthRestoreAttemptId() ?? createAuthRestoreAttemptId(),
+        event: "login-redirect-triggered",
+        profileValidation: "unknown",
+        errorClass: "unknown",
+        errorCategory: "unknown",
+        loadingState: "settled",
+        redirectReason: "missing-authenticated-user",
+        routeCategory: getAuthRestoreRouteCategory(pathname),
+        authLoadingSettled: true,
+        isAuthenticated,
+        currentUserPresent: Boolean(currentUser),
+        restoreContext: sessionRestoreActive ? "active" : "inactive",
+        superseded: false,
+      });
       router.replace("/login");
       return;
     }
@@ -303,7 +324,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     ) {
       router.replace(pathname.startsWith("/tasks") ? "/tasks" : "/goals");
     }
-  }, [currentUser, initialLoading, isAuthenticated, pathname, router]);
+  }, [currentUser, initialLoading, isAuthenticated, pathname, router, sessionRestoreActive]);
 
   const contentGate = currentUser
     ? getDashboardContentGate({

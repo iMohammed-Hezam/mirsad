@@ -130,7 +130,7 @@ test("SIGNED_IN يعيد استخدام تحقق sign-in بدل طلب profile �
   assert.match(applySessionFlow, /takePendingProfileValidation/);
   assert.match(
     applySessionFlow,
-    /pendingProfile \?\? fetchActiveSupabaseProfile\(client, session\.user\.id\)/,
+    /pendingProfile \?\? fetchActiveSupabaseProfile\(client, session\.user\.id, \{/,
   );
 });
 
@@ -227,8 +227,11 @@ test("الـBootstrap يستهلك الهوية المؤكدة قبل auth.getUs
 
 test("INITIAL_SESSION يبقى قادرًا على التحقق من الملف دون sign-in", () => {
   assert.match(authSource, /client\.auth\.getSession\(\)/);
-  assert.match(authSource, /void applySession\(data\.session\)/);
-  assert.match(applySessionFlow, /fetchActiveSupabaseProfile\(client, session\.user\.id\)/);
+  assert.match(
+    authSource,
+    /void applySession\(data\.session, \{ attemptId: getSessionAttemptId \}\)/,
+  );
+  assert.match(applySessionFlow, /fetchActiveSupabaseProfile\(client, session\.user\.id/);
 });
 
 test("يوثق بقاء Snapshot الأولي جزءًا من مسار الدخول", () => {

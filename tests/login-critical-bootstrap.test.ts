@@ -122,8 +122,11 @@ test("Login P2: فشل Full Snapshot لا يلغي الهوية ولا يعيد 
 
 test("Login P2: Reload يعيد التحقق من الجلسة والملف قبل تجهيز الهيكل", () => {
   assert.match(authSource, /client\.auth\.getSession\(\)/);
-  assert.match(authSource, /void applySession\(data\.session\)/);
-  assert.match(authSource, /fetchActiveSupabaseProfile\(client, session\.user\.id\)/);
+  assert.match(
+    authSource,
+    /void applySession\(data\.session, \{ attemptId: getSessionAttemptId \}\)/,
+  );
+  assert.match(authSource, /fetchActiveSupabaseProfile\(client, session\.user\.id/);
   assert.match(loginSource, /if \(!isLoading && isAuthenticated && currentUser\)/);
   assert.match(loginSource, /router\.replace\(getDefaultRouteForUser\(currentUser\)\)/);
 });
