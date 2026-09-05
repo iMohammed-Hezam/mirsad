@@ -13,6 +13,22 @@ export interface TaskNotificationDraft {
   title: string;
   message: string;
 }
+
+/**
+ * تحافظ صفحة جميع المهام على نطاق التنفيذ المعتمد كما هو، وتضيف فقط طلبات
+ * الاعتماد المعلقة من المهام التي سبق أن مرّت عبر فلترة صلاحيات المستخدم.
+ */
+export function selectAllTasksPageEntries(
+  accessibleTasks: readonly Task[],
+  activeApprovedTasks: readonly Task[],
+): Task[] {
+  const activeApprovedTaskIds = new Set(activeApprovedTasks.map((task) => task.id));
+  return accessibleTasks.filter(
+    (task) =>
+      activeApprovedTaskIds.has(task.id) || task.approvalStatus === "pending",
+  );
+}
+
 export function getTaskApprovalSupervisorIds(
   task: Pick<Task, "departmentId">,
   users: readonly User[],
