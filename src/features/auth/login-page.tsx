@@ -21,8 +21,13 @@ import { useEffect, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+import {
+  useDashboardCoreState,
+  type DashboardCoreState,
+} from "@/data/providers/dashboard-core-state";
 import { useData } from "@/data/providers/data-provider";
 import { getDefaultRouteForUser } from "@/lib/permissions";
+import type { User, UserRole } from "@/types";
 
 const schema = z.object({
   email: z.string().min(1, "أدخل البريد الإلكتروني").email("صيغة البريد الإلكتروني غير صحيحة"),
@@ -30,6 +35,47 @@ const schema = z.object({
 });
 
 type LoginValues = z.infer<typeof schema>;
+
+export type LoginFlowPhase = "form" | "authenticating" | "preparing";
+export type PostLoginPreparationState = "inactive" | "pending" | "ready" | "error";
+
+export interface FreshLoginTarget {
+  userId: string;
+  role: UserRole;
+}
+
+export function getPostLoginPreparationState({
+  phase,
+  target,
+  currentUser,
+  dashboardCore,
+  dataMode,
+}: {
+  phase: LoginFlowPhase;
+  target: FreshLoginTarget | null;
+  currentUser: User | null;
+  dashboardCore: DashboardCoreState;
+  dataMode: "mock" | "supabase";
+}): PostLoginPreparationState {
+  if (phase !== "preparing" || !target) return "inactive";
+  if (
+    !currentUser ||
+    currentUser.id !== target.userId ||
+    currentUser.role !== target.role
+  ) {
+    return "pending";
+  }
+
+  // Mock mode is synchronous and has no separate Dashboard Core loader.
+  if (dataMode === "mock") return "ready";
+
+  const belongsToCurrentUser =
+    dashboardCore.userId === currentUser.id &&
+    dashboardCore.role === currentUser.role;
+  if (!belongsToCurrentUser) return "pending";
+  if (dashboardCore.status === "error") return "error";
+  return dashboardCore.status === "ready" ? "ready" : "pending";
+}
 
 const demoAccounts = [
   {
@@ -84,10 +130,20 @@ const demoAccounts = [
 
 export function LoginPage() {
   const router = useRouter();
+  const dashboardCoreState = useDashboardCoreState();
   const { login, currentUser, isAuthenticated, isLoading, settings, dataMode } = useData();
   const systemName = settings.systemName?.trim() || "مُنجز";
   const [showPassword, setShowPassword] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [flowPhase, setFlowPhase] = useState<LoginFlowPhase>("form");
+  const [freshLoginTarget, setFreshLoginTarget] = useState<FreshLoginTarget | null>(null);
+  const submitting = flowPhase === "authenticating";
+  const preparationState = getPostLoginPreparationState({
+    phase: flowPhase,
+    target: freshLoginTarget,
+    currentUser,
+    dashboardCore: dashboardCoreState,
+    dataMode,
+  });
   const {
     register,
     handleSubmit,
@@ -103,24 +159,45 @@ export function LoginPage() {
   }, [systemName]);
 
   useEffect(() => {
-    if (!isLoading && isAuthenticated && currentUser) {
+    if (
+      flowPhase === "preparing" &&
+      preparationState === "ready" &&
+      currentUser
+    ) {
       router.replace(getDefaultRouteForUser(currentUser));
+      return;
     }
-  }, [currentUser, isAuthenticated, isLoading, router]);
+
+    if (flowPhase === "form") {
+      if (!isLoading && isAuthenticated && currentUser) {
+        router.replace(getDefaultRouteForUser(currentUser));
+      }
+    }
+  }, [
+    currentUser,
+    flowPhase,
+    isAuthenticated,
+    isLoading,
+    preparationState,
+    router,
+  ]);
 
   async function onSubmit(values: LoginValues) {
-    setSubmitting(true);
+    setFreshLoginTarget(null);
+    setFlowPhase("authenticating");
     try {
       const result = await login(values.email, values.password);
       if (result === false) {
         toast.error("بيانات الدخول غير صحيحة أو أن الحساب معطل");
+        setFlowPhase("form");
         return;
       }
+      setFreshLoginTarget({ userId: result.user.id, role: result.user.role });
+      setFlowPhase("preparing");
       toast.success(`مرحبًا بك في ${settings.systemName || "مِرصد"}`);
     } catch {
       toast.error("تعذر تسجيل الدخول. تحقق من البيانات وحاول مجددًا");
-    } finally {
-      setSubmitting(false);
+      setFlowPhase("form");
     }
   }
 
@@ -128,6 +205,51 @@ export function LoginPage() {
     setValue("email", email, { shouldValidate: true });
     setValue("password", password, { shouldValidate: true });
     toast.info("تمت تعبئة بيانات الحساب التجريبي");
+  }
+
+  if (flowPhase === "preparing") {
+    const preparationFailed = preparationState === "error";
+    return (
+      <main
+        aria-live="polite"
+        className="grid min-h-screen place-items-center bg-[#F6F8FB] p-5"
+        role="status"
+      >
+        <section className="w-full max-w-md rounded-[1.75rem] border border-slate-200 bg-white px-7 py-10 text-center shadow-[0_26px_70px_rgba(18,63,93,0.12)] sm:px-10 sm:py-12">
+          <span className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-[#123F5D] text-white shadow-lg shadow-slate-900/10">
+            <Target className="h-8 w-8 text-[#70B0FF]" />
+          </span>
+          <p className="mt-4 text-sm font-black text-[#123F5D]">{systemName}</p>
+
+          {preparationFailed ? (
+            <>
+              <h1 className="mt-7 text-2xl font-black text-[#123F5D]">تعذر تجهيز مساحة العمل</h1>
+              <p className="mt-3 text-sm leading-7 text-slate-500">
+                تعذر تحميل بيانات لوحة البداية. يمكنك إعادة المحاولة دون تسجيل الدخول من جديد.
+              </p>
+              <button
+                className="focus-ring mt-7 inline-flex h-11 items-center justify-center rounded-xl bg-[#123F5D] px-6 text-sm font-black text-white transition hover:bg-[#0d334d]"
+                onClick={() => dashboardCoreState.retry()}
+                type="button"
+              >
+                إعادة المحاولة
+              </button>
+            </>
+          ) : (
+            <>
+              <span
+                aria-hidden="true"
+                className="mx-auto mt-8 block h-9 w-9 animate-spin rounded-full border-[3px] border-[#D8E9FF] border-t-[#2F80ED]"
+              />
+              <h1 className="mt-6 text-2xl font-black text-[#123F5D]">جاري تجهيز مساحة العمل</h1>
+              <p className="mt-3 text-sm leading-7 text-slate-500">
+                نجهز لوحة البداية والبيانات الأساسية لحسابك.
+              </p>
+            </>
+          )}
+        </section>
+      </main>
+    );
   }
 
   return (
