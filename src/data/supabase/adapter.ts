@@ -49,8 +49,6 @@ import type {
 } from "../../types";
 import type {
   Database,
-  DepartmentInsert,
-  DepartmentUpdate,
   GoalInsert,
   GoalApproverInsert,
   GoalRow,
@@ -72,7 +70,6 @@ import type {
 } from "./database";
 import {
   mapAppNotificationRow,
-  mapDepartmentRow,
   mapGoalRow,
   mapProfileRow,
   mapSystemSettingsRow,
@@ -96,6 +93,10 @@ import {
   type DashboardCoreSnapshot,
 } from "./dashboard-core";
 import { consumeValidatedSupabaseIdentity } from "./auth";
+import {
+  createSupabaseDepartmentOperations,
+  type SupabaseDepartmentOperations,
+} from "./departments";
 
 export type { SupabaseDataSnapshot } from "./snapshot";
 export type {
@@ -251,24 +252,6 @@ function nonEmpty(value: string, field: string): string {
   return result;
 }
 
-function slugify(value: string): string {
-  return value
-    .normalize("NFKD")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")
-    .slice(0, 80);
-}
-
-function generatedSlug(): string {
-  const suffix =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID().slice(0, 12)
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  return `department-${suffix}`;
-}
-
 function dateAtLocalNoon(value: string): Date {
   const normalized = dateOnly(value, "تاريخ النظام");
   const [year, month, day] = normalized.split("-").map(Number);
@@ -359,6 +342,7 @@ export class SupabaseDataAdapter {
   private readonly inviteEndpoint: string;
   private readonly fetcher: SupabaseAdapterFetch;
   private readonly now: () => Date;
+  private readonly departmentOperations: SupabaseDepartmentOperations;
   private onHoldDatabaseValue: "on_hold" | "paused" = "on_hold";
 
   constructor(client: MirsadSupabaseClient, options: SupabaseAdapterOptions = {}) {
@@ -376,6 +360,16 @@ export class SupabaseDataAdapter {
         return fetch(input, init);
       });
     this.now = options.now ?? (() => new Date());
+    this.departmentOperations = createSupabaseDepartmentOperations({
+      client: this.client,
+      requireData,
+      mapError: adapterError,
+      createNotFoundError: (operation, entity) =>
+        new SupabaseNotFoundError(operation, entity),
+      createValidationError: (operation, message) =>
+        new SupabaseValidationError(operation, message),
+      nonEmpty,
+    });
   }
 
   private nowIso(): string {
@@ -554,119 +548,26 @@ export class SupabaseDataAdapter {
   }
 
   async getDepartment(id: string): Promise<Department> {
-    const response = await this.client
-      .from("departments")
-      .select("*")
-      .eq("id", id)
-      .maybeSingle();
-    if (response.error) throw adapterError("get-department", response.error);
-    if (!response.data) throw new SupabaseNotFoundError("get-department", "القسم");
-    return mapDepartmentRow(response.data);
+    return this.departmentOperations.getDepartment(id);
   }
 
   async createDepartment(input: CreateDepartmentInput): Promise<Department> {
-    const name = nonEmpty(input.name, "اسم القسم");
-    const requestedSlug = input.slug === undefined ? slugify(name) : slugify(input.slug);
-    if (input.slug !== undefined && !requestedSlug) {
-      throw new SupabaseValidationError("create-department", "المعرّف المختصر غير صالح.");
-    }
-
-    let displayOrder = input.displayOrder;
-    if (displayOrder === undefined) {
-      const last = await this.client
-        .from("departments")
-        .select("display_order")
-        .order("display_order", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (last.error) throw adapterError("get-department-order", last.error);
-      displayOrder = (last.data?.display_order ?? 0) + 1;
-    }
-
-    const payload: DepartmentInsert = {
-      name,
-      slug: requestedSlug || generatedSlug(),
-      description: input.description?.trim() || null,
-      color: input.color ?? null,
-      supervision_mode: input.supervisionMode ?? "single",
-      is_active: input.isActive ?? true,
-      display_order: displayOrder,
-    };
-    const response = await this.client
-      .from("departments")
-      .insert(payload)
-      .select("*")
-      .single();
-    return mapDepartmentRow(requireData("create-department", response));
+    return this.departmentOperations.createDepartment(input);
   }
 
   async updateDepartment(
     id: string,
     input: UpdateDepartmentInput,
   ): Promise<Department> {
-    const payload: DepartmentUpdate = {};
-    if (input.name !== undefined) payload.name = nonEmpty(input.name, "اسم القسم");
-    if (input.slug !== undefined) {
-      payload.slug = slugify(input.slug);
-      if (!payload.slug) {
-        throw new SupabaseValidationError("update-department", "المعرّف المختصر غير صالح.");
-      }
-    }
-    if (input.description !== undefined) payload.description = input.description.trim() || null;
-    if (input.color !== undefined) payload.color = input.color || null;
-    if (input.supervisionMode !== undefined) payload.supervision_mode = input.supervisionMode;
-    if (input.isActive !== undefined) payload.is_active = input.isActive;
-    if (input.displayOrder !== undefined) payload.display_order = input.displayOrder;
-
-    if (Object.keys(payload).length === 0) return this.getDepartment(id);
-    const response = await this.client
-      .from("departments")
-      .update(payload)
-      .eq("id", id)
-      .select("*")
-      .maybeSingle();
-    if (response.error) throw adapterError("update-department", response.error);
-    if (!response.data) throw new SupabaseNotFoundError("update-department", "القسم");
-    return mapDepartmentRow(response.data);
+    return this.departmentOperations.updateDepartment(id, input);
   }
 
   setDepartmentActive(id: string, isActive: boolean): Promise<Department> {
-    return this.updateDepartment(id, { isActive });
+    return this.departmentOperations.setDepartmentActive(id, isActive);
   }
 
   async reorderDepartments(orderedIds: readonly string[]): Promise<Department[]> {
-    if (new Set(orderedIds).size !== orderedIds.length) {
-      throw new SupabaseValidationError("reorder-departments", "ترتيب الأقسام يحتوي على تكرار.");
-    }
-    const response = await this.client.from("departments").select("*").order("display_order");
-    const rows = requireData("load-departments-for-order", response);
-    const known = new Set(rows.map((row) => row.id));
-    if (orderedIds.some((id) => !known.has(id))) {
-      throw new SupabaseValidationError("reorder-departments", "ترتيب الأقسام غير صالح.");
-    }
-    const finalIds = [
-      ...orderedIds,
-      ...rows.map((row) => row.id).filter((id) => !orderedIds.includes(id)),
-    ];
-    const updates = await Promise.all(
-      finalIds.map((id, index) =>
-        this.client.from("departments").update({ display_order: index + 1 }).eq("id", id),
-      ),
-    );
-    const failed = updates.find((item) => item.error);
-    if (failed?.error) {
-      await Promise.all(
-        rows.map((row) =>
-          this.client
-            .from("departments")
-            .update({ display_order: row.display_order })
-            .eq("id", row.id),
-        ),
-      );
-      throw adapterError("reorder-departments", failed.error);
-    }
-    const reloaded = await this.client.from("departments").select("*").order("display_order");
-    return requireData("reload-departments", reloaded).map(mapDepartmentRow);
+    return this.departmentOperations.reorderDepartments(orderedIds);
   }
 
   async getUser(id: string): Promise<User> {
