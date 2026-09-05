@@ -12,6 +12,10 @@ const appShellSource = readFileSync(
   new URL("../src/components/layout/app-shell.tsx", import.meta.url),
   "utf8",
 );
+const restorationSource = readFileSync(
+  new URL("../src/features/auth/workspace-restoration.tsx", import.meta.url),
+  "utf8",
+);
 
 const refreshFlow = providerSource.slice(
   providerSource.indexOf("const refreshSnapshot"),
@@ -59,7 +63,8 @@ test("التحقق من الجلسة والهوية فقط يمر عبر حاج�
   assert.match(loadingFlow, /authLoading: auth\.isLoading/);
   assert.match(appShellSource, /isLoading: initialLoading/);
   assert.match(appShellSource, /if \(initialLoading \|\| !isAuthenticated \|\| !currentUser\)/);
-  assert.match(appShellSource, /جارٍ تجهيز مساحة العمل/);
+  assert.match(appShellSource, /WorkspaceRestorationScreen/);
+  assert.match(restorationSource, /جاري استعادة مساحة العمل/);
 });
 
 test("التحديث الأمامي يستمر في رفع حالة تحميل snapshot", () => {

@@ -39,6 +39,10 @@ import {
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
 import { cn, initials } from "@/lib/utils";
 import { canAccessRoute, canApproveGoals, getDefaultRouteForUser } from "@/lib/permissions";
+import {
+  getWorkspaceRestorationPhase,
+  WorkspaceRestorationScreen,
+} from "@/features/auth/workspace-restoration";
 import { ROLE_LABELS } from "@/types";
 
 type NavItem = {
@@ -232,6 +236,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [userOpen, setUserOpen] = useState(false);
   const [notificationOpen, setNotificationOpen] = useState(false);
   const [sidebarCompact, setSidebarCompact] = useState(false);
+  const [sessionRestoreActive, setSessionRestoreActive] = useState(initialLoading);
   const notificationMenuRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
   const pendingNotificationReadsRef = useRef(new Set<string>());
@@ -300,6 +305,27 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
   }, [currentUser, initialLoading, isAuthenticated, pathname, router]);
 
+  const contentGate = currentUser
+    ? getDashboardContentGate({
+        currentUser,
+        pathname,
+        dashboardCore: dashboardCoreState,
+        fullSnapshotReady,
+        fullSnapshotError: dataError,
+      })
+    : null;
+  const restorationPhase = getWorkspaceRestorationPhase({
+    active: sessionRestoreActive,
+    authLoading: initialLoading,
+    isAuthenticated,
+    currentUserId: currentUser?.id ?? null,
+    contentGate,
+  });
+
+  if (sessionRestoreActive && restorationPhase === "ready") {
+    setSessionRestoreActive(false);
+  }
+
   useEffect(() => {
     if (!notificationOpen && !userOpen) return;
 
@@ -328,26 +354,29 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
   }, [notificationOpen, userOpen]);
 
-  if (initialLoading || !isAuthenticated || !currentUser) {
+  if (restorationPhase !== "ready") {
     return (
-      <div className="grid min-h-screen place-items-center bg-[#F6F8FB]">
-        <div className="text-center">
-          <span className="mx-auto grid h-14 w-14 animate-pulse place-items-center rounded-2xl bg-[#123F5D] text-white">
-            <Target className="h-7 w-7" />
-          </span>
-          <p className="mt-4 text-sm font-bold text-[#123F5D]">جارٍ تجهيز مساحة العمل...</p>
-        </div>
-      </div>
+      <WorkspaceRestorationScreen
+        failed={restorationPhase === "restore-error"}
+        onRetry={() => {
+          if (contentGate?.source === "dashboard-core") {
+            dashboardCoreState.retry();
+          } else {
+            window.location.reload();
+          }
+        }}
+        systemName={systemName}
+      />
     );
   }
 
-  const contentGate = getDashboardContentGate({
-    currentUser,
-    pathname,
-    dashboardCore: dashboardCoreState,
-    fullSnapshotReady,
-    fullSnapshotError: dataError,
-  });
+  if (initialLoading || !isAuthenticated || !currentUser) {
+    return null;
+  }
+
+  if (!contentGate) {
+    return null;
+  }
   const dashboardCoreLoadingLabel = currentUser.role === "management"
     ? "جارٍ تحميل لوحة الإدارة"
     : currentUser.role === "department_supervisor"
