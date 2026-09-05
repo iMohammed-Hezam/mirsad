@@ -9,7 +9,10 @@ import {
   SupabaseValidationError,
   type MirsadSupabaseClient,
 } from "../src/data/supabase/adapter";
-import type { DepartmentRow } from "../src/data/supabase/database";
+import type {
+  AppNotificationRow,
+  DepartmentRow,
+} from "../src/data/supabase/database";
 
 const now = "2026-09-05T09:30:00.000Z";
 
@@ -24,6 +27,20 @@ const department: DepartmentRow = {
   display_order: 2,
   created_at: now,
   updated_at: now,
+};
+
+const notification: AppNotificationRow = {
+  id: "notification-1",
+  notification_type: "task_completed",
+  recipient_id: "user-1",
+  actor_id: "user-2",
+  goal_id: null,
+  task_id: "task-1",
+  task_message_id: null,
+  title: "اكتملت المهمة",
+  message: "تم إنجاز المهمة.",
+  read_at: now,
+  created_at: now,
 };
 
 type QueryError = {
@@ -73,6 +90,10 @@ function recordingClient(results: QueryResult[]) {
         },
         eq(...args: unknown[]) {
           call.actions.push({ method: "eq", args });
+          return query;
+        },
+        is(...args: unknown[]) {
+          call.actions.push({ method: "is", args });
           return query;
         },
         order(...args: unknown[]) {
@@ -525,4 +546,92 @@ test("reorderDepartments rolls back every original order and preserves the first
       { method: "eq", args: ["id", second.id] },
     ],
   ]);
+});
+
+test("notification facade delegates both public operations to the extracted module", () => {
+  const adapterSource = readFileSync(
+    new URL("../src/data/supabase/adapter.ts", import.meta.url),
+    "utf8",
+  );
+
+  assert.match(adapterSource, /createSupabaseNotificationOperations\(\{/);
+  assert.match(
+    adapterSource,
+    /return this\.notificationOperations\.markNotificationRead\(id\)/,
+  );
+  assert.match(
+    adapterSource,
+    /return this\.notificationOperations\.markAllNotificationsRead\(\)/,
+  );
+});
+
+test("markNotificationRead preserves query, timestamp, mapping, and return shape", async () => {
+  const { client, calls } = recordingClient([ok(notification)]);
+  const marked = await createSupabaseDataAdapter(client, {
+    now: () => new Date(now),
+  }).markNotificationRead(notification.id);
+
+  assert.deepEqual(marked, {
+    id: notification.id,
+    type: notification.notification_type,
+    recipientId: notification.recipient_id,
+    actorId: notification.actor_id,
+    goalId: notification.goal_id,
+    taskId: notification.task_id,
+    taskMessageId: notification.task_message_id,
+    title: notification.title,
+    message: notification.message,
+    readAt: notification.read_at,
+    createdAt: notification.created_at,
+  });
+  assert.deepEqual(calls, [{
+    table: "notifications",
+    actions: [
+      { method: "update", args: [{ read_at: now }] },
+      { method: "eq", args: ["id", notification.id] },
+      { method: "select", args: ["*"] },
+      { method: "maybeSingle", args: [] },
+    ],
+  }]);
+});
+
+test("markNotificationRead preserves not-found and database error labels", async () => {
+  const missing = recordingClient([ok(null)]);
+  await assert.rejects(
+    createSupabaseDataAdapter(missing.client, { now: () => new Date(now) })
+      .markNotificationRead("missing"),
+    assertAdapterError("mark-notification-read", SupabaseNotFoundError),
+  );
+
+  const denied = recordingClient([failed()]);
+  await assert.rejects(
+    createSupabaseDataAdapter(denied.client, { now: () => new Date(now) })
+      .markNotificationRead(notification.id),
+    assertAdapterError("mark-notification-read"),
+  );
+});
+
+test("markAllNotificationsRead preserves unread filter, timestamp, and void return", async () => {
+  const { client, calls } = recordingClient([ok(null)]);
+  const result = await createSupabaseDataAdapter(client, {
+    now: () => new Date(now),
+  }).markAllNotificationsRead();
+
+  assert.equal(result, undefined);
+  assert.deepEqual(calls, [{
+    table: "notifications",
+    actions: [
+      { method: "update", args: [{ read_at: now }] },
+      { method: "is", args: ["read_at", null] },
+    ],
+  }]);
+});
+
+test("markAllNotificationsRead preserves its database error label", async () => {
+  const denied = recordingClient([failed()]);
+  await assert.rejects(
+    createSupabaseDataAdapter(denied.client, { now: () => new Date(now) })
+      .markAllNotificationsRead(),
+    assertAdapterError("mark-all-notifications-read"),
+  );
 });

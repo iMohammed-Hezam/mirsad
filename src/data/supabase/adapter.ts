@@ -69,7 +69,6 @@ import type {
   TaskNonCompletionReportRow,
 } from "./database";
 import {
-  mapAppNotificationRow,
   mapGoalRow,
   mapProfileRow,
   mapSystemSettingsRow,
@@ -97,6 +96,10 @@ import {
   createSupabaseDepartmentOperations,
   type SupabaseDepartmentOperations,
 } from "./departments";
+import {
+  createSupabaseNotificationOperations,
+  type SupabaseNotificationOperations,
+} from "./notifications";
 
 export type { SupabaseDataSnapshot } from "./snapshot";
 export type {
@@ -343,6 +346,7 @@ export class SupabaseDataAdapter {
   private readonly fetcher: SupabaseAdapterFetch;
   private readonly now: () => Date;
   private readonly departmentOperations: SupabaseDepartmentOperations;
+  private readonly notificationOperations: SupabaseNotificationOperations;
   private onHoldDatabaseValue: "on_hold" | "paused" = "on_hold";
 
   constructor(client: MirsadSupabaseClient, options: SupabaseAdapterOptions = {}) {
@@ -369,6 +373,13 @@ export class SupabaseDataAdapter {
       createValidationError: (operation, message) =>
         new SupabaseValidationError(operation, message),
       nonEmpty,
+    });
+    this.notificationOperations = createSupabaseNotificationOperations({
+      client: this.client,
+      nowIso: () => this.nowIso(),
+      mapError: adapterError,
+      createNotFoundError: (operation, entity) =>
+        new SupabaseNotFoundError(operation, entity),
     });
   }
 
@@ -1004,23 +1015,11 @@ export class SupabaseDataAdapter {
   }
 
   async markNotificationRead(id: string): Promise<AppNotification> {
-    const response = await this.client
-      .from("notifications")
-      .update({ read_at: this.nowIso() })
-      .eq("id", id)
-      .select("*")
-      .maybeSingle();
-    if (response.error) throw adapterError("mark-notification-read", response.error);
-    if (!response.data) throw new SupabaseNotFoundError("mark-notification-read", "الإشعار");
-    return mapAppNotificationRow(response.data);
+    return this.notificationOperations.markNotificationRead(id);
   }
 
   async markAllNotificationsRead(): Promise<void> {
-    const response = await this.client
-      .from("notifications")
-      .update({ read_at: this.nowIso() })
-      .is("read_at", null);
-    if (response.error) throw adapterError("mark-all-notifications-read", response.error);
+    return this.notificationOperations.markAllNotificationsRead();
   }
 
   async createTaskMessage(

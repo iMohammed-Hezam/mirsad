@@ -7,15 +7,16 @@ import {
   mergeSnapshotPreservingConfirmedNotificationReads,
 } from "@/data/providers/supabase-data-provider";
 import { createSeedData } from "@/data/mock/seed";
-import type { SupabaseDataSnapshot } from "@/data/supabase/adapter";
+import {
+  createSupabaseDataAdapter,
+  type MirsadSupabaseClient,
+  type SupabaseDataSnapshot,
+} from "@/data/supabase/adapter";
+import type { AppNotificationRow } from "@/data/supabase/database";
 import type { AppNotification } from "@/types";
 
 const providerSource = readFileSync(
   new URL("../src/data/providers/supabase-data-provider.tsx", import.meta.url),
-  "utf8",
-);
-const adapterSource = readFileSync(
-  new URL("../src/data/supabase/adapter.ts", import.meta.url),
   "utf8",
 );
 const appShellSource = readFileSync(
@@ -26,10 +27,6 @@ const appShellSource = readFileSync(
 const providerMarkOneFlow = providerSource.slice(
   providerSource.indexOf("async function markNotificationRead(id: string)"),
   providerSource.indexOf("async function markAllNotificationsRead()"),
-);
-const adapterMarkOneFlow = adapterSource.slice(
-  adapterSource.indexOf("async markNotificationRead(id: string)"),
-  adapterSource.indexOf("async markAllNotificationsRead()"),
 );
 const notificationClickFlow = appShellSource.slice(
   appShellSource.indexOf("{notifications.length ?"),
@@ -65,14 +62,61 @@ test("تعليم إشعار واحد يستدعي Adapter مرة ويصالح ا
   assert.match(providerMarkOneFlow, /if \(notification\.readAt\) return notification/);
 });
 
-test("الـAdapter يعيد الإشعار الحقيقي بعد تحديث read_at", () => {
-  assert.equal(
-    adapterMarkOneFlow.match(/\.from\("notifications"\)/g)?.length,
-    1,
-  );
-  assert.match(adapterMarkOneFlow, /\.update\(\{ read_at: this\.nowIso\(\) \}\)/);
-  assert.match(adapterMarkOneFlow, /\.select\("\*"\)/);
-  assert.match(adapterMarkOneFlow, /return mapAppNotificationRow\(response\.data\)/);
+test("الـAdapter يعيد الإشعار الحقيقي عبر المسار السلوكي بعد تحديث read_at", async () => {
+  const readAt = "2026-09-05T10:15:00.000Z";
+  const row: AppNotificationRow = {
+    id: "notification-adapter",
+    notification_type: "task_completed",
+    recipient_id: "user-current",
+    actor_id: "employee-1",
+    goal_id: null,
+    task_id: "task-1",
+    task_message_id: null,
+    title: "اكتملت المهمة",
+    message: "تم الإنجاز",
+    read_at: readAt,
+    created_at: "2026-09-05T10:00:00.000Z",
+  };
+  const actions: Array<{ method: string; args: unknown[] }> = [];
+  const client = {
+    from(table: string) {
+      assert.equal(table, "notifications");
+      const query = {
+        update(...args: unknown[]) {
+          actions.push({ method: "update", args });
+          return query;
+        },
+        eq(...args: unknown[]) {
+          actions.push({ method: "eq", args });
+          return query;
+        },
+        select(...args: unknown[]) {
+          actions.push({ method: "select", args });
+          return query;
+        },
+        maybeSingle() {
+          actions.push({ method: "maybeSingle", args: [] });
+          return Promise.resolve({ data: row, error: null });
+        },
+      };
+      return query;
+    },
+  };
+
+  const returned = await createSupabaseDataAdapter(
+    client as unknown as MirsadSupabaseClient,
+    { now: () => new Date(readAt) },
+  ).markNotificationRead(row.id);
+
+  assert.deepEqual(actions, [
+    { method: "update", args: [{ read_at: readAt }] },
+    { method: "eq", args: ["id", row.id] },
+    { method: "select", args: ["*"] },
+    { method: "maybeSingle", args: [] },
+  ]);
+  assert.equal(returned.id, row.id);
+  assert.equal(returned.recipientId, row.recipient_id);
+  assert.equal(returned.readAt, readAt);
 });
 
 test("نقرة الإشعار غير المقروء تنتظر القراءة ثم تنتقل للوجهة", () => {
