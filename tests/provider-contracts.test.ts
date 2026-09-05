@@ -74,6 +74,9 @@ const expectedDataContextMembers = [
   "goalApprovalEvents",
   "notifications",
   "unreadNotificationCount",
+  "notificationLoadStatus",
+  "notificationLoadError",
+  "retryNotifications",
   "archivedGoals",
   "archivedTasks",
   "allUsers",
@@ -255,6 +258,9 @@ const expectedDomainMembers = {
   NotificationsContext: [
     "notifications",
     "unreadNotificationCount",
+    "notificationLoadStatus",
+    "notificationLoadError",
+    "retryNotifications",
     "markNotificationRead",
     "markAllNotificationsRead",
   ],
@@ -325,15 +331,15 @@ test("DataContextValue المركب يحافظ على كامل العقد الح
     left.localeCompare(right),
   );
 
-  assert.equal(snapshot.length, 95);
-  assert.equal(new Set(snapshot.map(({ name }) => name)).size, 95);
+  assert.equal(snapshot.length, 98);
+  assert.equal(new Set(snapshot.map(({ name }) => name)).size, 98);
   assert.deepEqual(
     sortedSnapshot.map(({ name }) => name),
     [...expectedDataContextMembers].sort((left, right) => left.localeCompare(right)),
   );
   assert.equal(
     digest(sortedSnapshot),
-    "4c63b91981fd44a6d4ba242f5e79f7b7797a94f00c3400aa547d858fb56b3df6",
+    "2e1ae35f343021671eaf99a884d8c519dbc5362e9877d953757bbc233d284045",
   );
   assert.deepEqual(
     snapshot.filter(({ optional }) => optional).map(({ name }) => name),

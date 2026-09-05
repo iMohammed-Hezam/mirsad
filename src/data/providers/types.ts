@@ -64,6 +64,8 @@ export interface DataFilters {
 /** يدعم المزود المحلي المتزامن ومزود Supabase غير المتزامن بالعقد نفسه. */
 export type DataActionResult<T> = T | Promise<T>;
 
+export type NotificationLoadStatus = "idle" | "pending" | "ready" | "error";
+
 export interface AppStatusContext {
   isLoading: boolean;
   isHydrated: boolean;
@@ -221,6 +223,9 @@ export interface TasksContext {
 export interface NotificationsContext {
   notifications: AppNotification[];
   unreadNotificationCount: number;
+  notificationLoadStatus: NotificationLoadStatus;
+  notificationLoadError: string | null;
+  retryNotifications: () => void;
   markNotificationRead: (id: string) => DataActionResult<AppNotification>;
   markAllNotificationsRead: () => DataActionResult<void>;
 }

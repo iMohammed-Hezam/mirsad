@@ -82,7 +82,10 @@ test("التحديث الخلفي لا يشغل حالة التحميل العا
 test("refreshSnapshot يحتفظ بالـsnapshot الحالي حتى وصول البديل", () => {
   assert.match(refreshFlow, /const next = await adapter\.loadSnapshot\(\)/);
   assert.match(refreshFlow, /setSnapshot\(\(current\) =>/);
-  assert.match(refreshFlow, /mergeSnapshotPreservingConfirmedNotificationReads\(current, next\)/);
+  assert.match(
+    refreshFlow,
+    /mergeSnapshotPreservingConfirmedNotificationReads\(current, compatibleNext\)/,
+  );
   assert.doesNotMatch(refreshFlow, /setSnapshot\(null\)/);
 });
 

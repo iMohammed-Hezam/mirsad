@@ -100,7 +100,12 @@ import {
 } from "./dashboard-core-state";
 import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
 import { applyGoalFilters, applyTaskFilters } from "./filters";
-import type { DataContextValue, DataFilters, DataProviderProps } from "./types";
+import type {
+  DataContextValue,
+  DataFilters,
+  DataProviderProps,
+  NotificationLoadStatus,
+} from "./types";
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "حدث خطأ غير متوقع";
@@ -178,6 +183,13 @@ interface DashboardCoreLoadState {
   secondaryError: string | null;
 }
 
+export interface NotificationLoadState {
+  status: NotificationLoadStatus;
+  userId: string | null;
+  notifications: AppNotification[];
+  error: string | null;
+}
+
 const EMPTY_DASHBOARD_CORE_LOAD_STATE: DashboardCoreLoadState = {
   status: "idle",
   userId: null,
@@ -185,6 +197,13 @@ const EMPTY_DASHBOARD_CORE_LOAD_STATE: DashboardCoreLoadState = {
   error: null,
   secondaryStatus: "idle",
   secondaryError: null,
+};
+
+const EMPTY_NOTIFICATION_LOAD_STATE: NotificationLoadState = {
+  status: "idle",
+  userId: null,
+  notifications: [],
+  error: null,
 };
 
 function createCoreCompatibleStore(
@@ -257,6 +276,54 @@ export function applyRecordedTaskFirstView<
 
 function upsertById<T extends { id: string }>(items: T[], item: T): T[] {
   return [...items.filter((candidate) => candidate.id !== item.id), item];
+}
+
+export function mergeNotificationsPreservingConfirmedReads(
+  current: readonly AppNotification[],
+  incoming: readonly AppNotification[],
+): AppNotification[] {
+  const remainingCurrent = new Map(current.map((notification) => [notification.id, notification]));
+  const merged = incoming.map((notification) => {
+    const existing = remainingCurrent.get(notification.id);
+    remainingCurrent.delete(notification.id);
+    if (!existing?.readAt || (notification.readAt && notification.readAt >= existing.readAt)) {
+      return notification;
+    }
+    return { ...notification, readAt: existing.readAt };
+  });
+
+  return [...merged, ...remainingCurrent.values()].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt),
+  );
+}
+
+export function applyNotificationLoadSuccess(
+  state: NotificationLoadState,
+  userId: string,
+  notifications: readonly AppNotification[],
+): NotificationLoadState {
+  if (state.userId !== userId) return state;
+  return {
+    status: "ready",
+    userId,
+    notifications: mergeNotificationsPreservingConfirmedReads(
+      state.notifications,
+      notifications,
+    ),
+    error: null,
+  };
+}
+
+export function applyReadNotificationLoadReconciliation(
+  state: NotificationLoadState,
+  userId: string,
+  notification: AppNotification,
+): NotificationLoadState {
+  if (state.userId !== userId || notification.recipientId !== userId) return state;
+  return {
+    ...state,
+    notifications: upsertById(state.notifications, notification),
+  };
 }
 
 function replaceTaskScopedItems<T extends { taskId: string }>(
@@ -407,12 +474,28 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const [dashboardCore, setDashboardCore] = useState<DashboardCoreSnapshot | null>(null);
   const [dashboardCoreLoad, setDashboardCoreLoad] =
     useState<DashboardCoreLoadState>(EMPTY_DASHBOARD_CORE_LOAD_STATE);
+  const [notificationLoad, setNotificationLoad] =
+    useState<NotificationLoadState>(EMPTY_NOTIFICATION_LOAD_STATE);
+  const notificationLoadRef = useRef<NotificationLoadState>(EMPTY_NOTIFICATION_LOAD_STATE);
   const loadSequence = useRef(0);
   const dashboardCoreSequence = useRef(0);
+  const notificationLoadSequence = useRef(0);
 
   useEffect(() => {
     authUserRef.current = auth.user;
   }, [auth.user]);
+
+  const updateNotificationLoad = useCallback((
+    updater:
+      | NotificationLoadState
+      | ((current: NotificationLoadState) => NotificationLoadState),
+  ) => {
+    const next = typeof updater === "function"
+      ? updater(notificationLoadRef.current)
+      : updater;
+    notificationLoadRef.current = next;
+    setNotificationLoad(next);
+  }, []);
 
   const adapterResult = useMemo(() => {
     try {
@@ -445,6 +528,52 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     };
   }, [adapter]);
 
+  const loadNotificationsForUser = useCallback(async (userId: string): Promise<void> => {
+    const sequence = ++notificationLoadSequence.current;
+    updateNotificationLoad((current) => ({
+      status: "pending",
+      userId,
+      notifications: current.userId === userId ? current.notifications : [],
+      error: null,
+    }));
+
+    if (!adapter) {
+      if (sequence === notificationLoadSequence.current) {
+        updateNotificationLoad({
+          status: "error",
+          userId,
+          notifications: [],
+          error: adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل",
+        });
+      }
+      return;
+    }
+
+    try {
+      const next = await adapter.loadNotifications();
+      if (
+        sequence !== notificationLoadSequence.current ||
+        authUserRef.current?.id !== userId
+      ) return;
+      const scopedNotifications = next.filter(
+        (notification) => notification.recipientId === userId,
+      );
+      updateNotificationLoad((current) =>
+        applyNotificationLoadSuccess(current, userId, scopedNotifications),
+      );
+    } catch (error) {
+      if (
+        sequence !== notificationLoadSequence.current ||
+        authUserRef.current?.id !== userId
+      ) return;
+      updateNotificationLoad((current) =>
+        current.userId === userId
+          ? { ...current, status: "error", error: errorMessage(error) }
+          : current,
+      );
+    }
+  }, [adapter, adapterResult.error, updateNotificationLoad]);
+
   const refreshSnapshot = useCallback(async (
     options: { background?: boolean; recordError?: boolean } = {},
   ): Promise<SupabaseDataSnapshot> => {
@@ -459,10 +588,34 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     try {
       const next = await adapter.loadSnapshot();
       if (sequence === loadSequence.current) {
+        const notificationState = notificationLoadRef.current;
+        const compatibleNext =
+          notificationState.userId === next.currentUser.id
+            ? {
+                ...next,
+                notifications: mergeNotificationsPreservingConfirmedReads(
+                  notificationState.notifications,
+                  next.notifications,
+                ),
+              }
+            : next;
+        if (authUserRef.current?.id === next.currentUser.id) {
+          updateNotificationLoad((current) =>
+            current.userId === next.currentUser.id
+              ? {
+                  ...current,
+                  notifications: mergeNotificationsPreservingConfirmedReads(
+                    current.notifications,
+                    next.notifications,
+                  ),
+                }
+              : current,
+          );
+        }
         setSnapshot((current) =>
           current
-            ? mergeSnapshotPreservingConfirmedNotificationReads(current, next)
-            : next,
+            ? mergeSnapshotPreservingConfirmedNotificationReads(current, compatibleNext)
+            : compatibleNext,
         );
         setLoadedUserId(next.currentUser.id);
         setOperationError(null);
@@ -479,7 +632,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     } finally {
       if (sequence === loadSequence.current && !options.background) setSnapshotLoading(false);
     }
-  }, [adapter, adapterResult.error, auth.user?.id]);
+  }, [adapter, adapterResult.error, auth.user?.id, updateNotificationLoad]);
 
   const loadDashboardSecondary = useCallback(async (
     core: DashboardCoreSnapshot,
@@ -614,6 +767,22 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [authUserId, authUserRole, loadDashboardCore]);
 
   useEffect(() => {
+    if (!authUserId) {
+      notificationLoadSequence.current += 1;
+      queueMicrotask(() => updateNotificationLoad(EMPTY_NOTIFICATION_LOAD_STATE));
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      void loadNotificationsForUser(authUserId);
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      notificationLoadSequence.current += 1;
+    };
+  }, [authUserId, loadNotificationsForUser, updateNotificationLoad]);
+
+  useEffect(() => {
     const authUser = authUserRef.current;
     if (!authUser) {
       loadSequence.current += 1;
@@ -656,6 +825,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       auth.user
     );
   }, [auth.user, currentSnapshot]);
+
+  const currentNotificationLoad =
+    currentUser && notificationLoad.userId === currentUser.id
+      ? notificationLoad
+      : EMPTY_NOTIFICATION_LOAD_STATE;
 
   useEffect(() => {
     if (
@@ -781,7 +955,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const goalApprovalEvents = source.goalApprovalEvents.filter((event) =>
     accessibleGoalIds.has(event.goalId),
   );
-  const notifications = source.notifications
+  const notificationSource = currentNotificationLoad.status === "ready"
+    ? currentNotificationLoad.notifications
+    : source.notifications;
+  const notifications = notificationSource
     .filter((notification) => notification.recipientId === currentUser?.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const unreadNotificationCount = notifications.filter((notification) => !notification.readAt).length;
@@ -894,8 +1071,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   async function logout(): Promise<void> {
     dashboardCoreSequence.current += 1;
+    notificationLoadSequence.current += 1;
     setDashboardCore(null);
     setDashboardCoreLoad(EMPTY_DASHBOARD_CORE_LOAD_STATE);
+    updateNotificationLoad(EMPTY_NOTIFICATION_LOAD_STATE);
     try {
       await auth.signOut();
     } finally {
@@ -1190,6 +1369,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     try {
       setOperationError(null);
       const updatedNotification = await requireAdapter().markNotificationRead(id);
+      updateNotificationLoad((current) =>
+        applyReadNotificationLoadReconciliation(current, actor.id, updatedNotification),
+      );
       setSnapshot((current) =>
         current
           ? applyReadNotificationReconciliation(current, updatedNotification)
@@ -1610,6 +1792,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       );
     }
   }, [currentDashboardCore, loadDashboardSecondary]);
+  const retryNotifications = useCallback(() => {
+    const userId = authUserRef.current?.id;
+    if (userId) void loadNotificationsForUser(userId);
+  }, [loadNotificationsForUser]);
   const dashboardCoreState = useMemo<DashboardCoreState>(() => ({
     enabled: Boolean(authUserRole && isDashboardCoreRole(authUserRole)),
     status: dashboardCoreLoad.status,
@@ -1657,6 +1843,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     goalApprovalEvents,
     notifications,
     unreadNotificationCount,
+    notificationLoadStatus: currentNotificationLoad.status,
+    notificationLoadError: currentNotificationLoad.error,
+    retryNotifications,
     archivedGoals,
     archivedTasks,
     allUsers,

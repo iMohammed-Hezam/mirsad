@@ -215,11 +215,12 @@ test("P3A rejects previous-user core state before rendering data", () => {
   assert.match(providerSource, /setDashboardCore\(null\)/);
 });
 
-test("P3A does not present fake landing data or premature notifications", () => {
+test("P3A does not present fake landing data and delegates notification readiness", () => {
   assert.match(appShellSource, /contentGate\.status === "ready" \? children/);
   assert.match(appShellSource, /جارٍ تحميل بيانات لوحة البداية/);
-  assert.match(appShellSource, /disabled=\{!fullSnapshotReady\}/);
-  assert.match(appShellSource, /if \(!fullSnapshotReady\) return/);
+  assert.match(appShellSource, /disabled=\{notificationPending\}/);
+  assert.match(appShellSource, /if \(!notificationReady\) return/);
+  assert.doesNotMatch(appShellSource, /disabled=\{!fullSnapshotReady\}/);
 });
 
 test("P3A preserves the existing Full Snapshot contract and operation set", () => {
@@ -370,9 +371,10 @@ test("P3B isolates operational Core and secondary failures without fake landing 
   assert.match(appShellSource, /جارٍ تحميل لوحة الموظف/);
 });
 
-test("P3B keeps notifications deferred and task execution activity targeted", () => {
+test("P3B keeps notifications outside Dashboard Core and task execution activity targeted", () => {
   assert.match(providerSource, /notifications: \[\]/);
-  assert.match(appShellSource, /if \(!fullSnapshotReady\) return/);
+  assert.match(providerSource, /loadNotificationsForUser/);
+  assert.match(appShellSource, /if \(!notificationReady\) return/);
   assert.match(providerSource, /getTaskExecutionActivityEvents\(scopedTaskIds\)/);
   assert.match(providerSource, /getTaskExecutionTimeEntries\(scopedTaskIds\)/);
   assert.match(providerSource, /getTaskExecutionTimePauses\(scopedTaskIds\)/);
