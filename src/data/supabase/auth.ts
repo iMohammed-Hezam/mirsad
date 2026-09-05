@@ -12,6 +12,12 @@ import {
   getSupabaseBrowserClient,
 } from "./client";
 import { shouldRefreshSessionInBackground } from "@/lib/auth-session";
+import {
+  classifyAuthRestoreError,
+  createAuthRestoreAttemptId,
+  emitAuthRestoreDiagnostic,
+  getAuthRestoreEventName,
+} from "@/lib/auth-restore-diagnostics";
 
 const PROFILE_COLUMNS =
   "id, full_name, email, username, role, department_id, job_title, avatar_url, task_timer_enabled, cross_department_routing_override, direct_routing_department_ids, is_active, last_login_at, created_at, updated_at";
@@ -57,6 +63,11 @@ interface ValidatedIdentityHandoff {
   userId: string;
   accessToken: string;
   user: User;
+}
+
+interface AuthRestoreDiagnosticContext {
+  attemptId: string;
+  sequence: number;
 }
 
 const pendingProfileValidations = new WeakMap<SupabaseClient, PendingProfileValidation>();
@@ -268,6 +279,7 @@ function toArabicSignInError(error: unknown): SupabaseAuthError {
 export async function fetchActiveSupabaseProfile(
   client: SupabaseClient,
   authUserId: string,
+  diagnostic?: AuthRestoreDiagnosticContext,
 ): Promise<User> {
   const [profileResult, membershipsResult] = await Promise.all([
     client
@@ -283,7 +295,43 @@ export async function fetchActiveSupabaseProfile(
 
   const { data, error } = profileResult;
 
+  if (diagnostic) {
+    if (membershipsResult.error) {
+      emitAuthRestoreDiagnostic({
+        ...diagnostic,
+        event: "memberships-validation-error",
+        sessionPresent: true,
+        profileValidation: "pending",
+        ...classifyAuthRestoreError(membershipsResult.error),
+        loadingState: "loading",
+        superseded: false,
+      });
+    } else {
+      emitAuthRestoreDiagnostic({
+        ...diagnostic,
+        event: "memberships-validation-success",
+        sessionPresent: true,
+        profileValidation: "pending",
+        errorClass: "none",
+        errorCategory: "none",
+        loadingState: "loading",
+        superseded: false,
+      });
+    }
+  }
+
   if (error) {
+    if (diagnostic) {
+      emitAuthRestoreDiagnostic({
+        ...diagnostic,
+        event: "profile-validation-error",
+        sessionPresent: true,
+        profileValidation: "error",
+        ...classifyAuthRestoreError(error),
+        loadingState: "loading",
+        superseded: false,
+      });
+    }
     throw new SupabaseAuthError(
       "تعذر تحميل بيانات الحساب",
       "PROFILE_NOT_FOUND",
@@ -292,6 +340,18 @@ export async function fetchActiveSupabaseProfile(
   }
 
   if (!data) {
+    if (diagnostic) {
+      emitAuthRestoreDiagnostic({
+        ...diagnostic,
+        event: "profile-validation-error",
+        sessionPresent: true,
+        profileValidation: "error",
+        errorClass: "supabase-auth",
+        errorCategory: "inactive-profile",
+        loadingState: "loading",
+        superseded: false,
+      });
+    }
     // Inactive profiles are intentionally invisible through the profile RLS
     // policy, so this also covers accounts disabled by an administrator.
     throw new SupabaseAuthError(
@@ -301,6 +361,18 @@ export async function fetchActiveSupabaseProfile(
   }
 
   if (!data.is_active) {
+    if (diagnostic) {
+      emitAuthRestoreDiagnostic({
+        ...diagnostic,
+        event: "profile-validation-error",
+        sessionPresent: true,
+        profileValidation: "error",
+        errorClass: "supabase-auth",
+        errorCategory: "inactive-profile",
+        loadingState: "loading",
+        superseded: false,
+      });
+    }
     throw new SupabaseAuthError(
       "هذا الحساب معطل. تواصل مع مدير النظام",
       "ACCOUNT_DISABLED",
@@ -318,8 +390,38 @@ export async function fetchActiveSupabaseProfile(
   const departmentIds = (
     (membershipsResult.data ?? []) as SupabaseProfileDepartmentRow[]
   ).map((membership) => membership.department_id);
-  const user = mapProfile(data, departmentIds);
-  if (user.role !== "super_admin") return user;
+  let user: User;
+  try {
+    user = mapProfile(data, departmentIds);
+  } catch (error) {
+    if (diagnostic) {
+      emitAuthRestoreDiagnostic({
+        ...diagnostic,
+        event: "profile-validation-error",
+        sessionPresent: true,
+        profileValidation: "error",
+        ...classifyAuthRestoreError(error),
+        loadingState: "loading",
+        superseded: false,
+      });
+    }
+    throw error;
+  }
+  if (user.role !== "super_admin") {
+    if (diagnostic) {
+      emitAuthRestoreDiagnostic({
+        ...diagnostic,
+        event: "profile-validation-success",
+        sessionPresent: true,
+        profileValidation: "success",
+        errorClass: "none",
+        errorCategory: "none",
+        loadingState: "loading",
+        superseded: false,
+      });
+    }
+    return user;
+  }
 
   const supportResult = await client
     .from("support_access_sessions")
@@ -331,11 +433,34 @@ export async function fetchActiveSupabaseProfile(
     .limit(1)
     .maybeSingle<{ id: string }>();
   if (supportResult.error) {
+    if (diagnostic) {
+      emitAuthRestoreDiagnostic({
+        ...diagnostic,
+        event: "profile-validation-error",
+        sessionPresent: true,
+        profileValidation: "error",
+        ...classifyAuthRestoreError(supportResult.error),
+        loadingState: "loading",
+        superseded: false,
+      });
+    }
     throw new SupabaseAuthError(
       "تعذر التحقق من جلسة الدعم",
       "PROFILE_NOT_FOUND",
       supportResult.error,
     );
+  }
+  if (diagnostic) {
+    emitAuthRestoreDiagnostic({
+      ...diagnostic,
+      event: "profile-validation-success",
+      sessionPresent: true,
+      profileValidation: "success",
+      errorClass: "none",
+      errorCategory: "none",
+      loadingState: "loading",
+      superseded: false,
+    });
   }
   return { ...user, supportAccessActive: Boolean(supportResult.data) };
 }
@@ -407,9 +532,21 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
   const applySession = useCallback(
     async (
       session: Session | null,
-      options: { background?: boolean } = {},
+      options: { background?: boolean; attemptId?: string } = {},
     ): Promise<User | null> => {
       const sequence = ++loadSequence.current;
+      const attemptId = options.attemptId ?? createAuthRestoreAttemptId();
+      emitAuthRestoreDiagnostic({
+        attemptId,
+        event: "apply-session-start",
+        sessionPresent: Boolean(session),
+        profileValidation: session ? "pending" : "not-started",
+        errorClass: "none",
+        errorCategory: "none",
+        loadingState: options.background ? "settled" : "loading",
+        sequence,
+        superseded: false,
+      });
       if (!session) {
         const client = getSupabaseBrowserClient();
         if (client) clearSupabaseIdentityHandoffs(client);
@@ -421,6 +558,41 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           session: null,
           user: null,
           error: null,
+        });
+        emitAuthRestoreDiagnostic({
+          attemptId,
+          event: "apply-session-empty",
+          sessionPresent: false,
+          profileValidation: "not-started",
+          errorClass: "none",
+          errorCategory: "none",
+          loadingState: "settled",
+          redirectReason: "session-empty",
+          sequence,
+          superseded: false,
+        });
+        emitAuthRestoreDiagnostic({
+          attemptId,
+          event: "auth-state-cleared",
+          sessionPresent: false,
+          profileValidation: "not-started",
+          errorClass: "none",
+          errorCategory: "none",
+          loadingState: "settled",
+          redirectReason: "session-empty",
+          sequence,
+          superseded: false,
+        });
+        emitAuthRestoreDiagnostic({
+          attemptId,
+          event: "auth-loading-settled",
+          sessionPresent: false,
+          profileValidation: "not-started",
+          errorClass: "none",
+          errorCategory: "none",
+          loadingState: "settled",
+          sequence,
+          superseded: false,
         });
         return null;
       }
@@ -449,7 +621,10 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
             userId: session.user.id,
             accessToken: session.access_token,
             promise:
-              pendingProfile ?? fetchActiveSupabaseProfile(client, session.user.id),
+              pendingProfile ?? fetchActiveSupabaseProfile(client, session.user.id, {
+                attemptId,
+                sequence,
+              }),
           };
           activeProfileValidation.current = validation;
         }
@@ -457,7 +632,20 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
         if (activeProfileValidation.current === validation) {
           activeProfileValidation.current = null;
         }
-        if (sequence !== loadSequence.current) return user;
+        if (sequence !== loadSequence.current) {
+          emitAuthRestoreDiagnostic({
+            attemptId,
+            event: "apply-session-superseded",
+            sessionPresent: true,
+            profileValidation: "success",
+            errorClass: "none",
+            errorCategory: "none",
+            loadingState: options.background ? "settled" : "loading",
+            sequence,
+            superseded: true,
+          });
+          return user;
+        }
         if (!options.background) {
           rememberValidatedSupabaseIdentity(client, session, user);
         }
@@ -469,9 +657,33 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           user,
           error: null,
         });
+        emitAuthRestoreDiagnostic({
+          attemptId,
+          event: "auth-loading-settled",
+          sessionPresent: true,
+          profileValidation: "success",
+          errorClass: "none",
+          errorCategory: "none",
+          loadingState: "settled",
+          sequence,
+          superseded: false,
+        });
         return user;
       } catch (error) {
-        if (sequence !== loadSequence.current) return null;
+        const classification = classifyAuthRestoreError(error);
+        if (sequence !== loadSequence.current) {
+          emitAuthRestoreDiagnostic({
+            attemptId,
+            event: "apply-session-superseded",
+            sessionPresent: true,
+            profileValidation: "error",
+            ...classification,
+            loadingState: options.background ? "settled" : "loading",
+            sequence,
+            superseded: true,
+          });
+          return null;
+        }
         const client = getSupabaseBrowserClient();
         if (client) clearSupabaseIdentityHandoffs(client);
         activeProfileValidation.current = null;
@@ -485,7 +697,40 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           user: null,
           error: message,
         });
+        emitAuthRestoreDiagnostic({
+          attemptId,
+          event: "auth-state-cleared",
+          sessionPresent: false,
+          profileValidation: "error",
+          ...classification,
+          loadingState: "settled",
+          redirectReason: "profile-validation-error",
+          sequence,
+          superseded: false,
+        });
+        emitAuthRestoreDiagnostic({
+          attemptId,
+          event: "local-signout-triggered",
+          sessionPresent: true,
+          profileValidation: "error",
+          ...classification,
+          loadingState: "settled",
+          redirectReason: "profile-validation-error",
+          sequence,
+          superseded: false,
+        });
         if (client) await client.auth.signOut({ scope: "local" });
+        emitAuthRestoreDiagnostic({
+          attemptId,
+          event: "auth-loading-settled",
+          sessionPresent: false,
+          profileValidation: "error",
+          ...classification,
+          loadingState: "settled",
+          redirectReason: "profile-validation-error",
+          sequence,
+          superseded: false,
+        });
         return null;
       }
     },
@@ -514,9 +759,29 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
     }
 
     let active = true;
+    const getSessionAttemptId = createAuthRestoreAttemptId();
+    emitAuthRestoreDiagnostic({
+      attemptId: getSessionAttemptId,
+      event: "get-session-start",
+      profileValidation: "not-started",
+      errorClass: "none",
+      errorCategory: "none",
+      loadingState: "loading",
+      superseded: false,
+    });
     void client.auth.getSession().then(({ data, error }) => {
       if (!active) return;
       if (error) {
+        emitAuthRestoreDiagnostic({
+          attemptId: getSessionAttemptId,
+          event: "get-session-error",
+          sessionPresent: false,
+          profileValidation: "not-started",
+          ...classifyAuthRestoreError(error),
+          loadingState: "settled",
+          redirectReason: "session-error",
+          superseded: false,
+        });
         setState({
           isEnabled: true,
           isLoading: false,
@@ -524,24 +789,57 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           user: null,
           error: "تعذر استعادة جلسة تسجيل الدخول",
         });
+        emitAuthRestoreDiagnostic({
+          attemptId: getSessionAttemptId,
+          event: "auth-loading-settled",
+          sessionPresent: false,
+          profileValidation: "not-started",
+          ...classifyAuthRestoreError(error),
+          loadingState: "settled",
+          redirectReason: "session-error",
+          superseded: false,
+        });
         return;
       }
-      void applySession(data.session);
+      emitAuthRestoreDiagnostic({
+        attemptId: getSessionAttemptId,
+        event: data.session ? "get-session-success" : "get-session-empty",
+        sessionPresent: Boolean(data.session),
+        profileValidation: data.session ? "pending" : "not-started",
+        errorClass: "none",
+        errorCategory: "none",
+        loadingState: data.session ? "loading" : "settled",
+        redirectReason: data.session ? "none" : "session-empty",
+        superseded: false,
+      });
+      void applySession(data.session, { attemptId: getSessionAttemptId });
     });
 
     const { data } = client.auth.onAuthStateChange(
       (event: AuthChangeEvent, session: Session | null) => {
+        const eventAttemptId = createAuthRestoreAttemptId();
         const background = shouldRefreshSessionInBackground(
           event,
           session?.user.id ?? null,
           validatedUserId.current,
         );
+        emitAuthRestoreDiagnostic({
+          attemptId: eventAttemptId,
+          event: getAuthRestoreEventName(event),
+          sessionPresent: Boolean(session),
+          profileValidation: session ? "pending" : "not-started",
+          errorClass: "none",
+          errorCategory: "none",
+          loadingState: background ? "settled" : "loading",
+          redirectReason: session ? "none" : "session-empty",
+          superseded: false,
+        });
         // Supabase advises keeping auth callbacks synchronous. Defer profile
         // queries until the callback has returned to avoid auth-lock deadlocks.
         // Repeated focus/token events keep the current UI mounted so an open
         // form is not destroyed while the profile is revalidated.
         window.setTimeout(() => {
-          if (active) void applySession(session, { background });
+          if (active) void applySession(session, { background, attemptId: eventAttemptId });
         }, 0);
       },
     );
