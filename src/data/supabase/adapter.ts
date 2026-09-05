@@ -1018,6 +1018,10 @@ export class SupabaseDataAdapter {
     return this.notificationOperations.markNotificationRead(id);
   }
 
+  async loadNotifications(): Promise<AppNotification[]> {
+    return this.notificationOperations.loadNotifications();
+  }
+
   async markAllNotificationsRead(): Promise<void> {
     return this.notificationOperations.markAllNotificationsRead();
   }

@@ -221,6 +221,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     departments,
     notifications,
     unreadNotificationCount,
+    notificationLoadStatus,
+    notificationLoadError,
+    retryNotifications,
     markNotificationRead,
     markAllNotificationsRead,
     activeSupportSession,
@@ -234,6 +237,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pendingNotificationReadsRef = useRef(new Set<string>());
   const latestNotificationIdRef = useRef<string | null>(null);
   const notificationSoundReadyRef = useRef(false);
+  const notificationReady = notificationLoadStatus === "ready";
+  const notificationPending =
+    notificationLoadStatus === "idle" || notificationLoadStatus === "pending";
+  const notificationFailed = notificationLoadStatus === "error";
 
   const pageKey = pathname.split("/").filter(Boolean).at(-1) ?? "dashboard";
   const pageTitle = titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
@@ -244,7 +251,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [pageTitle, systemName]);
 
   useEffect(() => {
-    if (!fullSnapshotReady) return;
+    if (!notificationReady) return;
     const latestNotification = [...notifications].sort((a, b) =>
       b.createdAt.localeCompare(a.createdAt),
     )[0];
@@ -258,7 +265,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       void playNotificationChime();
     }
     latestNotificationIdRef.current = latestId;
-  }, [fullSnapshotReady, notifications]);
+  }, [notificationReady, notifications]);
 
   useEffect(() => {
     pendingNotificationReadsRef.current.clear();
@@ -491,20 +498,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <div className="relative" ref={notificationMenuRef}>
               <button
                 aria-expanded={notificationOpen}
-                aria-label={fullSnapshotReady
+                aria-label={notificationReady
                   ? `الإشعارات${unreadNotificationCount ? `، ${unreadNotificationCount} غير مقروءة` : ""}`
-                  : "الإشعارات، جارٍ التحميل"}
+                  : notificationFailed
+                    ? "الإشعارات، تعذر التحميل"
+                    : "الإشعارات، جارٍ التحميل"}
                 className="focus-ring relative rounded-xl border border-slate-200 p-2.5 text-slate-500 hover:bg-slate-50 disabled:cursor-wait disabled:opacity-50"
-                disabled={!fullSnapshotReady}
+                disabled={notificationPending}
                 onClick={() => {
                   setNotificationOpen((value) => !value);
                   setUserOpen(false);
                 }}
-                title="الإشعارات"
+                title={notificationFailed ? "تعذر تحميل الإشعارات — اضغط لإعادة المحاولة" : "الإشعارات"}
                 type="button"
               >
                 <Bell className="h-4.5 w-4.5" />
-                {unreadNotificationCount ? (
+                {notificationReady && unreadNotificationCount ? (
                   <span className="absolute -left-1.5 -top-1.5 grid min-h-5 min-w-5 place-items-center rounded-full bg-[#D64545] px-1 text-[8px] font-black text-white ring-2 ring-white">
                     {unreadNotificationCount > 99 ? "+99" : unreadNotificationCount}
                   </span>
@@ -516,9 +525,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
                     <div>
                       <p className="text-xs font-black text-[#123F5D]">الإشعارات</p>
-                      <p className="mt-0.5 text-[9px] text-slate-400">{unreadNotificationCount} غير مقروءة</p>
+                      <p className="mt-0.5 text-[9px] text-slate-400">
+                        {notificationReady
+                          ? `${unreadNotificationCount} غير مقروءة`
+                          : notificationFailed
+                            ? "تعذر تحميل الإشعارات"
+                            : "جارٍ تحميل الإشعارات"}
+                      </p>
                     </div>
-                    {unreadNotificationCount ? (
+                    {notificationReady && unreadNotificationCount ? (
                       <button
                         className="focus-ring inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[9px] font-bold text-[#2F80ED] hover:bg-blue-50"
                         onClick={() => { void Promise.resolve(markAllNotificationsRead()).catch(() => undefined); }}
@@ -529,7 +544,30 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     ) : null}
                   </div>
                   <div className="max-h-[420px] overflow-y-auto p-2">
-                    {notifications.length ? notifications.slice(0, 10).map((notification) => {
+                    {notificationFailed ? (
+                      <div className="px-4 py-8 text-center">
+                        <Bell className="mx-auto h-6 w-6 text-rose-300" />
+                        <p className="mt-3 text-xs font-bold text-slate-600">
+                          تعذر تحميل الإشعارات
+                        </p>
+                        <p className="mt-1 text-[9px] leading-5 text-slate-400">
+                          {notificationLoadError ?? "تحقق من الاتصال ثم أعد المحاولة."}
+                        </p>
+                        <button
+                          className="focus-ring mt-4 rounded-lg bg-[#EAF3FF] px-3 py-2 text-[9px] font-black text-[#2F80ED] hover:bg-blue-100"
+                          onClick={retryNotifications}
+                          type="button"
+                        >
+                          إعادة المحاولة
+                        </button>
+                      </div>
+                    ) : !notificationReady ? (
+                      <div aria-label="جارٍ تحميل الإشعارات" className="space-y-2 p-2">
+                        {[0, 1, 2].map((item) => (
+                          <div className="h-16 animate-pulse rounded-xl bg-slate-100" key={item} />
+                        ))}
+                      </div>
+                    ) : notifications.length ? notifications.slice(0, 10).map((notification) => {
                       const tone = notificationTone(notification.type);
                       const notificationHref = notification.type === "task_routing_submitted"
                         ? "/task-routing"

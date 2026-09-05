@@ -29,8 +29,8 @@ const providerMarkOneFlow = providerSource.slice(
   providerSource.indexOf("async function markAllNotificationsRead()"),
 );
 const notificationClickFlow = appShellSource.slice(
-  appShellSource.indexOf("{notifications.length ?"),
-  appShellSource.indexOf(") : (", appShellSource.indexOf("{notifications.length ?")),
+  appShellSource.indexOf("notifications.length ? notifications.slice"),
+  appShellSource.indexOf("لا توجد إشعارات بعد"),
 );
 const providerMarkAllFlow = providerSource.slice(
   providerSource.indexOf("async function markAllNotificationsRead()"),
@@ -57,6 +57,7 @@ test("تعليم إشعار واحد يستدعي Adapter مرة ويصالح ا
   );
   assert.match(providerMarkOneFlow, /applyReadNotificationReconciliation/);
   assert.match(providerMarkOneFlow, /setSnapshot\(/);
+  assert.match(providerMarkOneFlow, /updateNotificationLoad\(/);
   assert.doesNotMatch(providerMarkOneFlow, /\bmutate\(/);
   assert.doesNotMatch(providerMarkOneFlow, /refreshSnapshot/);
   assert.match(providerMarkOneFlow, /if \(notification\.readAt\) return notification/);
