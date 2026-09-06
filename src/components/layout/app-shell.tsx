@@ -37,6 +37,7 @@ import {
   useDashboardCoreState,
 } from "@/data/providers/dashboard-core-state";
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
+import { getNotificationHref } from "@/lib/notification-routing";
 import { cn, initials } from "@/lib/utils";
 import { canAccessRoute, canApproveGoals, getDefaultRouteForUser } from "@/lib/permissions";
 import {
@@ -598,11 +599,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       </div>
                     ) : notifications.length ? notifications.slice(0, 10).map((notification) => {
                       const tone = notificationTone(notification.type);
-                      const notificationHref = notification.type === "task_routing_submitted"
-                        ? "/task-routing"
-                        : notification.taskId
-                          ? `/tasks/${notification.taskId}${notification.taskMessageId ? `#task-message-${notification.taskMessageId}` : ""}`
-                          : `/goals/${notification.goalId}`;
+                      const notificationHref = getNotificationHref(notification);
                       return <Link
                         key={notification.id}
                         className={cn(

@@ -81,6 +81,7 @@ import {
 } from "@/lib/task-timer";
 import { getTaskExecutionSnapshot, type TaskExecutionState } from "@/lib/task-execution";
 import { canSupervisorRouteDirectly, isSharedTask, matchesTaskCollaborationFilter } from "@/lib/task-collaboration";
+import { selectAllTasksPageEntries } from "@/lib/task-approval";
 import {
   TASK_PRIORITY_LABELS,
   TASK_ACTIVITY_EVENT_LABELS,
@@ -432,7 +433,7 @@ function buildTaskColumns(
     } },
     { accessorKey: "assigneeIds", header: "المسؤولون", cell: ({ row }) => <div className="max-w-48 text-xs">{row.original.assigneeIds.map((id) => users.find((user) => user.id === id)?.fullName).filter(Boolean).join("، ") || "غير مسندة"}</div> },
     { accessorKey: "priority", header: "الأولوية", cell: ({ row }) => <Badge variant={priorityVariant(row.original.priority)}>{TASK_PRIORITY_LABELS[row.original.priority]}</Badge> },
-    { accessorKey: "status", header: "الحالة", cell: ({ row }) => <StatusBadge status={TASK_STATUS_LABELS[row.original.status]} /> },
+    { accessorKey: "status", header: "الحالة", cell: ({ row }) => row.original.approvalStatus === "pending" ? <TaskApprovalBadge status={row.original.approvalStatus} /> : <StatusBadge status={TASK_STATUS_LABELS[row.original.status]} /> },
     { accessorKey: "dueDate", header: "الاستحقاق", cell: ({ row }) => <div><p>{formatArabicDate(row.original.dueDate, "d MMM yyyy")}</p>{row.original.delayDays > 0 ? <p className="mt-1 text-[10px] font-bold text-[#D64545]">تأخير {row.original.delayDays} يوم</p> : null}</div> },
     { id: "actions", header: "الإجراءات", enableSorting: false, cell: ({ row }) => <TaskActions task={row.original} /> },
   ];
@@ -603,11 +604,15 @@ function taskFiltersFromSearchParams(searchParams: Pick<URLSearchParams, "get">)
 }
 
 export function AllTasksPage() {
-  const { currentUser, tasks, departments, users, goals } = useData();
+  const { currentUser, tasks, allTasks, departments, users, goals } = useData();
   const searchParams = useSearchParams();
   const [filters, setFilters] = useState<TaskListFilters>(() => taskFiltersFromSearchParams(searchParams));
   const canCreate = hasPermission(currentUser, "tasks:create");
-  const visible = useMemo(() => tasks.filter((task) => {
+  const listedTasks = useMemo(
+    () => selectAllTasksPageEntries(allTasks, tasks),
+    [allTasks, tasks],
+  );
+  const visible = useMemo(() => listedTasks.filter((task) => {
     if (task.deletedAt || task.archivedAt) return false;
     const plannedDate = parseISO(task.plannedDate);
     const weekPeriod = getMonthWeekPeriod(task.plannedDate);
@@ -632,9 +637,9 @@ export function AllTasksPage() {
       : currentUser?.departmentIds ?? [];
     if (!matchesTaskCollaborationFilter(task, filters.collaboration, userDepartmentIds)) return false;
     return true;
-  }), [currentUser?.departmentIds, filters, tasks]);
+  }), [currentUser?.departmentIds, filters, listedTasks]);
   const columns = useMemo(() => buildTaskColumns(departments, users, goals), [departments, goals, users]);
-  const years = Array.from(new Set(tasks.map((task) => getYear(parseISO(task.plannedDate))))).sort((a, b) => b - a);
+  const years = Array.from(new Set(listedTasks.map((task) => getYear(parseISO(task.plannedDate))))).sort((a, b) => b - a);
   const allowedMonths = filters.quarter === "all"
     ? ARABIC_MONTHS.map((label, index) => ({ label, value: String(index + 1) }))
     : ARABIC_MONTHS

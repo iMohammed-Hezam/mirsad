@@ -1,8 +1,10 @@
 import type {
   AppNotificationType,
+  Department,
   Task,
   User,
 } from "@/types";
+import { canReviewTaskApproval } from "@/lib/permissions";
 
 export interface TaskNotificationDraft {
   type: AppNotificationType;
@@ -13,6 +15,69 @@ export interface TaskNotificationDraft {
   title: string;
   message: string;
 }
+
+export function getActiveTaskDepartments(
+  departmentIds: readonly string[],
+  departments: readonly Department[],
+): Department[] {
+  const membershipIds = new Set(departmentIds);
+  return departments.filter(
+    (department) => department.isActive && membershipIds.has(department.id),
+  );
+}
+
+export function getEmployeeTaskDepartmentDefault(
+  availableDepartments: readonly Department[],
+  existingDepartmentId?: string,
+): string {
+  if (existingDepartmentId) return existingDepartmentId;
+  return availableDepartments.length === 1 ? availableDepartments[0].id : "";
+}
+
+export function isTaskDepartmentSelectionAllowed(
+  departmentId: string,
+  availableDepartments: readonly Department[],
+): boolean {
+  return availableDepartments.some((department) => department.id === departmentId);
+}
+
+export function filterTaskApprovalsByDepartment(
+  tasks: readonly Task[],
+  departmentId: string,
+): Task[] {
+  if (departmentId === "all") return [...tasks];
+  return tasks.filter((task) => task.departmentId === departmentId);
+}
+
+/**
+ * يحل رابط طلب الاعتماد بعد تطبيق صلاحية المراجعة وحالة Pending، ولا يعيد
+ * أي بيانات للمهمة عندما تكون خارج نطاق المستخدم أو لم تعد بانتظار الاعتماد.
+ */
+export function findReviewableTaskApprovalById(
+  user: User | null | undefined,
+  tasks: readonly Task[],
+  taskId: string | null | undefined,
+): Task | null {
+  if (!taskId) return null;
+  const reviewableTasks = tasks.filter((task) => canReviewTaskApproval(user, task));
+  return reviewableTasks.find((task) => task.id === taskId) ?? null;
+}
+
+/**
+ * تحافظ صفحة جميع المهام على نطاق التنفيذ المعتمد كما هو، وتضيف فقط طلبات
+ * الاعتماد المعلقة من المهام التي سبق أن مرّت عبر فلترة صلاحيات المستخدم.
+ */
+export function selectAllTasksPageEntries(
+  accessibleTasks: readonly Task[],
+  activeApprovedTasks: readonly Task[],
+): Task[] {
+  const activeApprovedTaskIds = new Set(activeApprovedTasks.map((task) => task.id));
+  return accessibleTasks.filter(
+    (task) =>
+      activeApprovedTaskIds.has(task.id) || task.approvalStatus === "pending",
+  );
+}
+
 export function getTaskApprovalSupervisorIds(
   task: Pick<Task, "departmentId">,
   users: readonly User[],

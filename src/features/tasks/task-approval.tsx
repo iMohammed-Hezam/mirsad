@@ -15,7 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
@@ -43,7 +43,15 @@ import { formatArabicDate, toISODate } from "@/lib/date-utils";
 import {
   canEditOwnTaskSubmission,
   canReviewTaskApproval,
+  getSupervisorDepartmentIds,
 } from "@/lib/permissions";
+import {
+  filterTaskApprovalsByDepartment,
+  findReviewableTaskApprovalById,
+  getActiveTaskDepartments,
+  getEmployeeTaskDepartmentDefault,
+  isTaskDepartmentSelectionAllowed,
+} from "@/lib/task-approval";
 import {
   TASK_APPROVAL_STATUS_LABELS,
   TASK_PRIORITY_LABELS,
@@ -56,7 +64,7 @@ const employeeTaskSchema = z
   .object({
     title: z.string().trim().min(3, "اسم المهمة يجب ألا يقل عن 3 أحرف").max(180),
     notes: z.string().trim().max(600, "الملاحظة طويلة جدًا").optional(),
-    departmentId: z.string().min(1, "اختر القسم"),
+    departmentId: z.string().min(1, "اختر قسم المهمة"),
     plannedDate: z.string().min(1, "حدد تاريخ المهمة"),
     dueDate: z.string().min(1, "حدد تاريخ الاستحقاق"),
     priority: z.enum(["low", "medium", "high"]),
@@ -123,16 +131,24 @@ export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
   const existing = taskId ? allTasks.find((task) => task.id === taskId) : undefined;
   const editable = existing ? canEditOwnTaskSubmission(currentUser, existing) : true;
   const today = toISODate(new Date());
-  const availableDepartments = departments.filter(
-    (department) =>
-      department.isActive && Boolean(currentUser?.departmentIds.includes(department.id)),
+  const availableDepartments = getActiveTaskDepartments(
+    currentUser?.departmentIds ?? [],
+    departments,
   );
+  const fixedDepartment = existing
+    ? departments.find((department) => department.id === existing.departmentId)
+    : availableDepartments.length === 1
+      ? availableDepartments[0]
+      : undefined;
   const form = useForm<EmployeeTaskFormValues>({
     resolver: zodResolver(employeeTaskSchema),
     defaultValues: {
       title: existing?.title ?? "",
       notes: existing?.notes ?? "",
-      departmentId: existing?.departmentId ?? availableDepartments[0]?.id ?? "",
+      departmentId: getEmployeeTaskDepartmentDefault(
+        availableDepartments,
+        existing?.departmentId,
+      ),
       plannedDate: existing?.plannedDate ?? today,
       dueDate: existing?.dueDate ?? today,
       priority: existing?.priority ?? "medium",
@@ -147,6 +163,13 @@ export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
   }
 
   async function submit(values: EmployeeTaskFormValues) {
+    const departmentAllowed = existing
+      ? values.departmentId === existing.departmentId
+      : isTaskDepartmentSelectionAllowed(values.departmentId, availableDepartments);
+    if (!departmentAllowed) {
+      form.setError("departmentId", { message: "اختر قسم المهمة" });
+      return;
+    }
     const payload: SubmitEmployeeTaskInput = {
       ...values,
       notes: values.notes ?? "",
@@ -204,11 +227,20 @@ export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
             <FormField className="md:col-span-2" label="وصف مختصر" error={form.formState.errors.notes?.message}>
               <Textarea {...form.register("notes")} rows={4} placeholder="ما العمل المطلوب وما النتيجة المتوقعة؟" />
             </FormField>
-            <FormField label="القسم" required error={form.formState.errors.departmentId?.message} hint={existing ? "لا يمكن تغيير القسم بعد إعادة المهمة." : "تظهر الأقسام المرتبطة بحسابك فقط."}>
-              <Select {...form.register("departmentId")} disabled={Boolean(existing)}>
-                <option value="">اختر القسم</option>
-                {availableDepartments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
-              </Select>
+            <FormField label="قسم المهمة" required error={form.formState.errors.departmentId?.message} hint={existing ? "لا يمكن تغيير القسم بعد إعادة المهمة." : availableDepartments.length === 1 ? "حُدد تلقائيًا لأن حسابك مرتبط بقسم واحد." : "تظهر الأقسام المرتبطة بحسابك فقط."}>
+              {fixedDepartment ? (
+                <>
+                  <input type="hidden" {...form.register("departmentId")} />
+                  <div className="flex h-11 items-center rounded-xl border border-slate-200 bg-slate-50 px-3">
+                    <Badge variant="outline">{fixedDepartment.name}</Badge>
+                  </div>
+                </>
+              ) : (
+                <Select {...form.register("departmentId")} invalid={Boolean(form.formState.errors.departmentId)}>
+                  <option value="">اختر القسم</option>
+                  {availableDepartments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+                </Select>
+              )}
             </FormField>
             <FormField label="الأولوية" required error={form.formState.errors.priority?.message}>
               <Select {...form.register("priority")}>
@@ -446,14 +478,52 @@ function TaskReviewModal({ task, open, onOpenChange }: { task: Task | null; open
 }
 
 export function TaskApprovalsPage() {
-  const { currentUser, allTasks, departments, users } = useData();
+  const { currentUser, allTasks, departments, users, isHydrated } = useData();
+  const searchParams = useSearchParams();
+  const requestedTaskId = searchParams.get("taskId");
   const [selected, setSelected] = useState<Task | null>(null);
-  const pending = useMemo(
+  const [selectedDepartmentFilter, setSelectedDepartmentFilter] = useState("all");
+  const [dismissedDeepLinkTaskId, setDismissedDeepLinkTaskId] = useState<string | null>(null);
+  const supervisorDepartmentIds = useMemo(
+    () => getSupervisorDepartmentIds(currentUser),
+    [currentUser],
+  );
+  const supervisedDepartments = useMemo(
+    () => getActiveTaskDepartments(supervisorDepartmentIds, departments),
+    [departments, supervisorDepartmentIds],
+  );
+  const accessiblePending = useMemo(
     () => allTasks
       .filter((task) => task.approvalStatus === "pending" && canReviewTaskApproval(currentUser, task))
       .sort((a, b) => (b.submittedAt ?? b.createdAt).localeCompare(a.submittedAt ?? a.createdAt)),
     [allTasks, currentUser],
   );
+  const selectedDepartment = selectedDepartmentFilter === "all" || supervisedDepartments.some(
+    (department) => department.id === selectedDepartmentFilter,
+  )
+    ? selectedDepartmentFilter
+    : "all";
+  const deepLinkTask = useMemo(
+    () => findReviewableTaskApprovalById(currentUser, accessiblePending, requestedTaskId),
+    [accessiblePending, currentUser, requestedTaskId],
+  );
+  const activeDeepLinkTask = dismissedDeepLinkTaskId === requestedTaskId
+    ? null
+    : deepLinkTask;
+  const departmentFilter = activeDeepLinkTask && supervisedDepartments.length > 1
+    ? activeDeepLinkTask.departmentId
+    : selectedDepartment;
+  const pending = useMemo(
+    () => filterTaskApprovalsByDepartment(accessiblePending, departmentFilter),
+    [accessiblePending, departmentFilter],
+  );
+  const selectedTask = selected
+    ? accessiblePending.find((task) => task.id === selected.id) ?? null
+    : activeDeepLinkTask;
+  const deepLinkUnavailable = Boolean(requestedTaskId && isHydrated && !deepLinkTask);
+  const selectedDepartmentName = supervisedDepartments.find(
+    (department) => department.id === departmentFilter,
+  )?.name;
 
   if (!currentUser || !["admin", "department_supervisor"].includes(currentUser.role)) {
     return <EmptyState title="لا توجد صلاحية لاعتماد المهام" description="اعتماد مهام الموظفين متاح لمشرف القسم ومدير النظام فقط." icon={<ClipboardCheck className="h-6 w-6" />} />;
@@ -467,8 +537,24 @@ export function TaskApprovalsPage() {
         description="راجع مهام الموظفين، وعدّل بيانات التنفيذ، ثم اعتمدها أو أعدها للتعديل."
         icon={ClipboardCheck}
       />
+      {deepLinkUnavailable ? (
+        <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-800" role="status">
+          لم تعد هذه المهمة بانتظار الاعتماد، أو لا تملك صلاحية مراجعتها.
+        </div>
+      ) : null}
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <Card><CardContent className="flex items-center gap-4 p-5"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-50 text-amber-600"><Clock3 className="h-5 w-5" /></span><div><p className="text-[10px] text-slate-400">بانتظار المراجعة</p><p className="mt-1 text-2xl font-black text-[#123F5D]">{pending.length}</p></div></CardContent></Card>
+        <Card><CardContent className="flex items-center gap-4 p-5"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-50 text-amber-600"><Clock3 className="h-5 w-5" /></span><div><p className="text-[10px] text-slate-400">بانتظار المراجعة{selectedDepartmentName ? ` — ${selectedDepartmentName}` : " — كل الأقسام"}</p><p className="mt-1 text-2xl font-black text-[#123F5D]">{pending.length}</p></div></CardContent></Card>
+        {supervisedDepartments.length > 1 ? (
+          <Card>
+            <CardContent className="p-5">
+              <label className="mb-2 block text-[10px] font-bold text-slate-500" htmlFor="task-approval-department-filter">قسم المهمة</label>
+              <Select id="task-approval-department-filter" aria-label="قسم المهمة" value={departmentFilter} onChange={(event) => setSelectedDepartmentFilter(event.target.value)}>
+                <option value="all">كل الأقسام</option>
+                {supervisedDepartments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
+              </Select>
+            </CardContent>
+          </Card>
+        ) : null}
       </div>
       <Card>
         <CardHeader><CardTitle>المهام الواردة</CardTitle></CardHeader>
@@ -479,7 +565,7 @@ export function TaskApprovalsPage() {
             return (
               <div key={task.id} className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-100 p-4 sm:flex-row sm:items-center">
                 <div className="min-w-0">
-                  <div className="mb-2 flex flex-wrap items-center gap-2"><TaskApprovalBadge status={task.approvalStatus} />{department ? <Badge variant="outline">{department.name}</Badge> : null}</div>
+                  <div className="mb-2 flex flex-wrap items-center gap-2"><TaskApprovalBadge status={task.approvalStatus} /><Badge variant="outline">{department?.name ?? "قسم غير معروف"}</Badge></div>
                   <p className="font-black text-[#123F5D]">{task.title}</p>
                   <p className="mt-1 text-xs text-slate-500">أرسلها {employee?.fullName ?? "موظف القسم"} • {formatArabicDate(task.submittedAt ?? task.createdAt, "d MMMM، HH:mm")}</p>
                   <p className="mt-2 inline-flex items-center gap-1.5 text-[10px] text-slate-400"><CalendarCheck2 className="h-3.5 w-3.5" /> الاستحقاق {formatArabicDate(task.dueDate, "d MMMM yyyy")}</p>
@@ -490,7 +576,11 @@ export function TaskApprovalsPage() {
           }) : <EmptyState title="لا توجد مهام بانتظار الاعتماد" description="ستظهر هنا المهام التي يرسلها موظفو القسم." icon={<CheckCircle2 className="h-6 w-6" />} />}
         </CardContent>
       </Card>
-      <TaskReviewModal task={selected} open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }} />
+      <TaskReviewModal task={selectedTask} open={Boolean(selectedTask)} onOpenChange={(open) => {
+        if (open) return;
+        setSelected(null);
+        if (requestedTaskId) setDismissedDeepLinkTaskId(requestedTaskId);
+      }} />
     </div>
   );
 }

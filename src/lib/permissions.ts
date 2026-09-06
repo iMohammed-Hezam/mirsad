@@ -282,17 +282,13 @@ export function canViewTask(user: User | null | undefined, task: Task): boolean 
   if (user?.role === "employee") {
     return task.assigneeIds.includes(user.id) || task.createdBy === user.id;
   }
-  if (
-    user?.role === "department_supervisor" &&
-    task.assigneeIds.includes(user.id)
-  ) {
-    return true;
-  }
-  if (
-    user?.role === "department_supervisor" &&
-    task.requestingDepartmentId === user.departmentId
-  ) {
-    return true;
+  if (user?.role === "department_supervisor") {
+    if (task.assigneeIds.includes(user.id)) return true;
+    const supervisorDepartmentIds = getSupervisorDepartmentIds(user);
+    return (
+      supervisorDepartmentIds.includes(task.requestingDepartmentId) ||
+      supervisorDepartmentIds.includes(task.departmentId)
+    );
   }
   return canAccessDepartment(user, task.departmentId);
 }
