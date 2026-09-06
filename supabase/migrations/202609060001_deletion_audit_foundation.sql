@@ -8,8 +8,107 @@
 
 begin;
 
+-- Demo cleanup is denied unless a privileged DBA explicitly activates this
+-- private marker after the application and database rollout are coordinated.
+-- The migration itself is safe in every environment, including Production.
+create schema if not exists private;
+revoke all on schema private from public, anon, authenticated, service_role;
+
+create table private.runtime_environment (
+  singleton boolean primary key default true check (singleton),
+  environment_name text not null default 'disabled',
+  demo_cleanup_enabled boolean not null default false,
+  updated_at timestamptz not null default now(),
+  constraint runtime_environment_name_check
+    check (environment_name in ('disabled', 'staging', 'production')),
+  constraint runtime_environment_cleanup_scope_check
+    check (not demo_cleanup_enabled or environment_name = 'staging')
+);
+
+insert into private.runtime_environment (
+  singleton,
+  environment_name,
+  demo_cleanup_enabled
+) values (
+  true,
+  'disabled',
+  false
+)
+on conflict (singleton) do nothing;
+
+revoke all on table private.runtime_environment
+  from public, anon, authenticated, service_role;
+
+create table public.deletion_audit_operations (
+  id uuid primary key default gen_random_uuid(),
+  requested_cleanup_mode text not null,
+  requested_by uuid references public.profiles(id) on delete set null,
+  requested_by_name_snapshot text not null,
+  requested_by_role_snapshot text not null,
+  support_session_id uuid not null
+    references public.support_access_sessions(id) on delete restrict,
+  environment_name_snapshot text not null,
+  started_at timestamptz not null default now(),
+  completed_at timestamptz,
+  task_count integer not null default 0 check (task_count >= 0),
+  goal_count integer not null default 0 check (goal_count >= 0),
+  cleanup_status text not null default 'running',
+  reason text,
+  constraint deletion_audit_operations_mode_check
+    check (requested_cleanup_mode in ('clear', 'reset')),
+  constraint deletion_audit_operations_actor_name_check
+    check (char_length(btrim(requested_by_name_snapshot)) between 2 and 120),
+  constraint deletion_audit_operations_actor_role_check
+    check (char_length(btrim(requested_by_role_snapshot)) between 2 and 80),
+  constraint deletion_audit_operations_environment_check
+    check (environment_name_snapshot = 'staging'),
+  constraint deletion_audit_operations_status_check
+    check (cleanup_status in ('running', 'completed')),
+  constraint deletion_audit_operations_reason_check
+    check (reason is null or char_length(btrim(reason)) between 5 and 500),
+  constraint deletion_audit_operations_completion_check
+    check (
+      (cleanup_status = 'running' and completed_at is null)
+      or (
+        cleanup_status = 'completed'
+        and completed_at is not null
+        and completed_at >= started_at
+      )
+    )
+);
+
+comment on table public.deletion_audit_operations is
+  'Append-only batch audit for privileged staging cleanup requests.';
+comment on column public.deletion_audit_operations.requested_cleanup_mode is
+  'Requested cleanup behavior only; reset seeding occurs outside this database transaction.';
+
+create index deletion_audit_operations_started_at_idx
+  on public.deletion_audit_operations (started_at desc);
+create index deletion_audit_operations_actor_started_idx
+  on public.deletion_audit_operations (requested_by, started_at desc);
+
+alter table public.deletion_audit_operations enable row level security;
+
+create policy deletion_audit_operations_read_platform
+on public.deletion_audit_operations
+for select
+to authenticated
+using (
+  public.is_super_admin(auth.uid())
+  or (
+    public.is_active_user()
+    and public.current_profile_role() = 'management'::public.app_role
+  )
+);
+
+revoke all on table public.deletion_audit_operations
+  from public, anon, authenticated, service_role;
+grant select on table public.deletion_audit_operations to authenticated, service_role;
+
 create table public.deletion_audit_logs (
   id uuid primary key default gen_random_uuid(),
+  operation_id uuid
+    references public.deletion_audit_operations(id) on delete restrict,
   entity_type text not null,
   entity_id uuid not null,
   entity_title_snapshot text not null,
@@ -47,6 +146,7 @@ create table public.deletion_audit_logs (
         'duplicate',
         'invalid_data',
         'no_longer_needed',
+        'staging_demo_cleanup',
         'other'
       )
     ),
@@ -58,7 +158,22 @@ create table public.deletion_audit_logs (
   constraint deletion_audit_logs_other_reason_check
     check (delete_reason_code <> 'other' or delete_reason is not null),
   constraint deletion_audit_logs_delete_mode_check
-    check (delete_mode = 'soft'),
+    check (delete_mode in ('soft', 'hard')),
+  constraint deletion_audit_logs_mode_consistency_check
+    check (
+      (
+        delete_mode = 'soft'
+        and operation_id is null
+        and delete_reason_code <> 'staging_demo_cleanup'
+      )
+      or (
+        delete_mode = 'hard'
+        and operation_id is not null
+        and delete_reason_code = 'staging_demo_cleanup'
+        and restored_at is null
+        and restored_by is null
+      )
+    ),
   constraint deletion_audit_logs_restore_pair_check
     check (
       (restored_at is null and restored_by is null)
@@ -67,7 +182,7 @@ create table public.deletion_audit_logs (
 );
 
 comment on table public.deletion_audit_logs is
-  'Immutable administrative audit of guarded task and goal soft deletions.';
+  'Immutable item audit of guarded soft deletions and service-only staging hard cleanup.';
 comment on column public.deletion_audit_logs.entity_title_snapshot is
   'Historical title captured at deletion time; it does not depend on the live entity.';
 comment on column public.deletion_audit_logs.department_name_snapshot is
@@ -83,6 +198,9 @@ create index deletion_audit_logs_department_time_idx
   on public.deletion_audit_logs (department_id, deleted_at desc);
 create index deletion_audit_logs_actor_time_idx
   on public.deletion_audit_logs (deleted_by, deleted_at desc);
+create index deletion_audit_logs_operation_idx
+  on public.deletion_audit_logs (operation_id)
+  where operation_id is not null;
 
 alter table public.deletion_audit_logs enable row level security;
 
@@ -98,8 +216,9 @@ using (
   )
 );
 
-revoke all on table public.deletion_audit_logs from public, anon, authenticated;
+revoke all on table public.deletion_audit_logs from public, anon, authenticated, service_role;
 grant select on table public.deletion_audit_logs to authenticated;
+grant select on table public.deletion_audit_logs to service_role;
 
 -- A normal PostgREST UPDATE must never be able to set or clear deleted_at.
 -- SECURITY DEFINER deletion/restore functions run as the table owner and pass
@@ -486,6 +605,314 @@ revoke all on function public.delete_pending_goal(uuid, text, text) from public,
 grant execute on function public.delete_pending_task(uuid, text, text) to authenticated;
 grant execute on function public.delete_pending_goal(uuid, text, text) to authenticated;
 
+-- Service-only maintenance path for clearing staging demo activity. The caller
+-- supplies only the real application actor ID and requested cleanup mode; role,
+-- support access, and environment authorization are revalidated in the DB.
+create or replace function public.service_clear_staging_demo_activity(
+  p_actor_id uuid,
+  p_requested_cleanup_mode text,
+  p_reason text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_actor_role public.app_role;
+  v_actor_name text;
+  v_support_session_id uuid;
+  v_environment_name text;
+  v_cleanup_enabled boolean;
+  v_cleanup_mode text := lower(btrim(coalesce(p_requested_cleanup_mode, '')));
+  v_reason text := nullif(btrim(coalesce(p_reason, '')), '');
+  v_operation_id uuid := gen_random_uuid();
+  v_operation_at timestamptz;
+  v_task_count integer;
+  v_goal_count integer;
+  v_task_audit_count integer;
+  v_goal_audit_count integer;
+  v_task_deleted_count integer := 0;
+  v_goal_deleted_count integer := 0;
+  v_deleted_in_pass integer;
+begin
+  if coalesce(auth.role(), '') <> 'service_role' then
+    raise exception using
+      errcode = '42501',
+      message = 'هذه العملية متاحة لمسار صيانة الخادم فقط.';
+  end if;
+
+  if v_cleanup_mode not in ('clear', 'reset') then
+    raise exception using
+      errcode = '22023',
+      message = 'وضع تنظيف Demo غير صالح.';
+  end if;
+
+  if v_reason is not null and char_length(v_reason) not between 5 and 500 then
+    raise exception using
+      errcode = '22023',
+      message = 'تفاصيل عملية التنظيف يجب أن تكون بين 5 و500 حرف.';
+  end if;
+
+  select profile.role, profile.full_name
+    into v_actor_role, v_actor_name
+  from public.profiles as profile
+  where profile.id = p_actor_id
+    and profile.is_active;
+
+  if not found or v_actor_role <> 'super_admin'::public.app_role then
+    raise exception using
+      errcode = '42501',
+      message = 'يتطلب تنظيف Demo مدير منصة فعالًا.';
+  end if;
+
+  select session.id
+    into v_support_session_id
+  from public.support_access_sessions as session
+  where session.super_admin_id = p_actor_id
+    and session.ended_at is null
+    and session.started_at <= now()
+    and session.expires_at > now()
+  order by session.started_at desc, session.id
+  limit 1;
+
+  if not found then
+    raise exception using
+      errcode = '42501',
+      message = 'يتطلب تنظيف Demo جلسة دعم فعالة.';
+  end if;
+
+  select environment.environment_name, environment.demo_cleanup_enabled
+    into v_environment_name, v_cleanup_enabled
+  from private.runtime_environment as environment
+  where environment.singleton;
+
+  if not found
+     or v_environment_name is distinct from 'staging'
+     or v_cleanup_enabled is distinct from true then
+    raise exception using
+      errcode = '42501',
+      message = 'رفض التنفيذ: تنظيف Demo غير مفعل في بيئة Staging الخاصة.';
+  end if;
+
+  -- A concurrent cleanup fails before any audit or operational write occurs.
+  if not pg_catalog.pg_try_advisory_xact_lock(72419970130601::bigint) then
+    raise exception using
+      errcode = '55P03',
+      message = 'توجد عملية تنظيف Demo أخرى قيد التنفيذ.';
+  end if;
+
+  -- Block concurrent operational writes while counts, snapshots, and physical
+  -- deletes are reconciled. Readers remain available during the transaction.
+  lock table
+    public.notifications,
+    public.task_message_mentions,
+    public.task_thread_reads,
+    public.task_messages,
+    public.task_routing_events,
+    public.task_approval_events,
+    public.task_non_completion_reports,
+    public.task_time_pauses,
+    public.task_time_entries,
+    public.task_assignees,
+    public.task_activity_events,
+    public.tasks,
+    public.goal_approval_events,
+    public.goals
+  in share row exclusive mode;
+
+  v_operation_at := clock_timestamp();
+
+  select count(*) into v_task_count from public.tasks;
+  select count(*) into v_goal_count from public.goals;
+
+  insert into public.deletion_audit_operations (
+    id,
+    requested_cleanup_mode,
+    requested_by,
+    requested_by_name_snapshot,
+    requested_by_role_snapshot,
+    support_session_id,
+    environment_name_snapshot,
+    started_at,
+    cleanup_status,
+    reason
+  ) values (
+    v_operation_id,
+    v_cleanup_mode,
+    p_actor_id,
+    v_actor_name,
+    v_actor_role::text,
+    v_support_session_id,
+    v_environment_name,
+    v_operation_at,
+    'running',
+    v_reason
+  );
+
+  with inserted_task_audits as (
+    insert into public.deletion_audit_logs (
+      operation_id,
+      entity_type,
+      entity_id,
+      entity_title_snapshot,
+      department_id,
+      department_name_snapshot,
+      state_at_deletion,
+      approval_state_at_deletion,
+      deleted_by,
+      deleted_by_name_snapshot,
+      deleted_by_role,
+      deleted_at,
+      delete_reason_code,
+      delete_reason,
+      delete_mode
+    )
+    select
+      v_operation_id,
+      'task',
+      task.id,
+      task.title,
+      task.department_id,
+      department.name,
+      task.status::text,
+      task.approval_status::text,
+      p_actor_id,
+      v_actor_name,
+      v_actor_role::text,
+      v_operation_at,
+      'staging_demo_cleanup',
+      v_reason,
+      'hard'
+    from public.tasks as task
+    join public.departments as department on department.id = task.department_id
+    returning 1
+  )
+  select count(*) into v_task_audit_count from inserted_task_audits;
+
+  with inserted_goal_audits as (
+    insert into public.deletion_audit_logs (
+      operation_id,
+      entity_type,
+      entity_id,
+      entity_title_snapshot,
+      department_id,
+      department_name_snapshot,
+      state_at_deletion,
+      approval_state_at_deletion,
+      deleted_by,
+      deleted_by_name_snapshot,
+      deleted_by_role,
+      deleted_at,
+      delete_reason_code,
+      delete_reason,
+      delete_mode
+    )
+    select
+      v_operation_id,
+      'goal',
+      goal.id,
+      goal.title,
+      goal.department_id,
+      department.name,
+      goal.status::text,
+      goal.approval_status::text,
+      p_actor_id,
+      v_actor_name,
+      v_actor_role::text,
+      v_operation_at,
+      'staging_demo_cleanup',
+      v_reason,
+      'hard'
+    from public.goals as goal
+    join public.departments as department on department.id = goal.department_id
+    returning 1
+  )
+  select count(*) into v_goal_audit_count from inserted_goal_audits;
+
+  if v_task_audit_count <> v_task_count or v_goal_audit_count <> v_goal_count then
+    raise exception using
+      errcode = 'P0001',
+      message = 'فشل توثيق جميع عناصر Demo قبل التنظيف.';
+  end if;
+
+  -- Remove dependent operational history before deleting hierarchical items.
+  delete from public.notifications
+  where task_id is not null or goal_id is not null;
+  delete from public.task_message_mentions where true;
+  delete from public.task_thread_reads where true;
+  delete from public.task_messages where true;
+  delete from public.task_routing_events where true;
+  delete from public.task_approval_events where true;
+  delete from public.task_non_completion_reports where true;
+  delete from public.task_time_pauses where true;
+  delete from public.task_time_entries where true;
+  delete from public.task_assignees where true;
+  delete from public.task_activity_events where true;
+
+  loop
+    delete from public.tasks as task
+    where not exists (
+      select 1
+      from public.tasks as child
+      where child.parent_task_id = task.id
+    );
+    get diagnostics v_deleted_in_pass = row_count;
+    v_task_deleted_count := v_task_deleted_count + v_deleted_in_pass;
+    exit when v_deleted_in_pass = 0;
+  end loop;
+
+  delete from public.goal_approval_events where true;
+
+  loop
+    delete from public.goals as goal
+    where not exists (
+      select 1
+      from public.goals as child
+      where child.parent_goal_id = goal.id
+    );
+    get diagnostics v_deleted_in_pass = row_count;
+    v_goal_deleted_count := v_goal_deleted_count + v_deleted_in_pass;
+    exit when v_deleted_in_pass = 0;
+  end loop;
+
+  if v_task_deleted_count <> v_task_count or v_goal_deleted_count <> v_goal_count then
+    raise exception using
+      errcode = 'P0001',
+      message = 'فشل التحقق من أعداد عناصر Demo المحذوفة.';
+  end if;
+
+  update public.deletion_audit_operations
+  set completed_at = clock_timestamp(),
+      task_count = v_task_deleted_count,
+      goal_count = v_goal_deleted_count,
+      cleanup_status = 'completed'
+  where id = v_operation_id;
+
+  if not found then
+    raise exception using
+      errcode = 'P0001',
+      message = 'تعذر إكمال سجل عملية تنظيف Demo.';
+  end if;
+
+  return jsonb_build_object(
+    'operation_id', v_operation_id,
+    'requested_cleanup_mode', v_cleanup_mode,
+    'cleanup_completed', true,
+    'tasks', v_task_deleted_count,
+    'goals', v_goal_deleted_count,
+    'users_deleted', 0,
+    'departments_deleted', 0,
+    'seed_required', v_cleanup_mode = 'reset'
+  );
+end;
+$$;
+
+revoke all on function public.service_clear_staging_demo_activity(uuid, text, text)
+  from public, anon, authenticated;
+grant execute on function public.service_clear_staging_demo_activity(uuid, text, text)
+  to service_role;
+
 -- The unaudited legacy RPCs cannot remain callable during the coordinated
 -- rollout. Their guarded bodies also fail closed if privileges are re-granted.
 create or replace function public.soft_delete_task(p_task_id uuid)
@@ -516,8 +943,26 @@ begin
 end;
 $$;
 
+create or replace function public.admin_clear_staging_demo_activity(
+  p_confirmation text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  perform p_confirmation;
+  raise exception using
+    errcode = '42501',
+    message = 'تم إيقاف مسار تنظيف Demo القديم. استخدم مسار صيانة الخادم المدقق.';
+end;
+$$;
+
 revoke all on function public.soft_delete_task(uuid) from public, anon, authenticated;
 revoke all on function public.soft_delete_goal(uuid) from public, anon, authenticated;
+revoke all on function public.admin_clear_staging_demo_activity(text)
+  from public, anon, authenticated, service_role;
 
 commit;
 
