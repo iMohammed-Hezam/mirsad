@@ -1,5 +1,6 @@
 import type {
   AppNotificationType,
+  Department,
   Task,
   User,
 } from "@/types";
@@ -12,6 +13,39 @@ export interface TaskNotificationDraft {
   taskId: string;
   title: string;
   message: string;
+}
+
+export function getActiveTaskDepartments(
+  departmentIds: readonly string[],
+  departments: readonly Department[],
+): Department[] {
+  const membershipIds = new Set(departmentIds);
+  return departments.filter(
+    (department) => department.isActive && membershipIds.has(department.id),
+  );
+}
+
+export function getEmployeeTaskDepartmentDefault(
+  availableDepartments: readonly Department[],
+  existingDepartmentId?: string,
+): string {
+  if (existingDepartmentId) return existingDepartmentId;
+  return availableDepartments.length === 1 ? availableDepartments[0].id : "";
+}
+
+export function isTaskDepartmentSelectionAllowed(
+  departmentId: string,
+  availableDepartments: readonly Department[],
+): boolean {
+  return availableDepartments.some((department) => department.id === departmentId);
+}
+
+export function filterTaskApprovalsByDepartment(
+  tasks: readonly Task[],
+  departmentId: string,
+): Task[] {
+  if (departmentId === "all") return [...tasks];
+  return tasks.filter((task) => task.departmentId === departmentId);
 }
 
 /**
