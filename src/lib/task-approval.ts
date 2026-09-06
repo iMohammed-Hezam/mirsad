@@ -4,6 +4,7 @@ import type {
   Task,
   User,
 } from "@/types";
+import { canReviewTaskApproval } from "@/lib/permissions";
 
 export interface TaskNotificationDraft {
   type: AppNotificationType;
@@ -46,6 +47,20 @@ export function filterTaskApprovalsByDepartment(
 ): Task[] {
   if (departmentId === "all") return [...tasks];
   return tasks.filter((task) => task.departmentId === departmentId);
+}
+
+/**
+ * يحل رابط طلب الاعتماد بعد تطبيق صلاحية المراجعة وحالة Pending، ولا يعيد
+ * أي بيانات للمهمة عندما تكون خارج نطاق المستخدم أو لم تعد بانتظار الاعتماد.
+ */
+export function findReviewableTaskApprovalById(
+  user: User | null | undefined,
+  tasks: readonly Task[],
+  taskId: string | null | undefined,
+): Task | null {
+  if (!taskId) return null;
+  const reviewableTasks = tasks.filter((task) => canReviewTaskApproval(user, task));
+  return reviewableTasks.find((task) => task.id === taskId) ?? null;
 }
 
 /**

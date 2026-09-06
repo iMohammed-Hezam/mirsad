@@ -241,9 +241,9 @@ test("الإشعارات تبقى على وجهة الاعتماد دون تغي
     goalId: null,
   } satisfies Pick<AppNotification, "type" | "taskId" | "taskMessageId" | "goalId">;
 
-  assert.equal(getNotificationHref(notification), "/task-approvals");
+  assert.equal(getNotificationHref(notification), "/task-approvals?taskId=task-a");
   assert.equal(
     getNotificationHref({ ...notification, type: "task_approval_resubmitted" }),
-    "/task-approvals",
+    "/task-approvals?taskId=task-a",
   );
 });

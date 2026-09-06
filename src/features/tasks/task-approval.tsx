@@ -15,7 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
@@ -47,6 +47,7 @@ import {
 } from "@/lib/permissions";
 import {
   filterTaskApprovalsByDepartment,
+  findReviewableTaskApprovalById,
   getActiveTaskDepartments,
   getEmployeeTaskDepartmentDefault,
   isTaskDepartmentSelectionAllowed,
@@ -477,9 +478,12 @@ function TaskReviewModal({ task, open, onOpenChange }: { task: Task | null; open
 }
 
 export function TaskApprovalsPage() {
-  const { currentUser, allTasks, departments, users } = useData();
+  const { currentUser, allTasks, departments, users, isHydrated } = useData();
+  const searchParams = useSearchParams();
+  const requestedTaskId = searchParams.get("taskId");
   const [selected, setSelected] = useState<Task | null>(null);
   const [selectedDepartmentFilter, setSelectedDepartmentFilter] = useState("all");
+  const [dismissedDeepLinkTaskId, setDismissedDeepLinkTaskId] = useState<string | null>(null);
   const supervisorDepartmentIds = useMemo(
     () => getSupervisorDepartmentIds(currentUser),
     [currentUser],
@@ -494,15 +498,29 @@ export function TaskApprovalsPage() {
       .sort((a, b) => (b.submittedAt ?? b.createdAt).localeCompare(a.submittedAt ?? a.createdAt)),
     [allTasks, currentUser],
   );
-  const departmentFilter = selectedDepartmentFilter === "all" || supervisedDepartments.some(
+  const selectedDepartment = selectedDepartmentFilter === "all" || supervisedDepartments.some(
     (department) => department.id === selectedDepartmentFilter,
   )
     ? selectedDepartmentFilter
     : "all";
+  const deepLinkTask = useMemo(
+    () => findReviewableTaskApprovalById(currentUser, accessiblePending, requestedTaskId),
+    [accessiblePending, currentUser, requestedTaskId],
+  );
+  const activeDeepLinkTask = dismissedDeepLinkTaskId === requestedTaskId
+    ? null
+    : deepLinkTask;
+  const departmentFilter = activeDeepLinkTask && supervisedDepartments.length > 1
+    ? activeDeepLinkTask.departmentId
+    : selectedDepartment;
   const pending = useMemo(
     () => filterTaskApprovalsByDepartment(accessiblePending, departmentFilter),
     [accessiblePending, departmentFilter],
   );
+  const selectedTask = selected
+    ? accessiblePending.find((task) => task.id === selected.id) ?? null
+    : activeDeepLinkTask;
+  const deepLinkUnavailable = Boolean(requestedTaskId && isHydrated && !deepLinkTask);
   const selectedDepartmentName = supervisedDepartments.find(
     (department) => department.id === departmentFilter,
   )?.name;
@@ -519,6 +537,11 @@ export function TaskApprovalsPage() {
         description="راجع مهام الموظفين، وعدّل بيانات التنفيذ، ثم اعتمدها أو أعدها للتعديل."
         icon={ClipboardCheck}
       />
+      {deepLinkUnavailable ? (
+        <div className="mb-5 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-800" role="status">
+          لم تعد هذه المهمة بانتظار الاعتماد، أو لا تملك صلاحية مراجعتها.
+        </div>
+      ) : null}
       <div className="mb-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <Card><CardContent className="flex items-center gap-4 p-5"><span className="grid h-11 w-11 place-items-center rounded-xl bg-amber-50 text-amber-600"><Clock3 className="h-5 w-5" /></span><div><p className="text-[10px] text-slate-400">بانتظار المراجعة{selectedDepartmentName ? ` — ${selectedDepartmentName}` : " — كل الأقسام"}</p><p className="mt-1 text-2xl font-black text-[#123F5D]">{pending.length}</p></div></CardContent></Card>
         {supervisedDepartments.length > 1 ? (
@@ -553,7 +576,11 @@ export function TaskApprovalsPage() {
           }) : <EmptyState title="لا توجد مهام بانتظار الاعتماد" description="ستظهر هنا المهام التي يرسلها موظفو القسم." icon={<CheckCircle2 className="h-6 w-6" />} />}
         </CardContent>
       </Card>
-      <TaskReviewModal task={selected} open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }} />
+      <TaskReviewModal task={selectedTask} open={Boolean(selectedTask)} onOpenChange={(open) => {
+        if (open) return;
+        setSelected(null);
+        if (requestedTaskId) setDismissedDeepLinkTaskId(requestedTaskId);
+      }} />
     </div>
   );
 }

@@ -38,7 +38,7 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
   if (section === "employee") return <EmployeeDashboard />;
   if (section === "my-tasks") return <MyTasksPage />;
   if (section === "goal-approvals") return <GoalApprovalsPage />;
-  if (section === "task-approvals") return <TaskApprovalsPage />;
+  if (section === "task-approvals") return <Suspense fallback={<RouteSkeleton />}><TaskApprovalsPage /></Suspense>;
   if (section === "task-routing") return <TaskRoutingPage />;
 
   if (section === "goals") {

@@ -205,11 +205,11 @@ test("واجهة جميع المهام تعرض شارة الاعتماد وتف
 test("إشعارات طلب الاعتماد تفتح قائمة الاعتماد وبقية الوجهات تبقى كما هي", () => {
   assert.equal(
     getNotificationHref(notification({ type: "task_approval_submitted" })),
-    "/task-approvals",
+    "/task-approvals?taskId=task-1",
   );
   assert.equal(
     getNotificationHref(notification({ type: "task_approval_resubmitted" })),
-    "/task-approvals",
+    "/task-approvals?taskId=task-1",
   );
   assert.equal(
     getNotificationHref(notification({ type: "task_routing_submitted" })),
