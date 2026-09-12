@@ -7,6 +7,7 @@ import type {
   CreateDepartmentInput,
   CreateGoalInput,
   CreateTaskInput,
+  DeletePendingTaskInput,
   CreateUserInput,
   DashboardMetrics,
   DataMode,
@@ -184,7 +185,7 @@ export interface TasksContext {
   createTask: (input: CreateTaskInput) => DataActionResult<Task>;
   addTask: (input: CreateTaskInput) => DataActionResult<Task>;
   updateTask: (id: string, input: UpdateTaskInput) => DataActionResult<Task>;
-  deleteTask: (id: string) => DataActionResult<void>;
+  deletePendingTask: (input: DeletePendingTaskInput) => DataActionResult<void>;
   archiveTask: (id: string) => DataActionResult<Task>;
   restoreTask: (id: string) => DataActionResult<Task>;
   cancelTask: (id: string) => DataActionResult<Task>;

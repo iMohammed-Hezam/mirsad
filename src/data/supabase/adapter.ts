@@ -14,12 +14,17 @@ import {
   normalizeUserDepartmentIds,
 } from "../../lib/user-departments";
 import { isGoalLimitOnlyUpdate } from "../../lib/permissions";
+import {
+  getPendingTaskDeletionReasonError,
+  normalizePendingTaskDeletionInput,
+} from "../../lib/task-deletion";
 import type {
   AppNotification,
   CreateDepartmentInput,
   CreateGoalInput,
   CreateTaskInput,
   CreateUserInput,
+  DeletePendingTaskInput,
   Department,
   Goal,
   GoalApprovalStatus,
@@ -203,6 +208,45 @@ function adapterError(operation: string, error: PostgrestError): SupabaseAdapter
     hint: error.hint,
     cause: error,
   });
+}
+
+function pendingTaskDeletionError(error: PostgrestError): SupabaseAdapterError {
+  const metadata = {
+    code: error.code,
+    details: error.details,
+    hint: error.hint,
+    cause: error,
+  };
+
+  if (error.code === "P0002") {
+    return new SupabaseNotFoundError("delete-pending-task", "المهمة");
+  }
+  if (error.code === "42501") {
+    const message = error.message.includes("جلسة دعم")
+      ? "يتطلب هذا الإجراء جلسة دعم فعالة."
+      : "ليس لديك صلاحية حذف هذه المهمة.";
+    return new SupabaseAdapterError("delete-pending-task", message, metadata);
+  }
+  if (error.code === "22023") {
+    return new SupabaseAdapterError(
+      "delete-pending-task",
+      "يرجى تحديد سبب حذف صحيح.",
+      metadata,
+    );
+  }
+  if (error.code === "23514") {
+    const message = error.message.includes("سجل تنفيذ") || error.message.includes("بدأ تنفيذها")
+      ? "لا يمكن حذف مهمة بدأ تنفيذها."
+      : error.message.includes("مهام تفصيلية")
+        ? "لا يمكن حذف مهمة لديها مهام مرتبطة."
+        : "لا يمكن حذف هذه المهمة في حالتها الحالية.";
+    return new SupabaseAdapterError("delete-pending-task", message, metadata);
+  }
+  return new SupabaseAdapterError(
+    "delete-pending-task",
+    "تعذر حذف المهمة. حاول مرة أخرى.",
+    metadata,
+  );
 }
 
 function membershipData(
@@ -1523,10 +1567,21 @@ export class SupabaseDataAdapter {
     return mapTaskRow(row, nextAssignees ?? original.assigneeIds);
   }
 
-  async deleteTask(id: string): Promise<void> {
-    const response = await this.client.rpc("soft_delete_task", { p_task_id: id });
-    if (!requireData("delete-task", response)) {
-      throw new SupabaseNotFoundError("delete-task", "المهمة");
+  async deletePendingTask(input: DeletePendingTaskInput): Promise<void> {
+    const normalized = normalizePendingTaskDeletionInput(input);
+    const reasonError = getPendingTaskDeletionReasonError(normalized);
+    if (reasonError) {
+      throw new SupabaseValidationError("delete-pending-task", reasonError);
+    }
+
+    const response = await this.client.rpc("delete_pending_task", {
+      p_task_id: normalized.taskId,
+      p_delete_reason_code: normalized.reasonCode,
+      p_delete_reason: normalized.reasonDetails ?? null,
+    });
+    if (response.error) throw pendingTaskDeletionError(response.error);
+    if (!response.data) {
+      throw new SupabaseNotFoundError("delete-pending-task", "المهمة");
     }
   }
 
