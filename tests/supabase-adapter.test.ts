@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Session } from "@supabase/supabase-js";
+import type { PostgrestError, Session } from "@supabase/supabase-js";
 
 import {
   createSupabaseDataAdapter,
@@ -177,6 +177,9 @@ function readClient(options: {
   additionalMemberships?: ProfileDepartmentRow[];
   additionalTasks?: TaskRow[];
   additionalAssignees?: TaskAssigneeRow[];
+  rpcResponses?: Partial<
+    Record<string, { data: unknown; error: PostgrestError | null }>
+  >;
 } = {}) {
   const tables = {
     departments: [department, ...(options.additionalDepartments ?? [])],
@@ -201,6 +204,7 @@ function readClient(options: {
     system_settings: [settings],
   };
   const rpcCalls: string[] = [];
+  const rpcArgumentCalls: Array<{ name: string; args: unknown }> = [];
   const tableCalls: string[] = [];
   const queryCalls: Array<{
     table: string;
@@ -292,8 +296,11 @@ function readClient(options: {
       };
       return query;
     },
-    rpc(name: string) {
+    rpc(name: string, args?: unknown) {
       rpcCalls.push(name);
+      rpcArgumentCalls.push({ name, args });
+      const configuredResponse = options.rpcResponses?.[name];
+      if (configuredResponse) return Promise.resolve(configuredResponse);
       const data =
         name === "app_current_date"
           ? "2026-07-14"
@@ -313,6 +320,7 @@ function readClient(options: {
     client: client as unknown as MirsadSupabaseClient,
     authCalls,
     rpcCalls,
+    rpcArgumentCalls,
     tableCalls,
     queryCalls,
   };
@@ -751,6 +759,195 @@ test("soft delete uses permission-checked RPCs for goals and tasks", async () =>
   await adapter.deleteGoal(goal.id);
   await adapter.deleteTask(task.id);
   assert.deepEqual(rpcCalls, ["soft_delete_goal", "soft_delete_task"]);
+});
+
+test("normal task creation uses one atomic RPC and maps the server result", async () => {
+  const serverCompletedAt = "2026-07-14T09:30:00.000Z";
+  const createdRow: TaskRow = {
+    ...task,
+    id: "task-created",
+    status: "completed",
+    completed_at: serverCompletedAt,
+  };
+  const { client, rpcCalls, rpcArgumentCalls, tableCalls } = readClient({
+    rpcResponses: {
+      create_task_with_assignees: {
+        data: {
+          task: createdRow,
+          assignee_ids: [profile.id, "user-2"],
+        },
+        error: null,
+      },
+    },
+  });
+
+  const created = await createSupabaseDataAdapter(client).createTask({
+    title: "  مهمة ذرية  ",
+    notes: "  تفاصيل المهمة  ",
+    departmentId: department.id,
+    parentTaskId: null,
+    goalId: goal.id,
+    plannedDate: "2026-07-14",
+    dueDate: "2026-07-15",
+    priority: "high",
+    status: "completed",
+    completedAt: "2000-01-01T00:00:00.000Z",
+    executionMode: "employee",
+    assigneeIds: [profile.id, "user-2", profile.id],
+    timerEnabled: true,
+    estimatedMinutes: 90,
+    requestingDepartmentId: "client-requesting-department",
+    executingDepartmentId: "client-executing-department",
+    responsibleSupervisorId: "client-supervisor",
+  });
+
+  assert.deepEqual(rpcCalls, ["create_task_with_assignees"]);
+  assert.deepEqual(tableCalls, []);
+  assert.deepEqual(rpcArgumentCalls[0], {
+    name: "create_task_with_assignees",
+    args: {
+      p_title: "مهمة ذرية",
+      p_notes: "تفاصيل المهمة",
+      p_department_id: department.id,
+      p_parent_task_id: null,
+      p_goal_id: goal.id,
+      p_planned_date: "2026-07-14",
+      p_due_date: "2026-07-15",
+      p_priority: "high",
+      p_status: "completed",
+      p_execution_mode: "employee",
+      p_assignee_ids: [profile.id, "user-2", profile.id],
+      p_timer_enabled: true,
+      p_estimated_minutes: 90,
+    },
+  });
+  assert.equal(created.id, createdRow.id);
+  assert.equal(created.completedAt, serverCompletedAt);
+  assert.deepEqual(created.assigneeIds, [profile.id, "user-2"]);
+});
+
+test("atomic task creation sends supported lifecycle statuses unchanged", async () => {
+  const statuses = [
+    "not_started",
+    "in_progress",
+    "completed",
+    "on_hold",
+    "cancelled",
+  ] as const;
+
+  for (const status of statuses) {
+    const { client, rpcArgumentCalls } = readClient({
+      rpcResponses: {
+        create_task_with_assignees: {
+          data: {
+            task: {
+              ...task,
+              id: `task-${status}`,
+              status,
+              completed_at: status === "completed" ? now : null,
+            },
+            assignee_ids: [profile.id],
+          },
+          error: null,
+        },
+      },
+    });
+
+    await createSupabaseDataAdapter(client).createTask({
+      title: "مهمة صالحة",
+      plannedDate: "2026-07-14",
+      dueDate: "2026-07-15",
+      departmentId: department.id,
+      assigneeIds: [profile.id],
+      priority: "medium",
+      status,
+    });
+
+    assert.equal(
+      (rpcArgumentCalls[0]?.args as { p_status?: string }).p_status,
+      status,
+    );
+    assert.equal(
+      Object.hasOwn(rpcArgumentCalls[0]?.args as object, "p_completed_at"),
+      false,
+    );
+  }
+});
+
+test("invalid atomic RPC result fails safely without a legacy fallback", async () => {
+  const { client, rpcCalls, tableCalls } = readClient({
+    rpcResponses: {
+      create_task_with_assignees: {
+        data: { task: { id: "partial-task" }, assignee_ids: [] },
+        error: null,
+      },
+    },
+  });
+
+  await assert.rejects(
+    createSupabaseDataAdapter(client).createTask({
+      title: "مهمة صالحة",
+      plannedDate: "2026-07-14",
+      dueDate: "2026-07-15",
+      departmentId: department.id,
+      assigneeIds: [profile.id],
+      priority: "medium",
+    }),
+    (error) => {
+      assert.equal(error instanceof Error, true);
+      assert.equal((error as { operation?: string }).operation, "create-task");
+      assert.match((error as Error).message, /بيانات المهمة المتوقعة/);
+      return true;
+    },
+  );
+
+  assert.deepEqual(rpcCalls, ["create_task_with_assignees"]);
+  assert.deepEqual(tableCalls, []);
+});
+
+test("atomic RPC failure is mapped without a compensation request", async () => {
+  const { client, rpcCalls, tableCalls } = readClient({
+    rpcResponses: {
+      create_task_with_assignees: {
+        data: null,
+        error: {
+          code: "42501",
+          message: "permission denied",
+          details: "",
+          hint: "",
+          name: "PostgrestError",
+          toJSON: () => ({
+            code: "42501",
+            message: "permission denied",
+            details: "",
+            hint: "",
+            name: "PostgrestError",
+          }),
+        },
+      },
+    },
+  });
+
+  await assert.rejects(
+    createSupabaseDataAdapter(client).createTask({
+      title: "مهمة غير مصرح بها",
+      plannedDate: "2026-07-14",
+      dueDate: "2026-07-15",
+      departmentId: department.id,
+      assigneeIds: [profile.id],
+      priority: "medium",
+    }),
+    (error) => {
+      assert.equal((error as { operation?: string }).operation, "create-task");
+      assert.equal((error as { code?: string }).code, "42501");
+      assert.equal((error as Error).message, "ليس لديك صلاحية لتنفيذ هذه العملية.");
+      return true;
+    },
+  );
+
+  assert.deepEqual(rpcCalls, ["create_task_with_assignees"]);
+  assert.equal(rpcCalls.includes("soft_delete_task"), false);
+  assert.deepEqual(tableCalls, []);
 });
 
 test("first task view is recorded through the permission-checked RPC", async () => {
