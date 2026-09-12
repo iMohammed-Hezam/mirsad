@@ -12,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   Send,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
@@ -41,6 +42,7 @@ import {
 import { useData } from "@/data/providers/data-provider";
 import { formatArabicDate, toISODate } from "@/lib/date-utils";
 import {
+  canDeletePendingTask,
   canEditOwnTaskSubmission,
   canReviewTaskApproval,
   getSupervisorDepartmentIds,
@@ -52,6 +54,7 @@ import {
   getEmployeeTaskDepartmentDefault,
   isTaskDepartmentSelectionAllowed,
 } from "@/lib/task-approval";
+import { PendingTaskDeletionDialog } from "@/features/tasks/pending-task-deletion-dialog";
 import {
   TASK_APPROVAL_STATUS_LABELS,
   TASK_PRIORITY_LABELS,
@@ -319,9 +322,20 @@ export function EmployeeTaskRequestsPanel({ tasks }: { tasks: Task[] }) {
   );
 }
 
-function TaskReviewModal({ task, open, onOpenChange }: { task: Task | null; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const { users, allGoals, settings, reviewTaskApproval } = useData();
+function TaskReviewModal({
+  task,
+  open,
+  onOpenChange,
+  onTaskDeleted,
+}: {
+  task: Task | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onTaskDeleted: () => void;
+}) {
+  const { currentUser, users, allGoals, settings, reviewTaskApproval } = useData();
   const [decision, setDecision] = useState<"approved" | "changes_requested" | "rejected" | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
   const form = useForm<ReviewFormValues>({
     resolver: zodResolver(reviewSchema),
     defaultValues: {
@@ -365,6 +379,7 @@ function TaskReviewModal({ task, open, onOpenChange }: { task: Task | null; open
   );
   const selectedAssignees = form.watch("assigneeIds");
   const timerEnabled = form.watch("timerEnabled");
+  const deletable = canDeletePendingTask(currentUser, task);
 
   function toggleAssignee(id: string, checked: boolean) {
     form.setValue(
@@ -420,7 +435,8 @@ function TaskReviewModal({ task, open, onOpenChange }: { task: Task | null; open
   }
 
   return (
-    <Modal
+    <>
+      <Modal
       open={open}
       onOpenChange={onOpenChange}
       title="مراجعة واعتماد المهمة"
@@ -429,10 +445,21 @@ function TaskReviewModal({ task, open, onOpenChange }: { task: Task | null; open
       footer={
         <div className="flex w-full flex-wrap justify-between gap-2">
           <div className="flex gap-2">
-            <Button variant="danger" loading={decision === "rejected"} disabled={decision !== null} leadingIcon={<XCircle className="h-4 w-4" />} onClick={() => void decide("rejected")}>رفض</Button>
-            <Button variant="warning" loading={decision === "changes_requested"} disabled={decision !== null} leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={() => void decide("changes_requested")}>إعادة للتعديل</Button>
+            {deletable ? (
+              <Button
+                variant="outline"
+                className="border-red-200 text-[#D64545] hover:bg-red-50"
+                disabled={decision !== null || deleteOpen}
+                leadingIcon={<Trash2 className="h-4 w-4" />}
+                onClick={() => setDeleteOpen(true)}
+              >
+                حذف المهمة
+              </Button>
+            ) : null}
+            <Button variant="danger" loading={decision === "rejected"} disabled={decision !== null || deleteOpen} leadingIcon={<XCircle className="h-4 w-4" />} onClick={() => void decide("rejected")}>رفض</Button>
+            <Button variant="warning" loading={decision === "changes_requested"} disabled={decision !== null || deleteOpen} leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={() => void decide("changes_requested")}>إعادة للتعديل</Button>
           </div>
-          <Button variant="success" loading={decision === "approved"} disabled={decision !== null} leadingIcon={<CheckCircle2 className="h-4 w-4" />} onClick={() => void decide("approved")}>اعتماد المهمة</Button>
+          <Button variant="success" loading={decision === "approved"} disabled={decision !== null || deleteOpen} leadingIcon={<CheckCircle2 className="h-4 w-4" />} onClick={() => void decide("approved")}>اعتماد المهمة</Button>
         </div>
       }
     >
@@ -473,12 +500,20 @@ function TaskReviewModal({ task, open, onOpenChange }: { task: Task | null; open
           <Textarea {...form.register("note")} rows={3} placeholder="اكتب ما يحتاجه الموظف بوضوح..." />
         </FormField>
       </div>
-    </Modal>
+      </Modal>
+      <PendingTaskDeletionDialog
+        task={task}
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        onDeleted={onTaskDeleted}
+      />
+    </>
   );
 }
 
 export function TaskApprovalsPage() {
   const { currentUser, allTasks, departments, users, isHydrated } = useData();
+  const router = useRouter();
   const searchParams = useSearchParams();
   const requestedTaskId = searchParams.get("taskId");
   const [selected, setSelected] = useState<Task | null>(null);
@@ -576,11 +611,22 @@ export function TaskApprovalsPage() {
           }) : <EmptyState title="لا توجد مهام بانتظار الاعتماد" description="ستظهر هنا المهام التي يرسلها موظفو القسم." icon={<CheckCircle2 className="h-6 w-6" />} />}
         </CardContent>
       </Card>
-      <TaskReviewModal task={selectedTask} open={Boolean(selectedTask)} onOpenChange={(open) => {
-        if (open) return;
-        setSelected(null);
-        if (requestedTaskId) setDismissedDeepLinkTaskId(requestedTaskId);
-      }} />
+      <TaskReviewModal
+        task={selectedTask}
+        open={Boolean(selectedTask)}
+        onOpenChange={(open) => {
+          if (open) return;
+          setSelected(null);
+          if (requestedTaskId) setDismissedDeepLinkTaskId(requestedTaskId);
+        }}
+        onTaskDeleted={() => {
+          setSelected(null);
+          if (requestedTaskId) {
+            setDismissedDeepLinkTaskId(requestedTaskId);
+            router.replace("/task-approvals");
+          }
+        }}
+      />
     </div>
   );
 }

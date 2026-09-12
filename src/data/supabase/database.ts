@@ -755,6 +755,14 @@ export interface Database {
         Args: { p_task_id: string };
         Returns: boolean;
       };
+      delete_pending_task: {
+        Args: {
+          p_task_id: string;
+          p_delete_reason_code: string;
+          p_delete_reason: string | null;
+        };
+        Returns: boolean;
+      };
       create_task_with_assignees: {
         Args: {
           p_title: string;

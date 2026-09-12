@@ -305,6 +305,32 @@ export function canEditTask(user: User | null | undefined, task: Task): boolean 
   );
 }
 
+/**
+ * فحص UX أولي لحذف مهمة غير معتمدة. قاعدة البيانات تبقى هي
+ * مصدر الحكم لعلاقات المهمة وسجل التنفيذ وجلسة الدعم.
+ */
+export function canDeletePendingTask(
+  user: User | null | undefined,
+  task: Task,
+): boolean {
+  if (
+    !user?.isActive ||
+    task.deletedAt !== null ||
+    task.archivedAt !== null ||
+    task.status !== "not_started" ||
+    task.completedAt !== null ||
+    !["pending", "changes_requested", "rejected"].includes(task.approvalStatus)
+  ) {
+    return false;
+  }
+
+  if (user.role === "super_admin") return Boolean(user.supportAccessActive);
+  return (
+    user.role === "department_supervisor" &&
+    getSupervisorDepartmentIds(user).includes(task.departmentId)
+  );
+}
+
 export function canReviewTaskRouting(
   user: User | null | undefined,
   task: Task,
