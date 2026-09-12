@@ -621,7 +621,8 @@ select is(
   'activity failure leaves no partial activity'
 );
 
--- Existing specialized workflows and the fail-closed legacy delete remain.
+-- Existing specialized workflows and the legacy compensation delete remain
+-- available during the Expand compatibility window.
 select ok(
   to_regprocedure('public.submit_employee_task(text,text,uuid,date,date,public.task_priority)') is not null,
   'employee task submission RPC remains available'
@@ -635,12 +636,12 @@ select ok(
   'cross-department task submission RPC remains available'
 );
 select ok(
-  not has_function_privilege(
+  has_function_privilege(
     'authenticated',
     'public.soft_delete_task(uuid)',
     'execute'
   ),
-  'legacy soft delete remains fail-closed'
+  'legacy soft delete remains callable for current create compensation'
 );
 
 select * from finish();

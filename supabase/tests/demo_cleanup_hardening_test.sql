@@ -123,12 +123,12 @@ select ok(
   'service role alone has execute privilege on the cleanup RPC'
 );
 select ok(
-  not has_function_privilege(
+  has_function_privilege(
     'authenticated',
     'public.admin_clear_staging_demo_activity(text)',
     'execute'
   ),
-  'authenticated cannot execute the legacy cleanup RPC'
+  'authenticated retains baseline execute on legacy cleanup during Expand'
 );
 select ok(
   not has_function_privilege(

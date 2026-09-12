@@ -10,8 +10,16 @@ const migration = readFileSync(
   "utf8",
 );
 
-const functionBody = (name: string) => {
-  const match = migration.match(
+const legacyDeleteMigration = readFileSync(
+  new URL(
+    "../supabase/migrations/202607190003_supervisor_soft_delete.sql",
+    import.meta.url,
+  ),
+  "utf8",
+);
+
+const functionBody = (name: string, source = migration) => {
+  const match = source.match(
     new RegExp(
       `create or replace function public\\.${name}\\([\\s\\S]*?\\n\\$\\$;`,
       "i",
@@ -163,13 +171,24 @@ test("approval, routing, creator, and ownership fields are server-derived", () =
   assert.doesNotMatch(atomicCreate, /set_config\('mirsad\.task_routing_transition'/);
 });
 
-test("legacy delete retirement stays fail-closed and no compensation contract is added", () => {
-  assert.match(functionBody("soft_delete_task"), /تم إيقاف مسار حذف المهمة القديم/);
-  assert.doesNotMatch(migration, /compensat(?:e|ion)_task/i);
-  assert.ok(
-    migration.indexOf("create or replace function public.create_task_with_assignees") <
-      migration.indexOf("create or replace function public.soft_delete_task"),
+test("Expand preserves the current legacy compensation contract without adding a new one", () => {
+  assert.match(
+    functionBody("soft_delete_task", legacyDeleteMigration),
+    /security definer/,
   );
+  assert.match(
+    legacyDeleteMigration,
+    /grant execute on function public\.soft_delete_task\(uuid\) to authenticated/,
+  );
+  assert.doesNotMatch(
+    migration,
+    /create or replace function public\.soft_delete_task/,
+  );
+  assert.doesNotMatch(
+    migration,
+    /revoke all on function public\.soft_delete_task\(uuid\)/,
+  );
+  assert.doesNotMatch(migration, /compensat(?:e|ion)_task/i);
 });
 
 test("employee and cross-department RPC implementations remain outside this Foundation change", () => {

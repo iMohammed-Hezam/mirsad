@@ -10,8 +10,16 @@ const migration = readFileSync(
   "utf8",
 );
 
-const functionBody = (name: string) => {
-  const match = migration.match(
+const legacyCleanupMigration = readFileSync(
+  new URL(
+    "../supabase/migrations/202608110001_platform_access_roles.sql",
+    import.meta.url,
+  ),
+  "utf8",
+);
+
+const functionBody = (name: string, source = migration) => {
+  const match = source.match(
     new RegExp(
       `create or replace function public\\.${name}\\([\\s\\S]*?\\n\\$\\$;`,
       "i",
@@ -198,12 +206,25 @@ test("maintenance cleanup preserves identities and settings while removing opera
   assert.match(body, /'seed_required', v_cleanup_mode = 'reset'/);
 });
 
-test("legacy cleanup fails closed and cannot forward to the service RPC", () => {
-  const body = functionBody("admin_clear_staging_demo_activity");
-  assert.match(body, /تم إيقاف مسار تنظيف Demo القديم/);
+test("Expand retains baseline legacy cleanup without weakening the new service RPC", () => {
+  const body = functionBody(
+    "admin_clear_staging_demo_activity",
+    legacyCleanupMigration,
+  );
+  assert.match(body, /security definer/);
+  assert.match(body, /public\.is_super_admin\(\)/);
+  assert.match(body, /settings\.version = 'staging-demo'/);
   assert.doesNotMatch(body, /service_clear_staging_demo_activity/);
   assert.match(
+    legacyCleanupMigration,
+    /grant execute on function public\.admin_clear_staging_demo_activity\(text\) to authenticated/,
+  );
+  assert.doesNotMatch(
     migration,
-    /revoke all on function public\.admin_clear_staging_demo_activity\(text\)[\s\S]*?from public, anon, authenticated, service_role/,
+    /create or replace function public\.admin_clear_staging_demo_activity/,
+  );
+  assert.doesNotMatch(
+    migration,
+    /revoke all on function public\.admin_clear_staging_demo_activity\(text\)/,
   );
 });

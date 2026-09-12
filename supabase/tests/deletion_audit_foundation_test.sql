@@ -323,7 +323,8 @@ select is(
   'failed task deletion leaves no partial audit row'
 );
 
--- Direct and legacy Task bypasses are closed.
+-- Direct Task bypasses stay closed while the baseline legacy RPC remains
+-- available during the Expand compatibility window.
 set local role authenticated;
 select is(
   pg_temp.sqlstate_of($$update public.tasks set deleted_at = now() where id = '20000000-0000-4000-8000-000000000014'$$),
@@ -336,11 +337,20 @@ select is(
   'authenticated hard task delete is denied'
 );
 select is(
-  pg_temp.sqlstate_of($$select public.soft_delete_task('20000000-0000-4000-8000-000000000016')$$),
-  '42501',
-  'legacy task RPC cannot bypass audited deletion'
+  public.soft_delete_task('20000000-0000-4000-8000-000000000016'),
+  true,
+  'legacy task RPC remains callable during Expand'
 );
 reset role;
+select ok(
+  (select deleted_at is not null from public.tasks where id = '20000000-0000-4000-8000-000000000016'),
+  'legacy task RPC passes the deleted_at owner guard'
+);
+select is(
+  (select count(*) from public.deletion_audit_logs where entity_id = '20000000-0000-4000-8000-000000000016'),
+  0::bigint,
+  'legacy task deletion is explicitly unaudited during Expand'
+);
 
 -- Goal authorization and relationship guards.
 select set_config('request.jwt.claim.sub', '10000000-0000-4000-8000-000000000005', true);
@@ -408,11 +418,20 @@ select is(
   'authenticated hard goal delete is denied'
 );
 select is(
-  pg_temp.sqlstate_of($$select public.soft_delete_goal('30000000-0000-4000-8000-000000000011')$$),
-  '42501',
-  'legacy goal RPC cannot bypass audited deletion'
+  public.soft_delete_goal('30000000-0000-4000-8000-000000000011'),
+  true,
+  'legacy goal RPC remains callable during Expand'
 );
 reset role;
+select ok(
+  (select deleted_at is not null from public.goals where id = '30000000-0000-4000-8000-000000000011'),
+  'legacy goal RPC passes the deleted_at owner guard'
+);
+select is(
+  (select count(*) from public.deletion_audit_logs where entity_id = '30000000-0000-4000-8000-000000000011'),
+  0::bigint,
+  'legacy goal deletion is explicitly unaudited during Expand'
+);
 
 -- RLS read matrix: support access is intentionally irrelevant to audit reads.
 update public.support_access_sessions

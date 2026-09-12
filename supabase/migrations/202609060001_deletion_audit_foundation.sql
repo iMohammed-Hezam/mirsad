@@ -1,10 +1,18 @@
 -- Munjaz: append-only deletion audit and guarded pending-item soft deletion.
 --
--- Rollout warning:
--- The current application still calls soft_delete_task/soft_delete_goal. This
--- migration intentionally retires those unaudited RPCs, so it must be applied
--- only as part of the coordinated staging rollout with the new application
--- clients.
+-- EXPAND PHASE ROLLOUT WARNING:
+-- This migration adds the new audited deletion, atomic task creation, and
+-- service-only Demo cleanup contracts while the current application continues
+-- to use soft_delete_task, soft_delete_goal, and
+-- admin_clear_staging_demo_activity. Those baseline legacy functions and their
+-- existing authenticated grants are intentionally left unchanged here.
+--
+-- During this compatibility window, new deletion paths are audited but legacy
+-- deletions are not guaranteed to write deletion audit rows. This migration is
+-- therefore not the final deletion-security state. A separate Contract
+-- migration must replace the three legacy RPCs with fail-closed bodies and
+-- revoke their obsolete EXECUTE privileges only after all runtime callers have
+-- migrated and the integrated application has been validated on Staging.
 
 begin;
 
@@ -1249,56 +1257,20 @@ revoke all on function public.service_clear_staging_demo_activity(uuid, text, te
 grant execute on function public.service_clear_staging_demo_activity(uuid, text, text)
   to service_role;
 
--- The unaudited legacy RPCs cannot remain callable during the coordinated
--- rollout. Their guarded bodies also fail closed if privileges are re-granted.
-create or replace function public.soft_delete_task(p_task_id uuid)
-returns boolean
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform p_task_id;
-  raise exception using
-    errcode = '42501',
-    message = 'تم إيقاف مسار حذف المهمة القديم. استخدم مسار الحذف المدقق.';
-end;
-$$;
-
-create or replace function public.soft_delete_goal(p_goal_id uuid)
-returns boolean
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform p_goal_id;
-  raise exception using
-    errcode = '42501',
-    message = 'تم إيقاف مسار حذف الهدف القديم. استخدم مسار الحذف المدقق.';
-end;
-$$;
-
-create or replace function public.admin_clear_staging_demo_activity(
-  p_confirmation text
-)
-returns jsonb
-language plpgsql
-security definer
-set search_path = ''
-as $$
-begin
-  perform p_confirmation;
-  raise exception using
-    errcode = '42501',
-    message = 'تم إيقاف مسار تنظيف Demo القديم. استخدم مسار صيانة الخادم المدقق.';
-end;
-$$;
-
-revoke all on function public.soft_delete_task(uuid) from public, anon, authenticated;
-revoke all on function public.soft_delete_goal(uuid) from public, anon, authenticated;
-revoke all on function public.admin_clear_staging_demo_activity(text)
-  from public, anon, authenticated, service_role;
+-- EXPAND compatibility boundary:
+-- The existing definitions and grants for soft_delete_task, soft_delete_goal,
+-- and admin_clear_staging_demo_activity are inherited unchanged from the
+-- historical migration chain. They remain callable only for current-application
+-- compatibility and must not be used by new code.
+--
+-- CONTRACT PHASE (separate future migration, not implemented here):
+-- 1. Replace soft_delete_task with a fail-closed body and revoke obsolete
+--    authenticated EXECUTE.
+-- 2. Replace soft_delete_goal with a fail-closed body and revoke obsolete
+--    authenticated EXECUTE.
+-- 3. Replace admin_clear_staging_demo_activity with a fail-closed body and
+--    revoke legacy EXECUTE from every obsolete caller role.
+-- 4. Assert that runtime legacy callers are zero before applying those changes.
 
 commit;
 

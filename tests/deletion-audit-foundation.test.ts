@@ -10,8 +10,16 @@ const migration = readFileSync(
   "utf8",
 );
 
-const functionBody = (name: string) => {
-  const match = migration.match(
+const legacyDeleteMigration = readFileSync(
+  new URL(
+    "../supabase/migrations/202607190003_supervisor_soft_delete.sql",
+    import.meta.url,
+  ),
+  "utf8",
+);
+
+const functionBody = (name: string, source = migration) => {
+  const match = source.match(
     new RegExp(
       `create or replace function public\\.${name}\\([\\s\\S]*?\\n\\$\\$;`,
       "i",
@@ -134,17 +142,21 @@ test("approval notifications are resolved narrowly without deleting history", ()
   assert.doesNotMatch(goal, /delete from public\.notifications/);
 });
 
-test("database guards close direct deleted_at, hard-delete, and legacy RPC bypasses", () => {
+test("database guards close direct bypasses while Expand retains baseline legacy RPCs", () => {
   assert.match(migration, /create or replace function public\.guard_audited_deleted_at_transition/);
   assert.match(migration, /before update of deleted_at on public\.tasks/);
   assert.match(migration, /before update of deleted_at on public\.goals/);
   assert.match(migration, /current_user::text is distinct from v_table_owner::text/);
   assert.match(migration, /revoke delete on table public\.goals from public, anon, authenticated/);
   assert.match(migration, /revoke delete on table public\.tasks from public, anon, authenticated/);
-  assert.match(functionBody("soft_delete_task"), /تم إيقاف مسار حذف المهمة القديم/);
-  assert.match(functionBody("soft_delete_goal"), /تم إيقاف مسار حذف الهدف القديم/);
-  assert.match(migration, /revoke all on function public\.soft_delete_task\(uuid\) from public, anon, authenticated/);
-  assert.match(migration, /revoke all on function public\.soft_delete_goal\(uuid\) from public, anon, authenticated/);
+  assert.match(functionBody("soft_delete_task", legacyDeleteMigration), /security definer/);
+  assert.match(functionBody("soft_delete_goal", legacyDeleteMigration), /security definer/);
+  assert.match(legacyDeleteMigration, /grant execute on function public\.soft_delete_task\(uuid\) to authenticated/);
+  assert.match(legacyDeleteMigration, /grant execute on function public\.soft_delete_goal\(uuid\) to authenticated/);
+  assert.doesNotMatch(migration, /create or replace function public\.soft_delete_task/);
+  assert.doesNotMatch(migration, /create or replace function public\.soft_delete_goal/);
+  assert.doesNotMatch(migration, /revoke all on function public\.soft_delete_task\(uuid\)/);
+  assert.doesNotMatch(migration, /revoke all on function public\.soft_delete_goal\(uuid\)/);
 });
 
 test("audit indexes support date, entity, department, and actor filtering", () => {
