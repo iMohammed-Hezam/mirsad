@@ -621,7 +621,6 @@ create or replace function public.create_task_with_assignees(
   p_status public.task_status,
   p_execution_mode public.task_execution_mode,
   p_assignee_ids uuid[],
-  p_completed_at timestamptz,
   p_timer_enabled boolean,
   p_estimated_minutes integer
 )
@@ -712,6 +711,18 @@ begin
     raise exception using
       errcode = '22023',
       message = 'أولوية المهمة وحالتها مطلوبتان.';
+  end if;
+
+  if p_status not in (
+    'not_started'::public.task_status,
+    'in_progress'::public.task_status,
+    'completed'::public.task_status,
+    'on_hold'::public.task_status,
+    'cancelled'::public.task_status
+  ) then
+    raise exception using
+      errcode = '22023',
+      message = 'حالة المهمة غير متاحة عند الإنشاء.';
   end if;
 
   if p_execution_mode is null
@@ -871,7 +882,7 @@ begin
     p_status,
     case
       when p_status = 'completed'::public.task_status
-        then coalesce(p_completed_at, now())
+        then now()
       else null
     end,
     coalesce(p_timer_enabled, false),
@@ -916,7 +927,6 @@ comment on function public.create_task_with_assignees(
   public.task_status,
   public.task_execution_mode,
   uuid[],
-  timestamptz,
   boolean,
   integer
 ) is
@@ -924,13 +934,11 @@ comment on function public.create_task_with_assignees(
 
 revoke all on function public.create_task_with_assignees(
   text, text, uuid, uuid, uuid, date, date, public.task_priority,
-  public.task_status, public.task_execution_mode, uuid[], timestamptz,
-  boolean, integer
+  public.task_status, public.task_execution_mode, uuid[], boolean, integer
 ) from public, anon, service_role;
 grant execute on function public.create_task_with_assignees(
   text, text, uuid, uuid, uuid, date, date, public.task_priority,
-  public.task_status, public.task_execution_mode, uuid[], timestamptz,
-  boolean, integer
+  public.task_status, public.task_execution_mode, uuid[], boolean, integer
 ) to authenticated;
 
 -- Service-only maintenance path for clearing staging demo activity. The caller

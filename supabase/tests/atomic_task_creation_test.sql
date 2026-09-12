@@ -112,7 +112,6 @@ as $$
     p_status,
     p_execution_mode,
     p_assignee_ids,
-    case when p_status = 'completed' then now() else null end,
     false,
     null
   )
@@ -128,7 +127,7 @@ grant select, insert on table atomic_results to authenticated;
 select ok(
   has_function_privilege(
     'authenticated',
-    'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],timestamp with time zone,boolean,integer)',
+    'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],boolean,integer)',
     'execute'
   ),
   'authenticated can execute the atomic task creation RPC'
@@ -136,7 +135,7 @@ select ok(
 select ok(
   not has_function_privilege(
     'anon',
-    'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],timestamp with time zone,boolean,integer)',
+    'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],boolean,integer)',
     'execute'
   ),
   'anon cannot execute the atomic task creation RPC'
@@ -144,7 +143,7 @@ select ok(
 select ok(
   not has_function_privilege(
     'service_role',
-    'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],timestamp with time zone,boolean,integer)',
+    'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],boolean,integer)',
     'execute'
   ),
   'service role has no execute grant on the user workflow RPC'
@@ -153,7 +152,7 @@ select is(
   (
     select procedure.prosecdef
     from pg_catalog.pg_proc as procedure
-    where procedure.oid = 'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],timestamp with time zone,boolean,integer)'::regprocedure
+    where procedure.oid = 'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],boolean,integer)'::regprocedure
   ),
   false,
   'atomic task creation is SECURITY INVOKER'
@@ -162,7 +161,7 @@ select ok(
   (
     select 'search_path=""' = any(procedure.proconfig)
     from pg_catalog.pg_proc as procedure
-    where procedure.oid = 'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],timestamp with time zone,boolean,integer)'::regprocedure
+    where procedure.oid = 'public.create_task_with_assignees(text,text,uuid,uuid,uuid,date,date,public.task_priority,public.task_status,public.task_execution_mode,uuid[],boolean,integer)'::regprocedure
   ),
   'atomic task creation has an empty search_path'
 );
@@ -276,6 +275,141 @@ select is(
   ),
   1,
   'the existing parent progress trigger counts the atomic detail task'
+);
+
+-- Direct creation follows the existing task form lifecycle exactly. Completion
+-- time is always derived by PostgreSQL and every non-completed state stores NULL.
+select is(
+  (select status from public.tasks where title = 'مهمة ذرية في القسم الإضافي'),
+  'not_started'::public.task_status,
+  'not_started is allowed during atomic creation'
+);
+select ok(
+  (select completed_at is null from public.tasks where title = 'مهمة ذرية في القسم الإضافي'),
+  'not_started stores a null completion timestamp'
+);
+
+set local role authenticated;
+insert into atomic_results (result_name, payload)
+select 'lifecycle-in-progress', pg_temp.create_atomic_task(
+  'مهمة ذرية قيد التنفيذ',
+  '51000000-0000-4000-8000-000000000002',
+  array['52000000-0000-4000-8000-000000000009']::uuid[],
+  null,
+  null,
+  'employee',
+  'in_progress'
+);
+insert into atomic_results (result_name, payload)
+select 'lifecycle-completed', pg_temp.create_atomic_task(
+  'مهمة ذرية مكتملة',
+  '51000000-0000-4000-8000-000000000002',
+  array['52000000-0000-4000-8000-000000000009']::uuid[],
+  null,
+  null,
+  'employee',
+  'completed'
+);
+insert into atomic_results (result_name, payload)
+select 'lifecycle-on-hold', pg_temp.create_atomic_task(
+  'مهمة ذرية معلقة',
+  '51000000-0000-4000-8000-000000000002',
+  array['52000000-0000-4000-8000-000000000009']::uuid[],
+  null,
+  null,
+  'employee',
+  'on_hold'
+);
+insert into atomic_results (result_name, payload)
+select 'lifecycle-cancelled', pg_temp.create_atomic_task(
+  'مهمة ذرية ملغاة',
+  '51000000-0000-4000-8000-000000000002',
+  array['52000000-0000-4000-8000-000000000009']::uuid[],
+  null,
+  null,
+  'employee',
+  'cancelled'
+);
+reset role;
+
+select is(
+  (select status from public.tasks where title = 'مهمة ذرية قيد التنفيذ'),
+  'in_progress'::public.task_status,
+  'in_progress is allowed during atomic creation'
+);
+select ok(
+  (select completed_at is null from public.tasks where title = 'مهمة ذرية قيد التنفيذ'),
+  'in_progress stores a null completion timestamp'
+);
+select is(
+  (select status from public.tasks where title = 'مهمة ذرية مكتملة'),
+  'completed'::public.task_status,
+  'completed is allowed during atomic creation'
+);
+select ok(
+  (
+    select completed_at is not null and completed_at = created_at
+    from public.tasks
+    where title = 'مهمة ذرية مكتملة'
+  ),
+  'completed receives its completion timestamp from the database transaction'
+);
+select is(
+  (select status from public.tasks where title = 'مهمة ذرية معلقة'),
+  'on_hold'::public.task_status,
+  'on_hold is allowed during atomic creation'
+);
+select ok(
+  (select completed_at is null from public.tasks where title = 'مهمة ذرية معلقة'),
+  'on_hold stores a null completion timestamp'
+);
+select is(
+  (select status from public.tasks where title = 'مهمة ذرية ملغاة'),
+  'cancelled'::public.task_status,
+  'cancelled is allowed during atomic creation'
+);
+select ok(
+  (select completed_at is null from public.tasks where title = 'مهمة ذرية ملغاة'),
+  'cancelled stores a null completion timestamp'
+);
+
+set local role authenticated;
+select is(
+  pg_temp.sqlstate_of($$select pg_temp.create_atomic_task('رفض حالة إنشاء متأخرة', '51000000-0000-4000-8000-000000000002', array['52000000-0000-4000-8000-000000000009']::uuid[], null, null, 'employee', 'overdue')$$),
+  '22023',
+  'overdue cannot be manufactured during direct creation'
+);
+select is(
+  pg_temp.sqlstate_of($$select pg_temp.create_atomic_task('رفض حالة إنشاء غير منجزة', '51000000-0000-4000-8000-000000000002', array['52000000-0000-4000-8000-000000000009']::uuid[], null, null, 'employee', 'not_completed')$$),
+  '22023',
+  'not_completed cannot be manufactured during direct creation'
+);
+reset role;
+
+select is(
+  (select count(*) from public.tasks where title like 'رفض حالة إنشاء %'),
+  0::bigint,
+  'forbidden lifecycle states leave no partial task'
+);
+select is(
+  (
+    select count(*)
+    from public.task_assignees as assignment
+    join public.tasks as task on task.id = assignment.task_id
+    where task.title like 'رفض حالة إنشاء %'
+  ),
+  0::bigint,
+  'forbidden lifecycle states leave no partial assignments'
+);
+select is(
+  (
+    select count(*)
+    from public.task_activity_events as activity
+    join public.tasks as task on task.id = activity.task_id
+    where task.title like 'رفض حالة إنشاء %'
+  ),
+  0::bigint,
+  'forbidden lifecycle states leave no partial activity'
 );
 
 -- Invalid assignment/reference inputs abort the whole function statement.

@@ -51,7 +51,6 @@ test("RPC accepts only task content and assignment inputs", () => {
     "p_status public.task_status",
     "p_execution_mode public.task_execution_mode",
     "p_assignee_ids uuid[]",
-    "p_completed_at timestamptz",
     "p_timer_enabled boolean",
     "p_estimated_minutes integer",
   ]) {
@@ -68,9 +67,26 @@ test("RPC accepts only task content and assignment inputs", () => {
     "p_responsible_supervisor_id",
     "p_routing_status",
     "p_progress",
+    "p_completed_at",
   ]) {
     assert.doesNotMatch(atomicSignature, new RegExp(forbidden));
   }
+});
+
+test("task lifecycle inputs match the existing creation workflow and fail closed", () => {
+  const lifecycleGuard = atomicCreate.match(/if p_status not in \([\s\S]*?\n  \) then/)?.[0] ?? "";
+  for (const allowed of [
+    "not_started",
+    "in_progress",
+    "completed",
+    "on_hold",
+    "cancelled",
+  ]) {
+    assert.match(lifecycleGuard, new RegExp(`'${allowed}'::public\\.task_status`));
+  }
+  assert.doesNotMatch(lifecycleGuard, /'overdue'|'not_completed'/);
+  assert.match(atomicCreate, /when p_status = 'completed'::public\.task_status[\s\S]*?then now\(\)/);
+  assert.doesNotMatch(atomicCreate, /p_completed_at/);
 });
 
 test("authorization is derived from active profiles, memberships, and support access", () => {
