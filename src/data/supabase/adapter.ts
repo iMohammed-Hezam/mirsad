@@ -15,6 +15,10 @@ import {
 } from "../../lib/user-departments";
 import { isGoalLimitOnlyUpdate } from "../../lib/permissions";
 import {
+  getPendingGoalDeletionReasonError,
+  normalizePendingGoalDeletionInput,
+} from "../../lib/goal-deletion";
+import {
   getPendingTaskDeletionReasonError,
   normalizePendingTaskDeletionInput,
 } from "../../lib/task-deletion";
@@ -24,6 +28,7 @@ import type {
   CreateGoalInput,
   CreateTaskInput,
   CreateUserInput,
+  DeletePendingGoalInput,
   DeletePendingTaskInput,
   Department,
   Goal,
@@ -245,6 +250,42 @@ function pendingTaskDeletionError(error: PostgrestError): SupabaseAdapterError {
   return new SupabaseAdapterError(
     "delete-pending-task",
     "تعذر حذف المهمة. حاول مرة أخرى.",
+    metadata,
+  );
+}
+
+function pendingGoalDeletionError(error: PostgrestError): SupabaseAdapterError {
+  const metadata = {
+    code: error.code,
+    details: error.details,
+    hint: error.hint,
+    cause: error,
+  };
+
+  if (error.code === "42501") {
+    const message = error.message.includes("جلسة دعم")
+      ? "يتطلب هذا الإجراء جلسة دعم فعالة."
+      : "ليس لديك صلاحية حذف هذا الهدف.";
+    return new SupabaseAdapterError("delete-pending-goal", message, metadata);
+  }
+  if (error.code === "22023") {
+    return new SupabaseAdapterError(
+      "delete-pending-goal",
+      "يرجى تحديد سبب حذف صحيح.",
+      metadata,
+    );
+  }
+  if (error.code === "23514") {
+    const message = error.message.includes("مهام مرتبطة")
+      ? "لا يمكن حذف هدف مرتبط بمهام."
+      : error.message.includes("أهداف فرعية")
+        ? "لا يمكن حذف هدف يحتوي على أهداف فرعية."
+        : "لا يمكن حذف هذا الهدف في حالته الحالية.";
+    return new SupabaseAdapterError("delete-pending-goal", message, metadata);
+  }
+  return new SupabaseAdapterError(
+    "delete-pending-goal",
+    "تعذر حذف الهدف. حاول مرة أخرى.",
     metadata,
   );
 }
@@ -1070,10 +1111,24 @@ export class SupabaseDataAdapter {
     return this.goalWithMetrics(response.data);
   }
 
-  async deleteGoal(id: string): Promise<void> {
-    const response = await this.client.rpc("soft_delete_goal", { p_goal_id: id });
-    if (!requireData("delete-goal", response)) {
-      throw new SupabaseNotFoundError("delete-goal", "الهدف");
+  async deletePendingGoal(input: DeletePendingGoalInput): Promise<void> {
+    const normalized = normalizePendingGoalDeletionInput(input);
+    const reasonError = getPendingGoalDeletionReasonError(normalized);
+    if (reasonError) {
+      throw new SupabaseValidationError("delete-pending-goal", reasonError);
+    }
+
+    const response = await this.client.rpc("delete_pending_goal", {
+      p_goal_id: normalized.goalId,
+      p_delete_reason_code: normalized.reasonCode,
+      p_delete_reason: normalized.reasonDetails ?? null,
+    });
+    if (response.error) throw pendingGoalDeletionError(response.error);
+    if (!response.data) {
+      throw new SupabaseAdapterError(
+        "delete-pending-goal",
+        "تعذر حذف الهدف. حاول مرة أخرى.",
+      );
     }
   }
 

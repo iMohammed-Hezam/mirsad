@@ -22,6 +22,7 @@ import {
   assertPermission,
   canCreateGoalInDepartment,
   canCreateTaskInDepartment,
+  canDeletePendingGoal,
   canDeletePendingTask,
   canApproveGoals,
   canEditOwnTaskSubmission,
@@ -54,6 +55,11 @@ import { buildGoalNotificationDrafts } from "../../lib/goal-notifications";
 import { buildTaskNotificationDrafts } from "../../lib/task-approval";
 import { buildTaskRoutingNotificationDrafts } from "../../lib/task-routing";
 import {
+  getPendingGoalDeletionReasonError,
+  getPendingGoalDeletionRelationshipError,
+  normalizePendingGoalDeletionInput,
+} from "../../lib/goal-deletion";
+import {
   getPendingTaskDeletionReasonError,
   normalizePendingTaskDeletionInput,
 } from "../../lib/task-deletion";
@@ -81,6 +87,7 @@ import type {
   CreateGoalInput,
   CreateTaskInput,
   CreateUserInput,
+  DeletePendingGoalInput,
   DeletePendingTaskInput,
   DataMode,
   DataStore,
@@ -1347,15 +1354,39 @@ export function DataProvider({
     return next.goals.find((goal) => goal.id === id) as Goal;
   }
 
-  function deleteGoal(id: string): void {
+  function deletePendingGoal(input: DeletePendingGoalInput): void {
     const actor = requireCurrentUser();
-    const existing = storeRef.current.goals.find((goal) => goal.id === id);
-    if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
+    const existing = storeRef.current.goals.find(
+      (goal) => goal.id === input.goalId,
+    );
+    if (!existing || !canDeletePendingGoal(actor, existing)) {
+      throw new AuthorizationError("ليس لديك صلاحية حذف هذا الهدف.");
+    }
+    const normalized = normalizePendingGoalDeletionInput(input);
+    const reasonError = getPendingGoalDeletionReasonError(normalized);
+    if (reasonError) throw new ValidationError(reasonError);
+    const relationshipError = getPendingGoalDeletionRelationshipError(
+      input.goalId,
+      storeRef.current.goals,
+      storeRef.current.tasks,
+    );
+    if (relationshipError) throw new ValidationError(relationshipError);
     const timestamp = nowIso();
     mutate((current) => ({
       ...current,
       goals: current.goals.map((goal) =>
-        goal.id === id ? { ...goal, deletedAt: timestamp, updatedAt: timestamp } : goal,
+        goal.id === input.goalId
+          ? { ...goal, deletedAt: timestamp, updatedAt: timestamp }
+          : goal,
+      ),
+      notifications: current.notifications.map((notification) =>
+        notification.goalId === input.goalId &&
+        notification.readAt === null &&
+        ["goal_approval_submitted", "goal_approval_resubmitted"].includes(
+          notification.type,
+        )
+          ? { ...notification, readAt: timestamp }
+          : notification,
       ),
     }));
   }
@@ -3328,7 +3359,7 @@ export function DataProvider({
     createGoal,
     addGoal: createGoal,
     updateGoal,
-    deleteGoal,
+    deletePendingGoal,
     archiveGoal,
     restoreGoal,
     cancelGoal,

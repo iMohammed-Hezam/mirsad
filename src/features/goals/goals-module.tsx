@@ -39,7 +39,6 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
-  ConfirmDialog,
   FormField,
   Input,
   Progress,
@@ -55,11 +54,14 @@ import {
 } from "@/lib/calculations";
 import {
   canApproveGoals,
+  canDeletePendingGoal,
   canEditGoal,
   getSupervisorDepartmentIds,
   hasPermission,
 } from "@/lib/permissions";
 import { GoalApprovalBadge } from "@/features/goals/goal-approval";
+import { PendingGoalDeletionDialog } from "@/features/goals/pending-goal-deletion-dialog";
+import { getPendingGoalDeletionRelationshipError } from "@/lib/goal-deletion";
 import {
   GOAL_APPROVAL_EVENT_LABELS,
   GOAL_APPROVAL_STATUS_LABELS,
@@ -149,7 +151,15 @@ function goalFiltersFromSearchParams(searchParams: Pick<URLSearchParams, "get">)
 }
 
 export function GoalsPage() {
-  const { currentUser, goals, departments, users, deleteGoal, archiveGoal } = useData();
+  const {
+    currentUser,
+    goals,
+    allGoals,
+    allTasks,
+    departments,
+    users,
+    archiveGoal,
+  } = useData();
   const searchParams = useSearchParams();
   const [filters, setFilters] = useState<GoalListFilters>(() => goalFiltersFromSearchParams(searchParams));
   const [deleteId, setDeleteId] = useState<string | null>(null);
@@ -237,18 +247,40 @@ export function GoalsPage() {
       id: "actions",
       header: "الإجراءات",
       enableSorting: false,
-      cell: ({ row }) => (
-        <div className="flex items-center gap-1">
-          <Link aria-label="عرض الهدف" className="focus-ring rounded-lg p-2 text-slate-500 hover:bg-slate-100" href={`/goals/${row.original.id}`}><Eye className="h-4 w-4" /></Link>
-          {canEditGoal(currentUser, row.original) ? (
-            <>
-              <Link aria-label="تعديل الهدف" className="focus-ring rounded-lg p-2 text-[#2F80ED] hover:bg-blue-50" href={`/goals/${row.original.id}/edit`}><Edit3 className="h-4 w-4" /></Link>
-              <button aria-label="أرشفة الهدف" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveGoal(row.original.id); toast.success("تمت أرشفة الهدف"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة الهدف"); } }} type="button"><Archive className="h-4 w-4" /></button>
-              <button aria-label="حذف الهدف" className="focus-ring rounded-lg p-2 text-[#D64545] hover:bg-red-50" onClick={() => setDeleteId(row.original.id)} type="button"><Trash2 className="h-4 w-4" /></button>
-            </>
-          ) : null}
-        </div>
-      ),
+      cell: ({ row }) => {
+        const editable = canEditGoal(currentUser, row.original);
+        const deletable = canDeletePendingGoal(currentUser, row.original);
+        const deletionBlockReason = deletable
+          ? getPendingGoalDeletionRelationshipError(
+              row.original.id,
+              allGoals,
+              allTasks,
+            )
+          : null;
+        return (
+          <div className="flex items-center gap-1">
+            <Link aria-label="عرض الهدف" className="focus-ring rounded-lg p-2 text-slate-500 hover:bg-slate-100" href={`/goals/${row.original.id}`}><Eye className="h-4 w-4" /></Link>
+            {editable ? (
+              <>
+                <Link aria-label="تعديل الهدف" className="focus-ring rounded-lg p-2 text-[#2F80ED] hover:bg-blue-50" href={`/goals/${row.original.id}/edit`}><Edit3 className="h-4 w-4" /></Link>
+                <button aria-label="أرشفة الهدف" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveGoal(row.original.id); toast.success("تمت أرشفة الهدف"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة الهدف"); } }} type="button"><Archive className="h-4 w-4" /></button>
+              </>
+            ) : null}
+            {deletable ? (
+              <button
+                aria-label="حذف الهدف"
+                className="focus-ring rounded-lg p-2 text-[#D64545] hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={Boolean(deletionBlockReason)}
+                title={deletionBlockReason ?? "حذف الهدف"}
+                onClick={() => setDeleteId(row.original.id)}
+                type="button"
+              >
+                <Trash2 className="h-4 w-4" />
+              </button>
+            ) : null}
+          </div>
+        );
+      },
     },
   ];
 
@@ -344,23 +376,13 @@ export function GoalsPage() {
 
       <DataTable columns={columns} data={visible} emptyMessage="لا توجد أهداف مطابقة. غيّر الفلاتر أو أضف هدفًا جديدًا." />
 
-      <ConfirmDialog
-        open={Boolean(deleteId)}
-        onOpenChange={(open) => { if (!open) setDeleteId(null); }}
-        title="حذف الهدف"
-        description={`سيختفي هدف «${targetToDelete?.title ?? ""}» من القوائم، مع الاحتفاظ بسجل الحذف محليًا. لن تُحذف المهام المرتبطة.`}
-        confirmLabel="حذف الهدف"
-        onConfirm={async () => {
-          if (!deleteId) return;
-          try {
-            await deleteGoal(deleteId);
-            toast.success("تم حذف الهدف");
-            setDeleteId(null);
-          } catch (error) {
-            toast.error(error instanceof Error ? error.message : "تعذر حذف الهدف");
-          }
-        }}
-      />
+      {targetToDelete ? (
+        <PendingGoalDeletionDialog
+          goal={targetToDelete}
+          open={Boolean(deleteId)}
+          onOpenChange={(open) => { if (!open) setDeleteId(null); }}
+        />
+      ) : null}
     </div>
   );
 }
@@ -608,12 +630,13 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
   const {
     currentUser,
     goals,
+    allGoals,
+    allTasks,
     tasks,
     users,
     departments,
     settings,
     goalApprovalEvents,
-    deleteGoal,
     archiveGoal,
     submitGoalForApproval,
     withdrawGoalApproval,
@@ -627,6 +650,10 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
   const parent = goals.find((item) => item.id === goal.parentGoalId);
   const relatedTasks = tasks.filter((task) => task.goalId === goal.id && !task.deletedAt && task.status !== "cancelled");
   const editable = canEditGoal(currentUser, goal);
+  const deletable = canDeletePendingGoal(currentUser, goal);
+  const deletionBlockReason = deletable
+    ? getPendingGoalDeletionRelationshipError(goal.id, allGoals, allTasks)
+    : null;
   const approver = canApproveGoals(currentUser, settings);
   const approvalEvents = goalApprovalEvents
     .filter((event) => event.goalId === goal.id)
@@ -658,7 +685,10 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
         title={goal.title}
         description={goal.description}
         icon={GoalIcon}
-        actions={editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/goals/${goal.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveGoal(goal.id); toast.success("تمت أرشفة الهدف"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة الهدف"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : <Badge variant="outline">عرض فقط</Badge>}
+        actions={editable || deletable ? <>
+          {editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/goals/${goal.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveGoal(goal.id); toast.success("تمت أرشفة الهدف"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة الهدف"); } }}>أرشفة</Button></> : null}
+          {deletable ? <Button variant="danger" disabled={Boolean(deletionBlockReason)} title={deletionBlockReason ?? "حذف الهدف"} leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button> : null}
+        </> : <Badge variant="outline">عرض فقط</Badge>}
       />
 
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
@@ -731,7 +761,12 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
         </div>
       </div>
 
-      <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete} title="حذف الهدف" description="سيتم إخفاء الهدف مع الاحتفاظ بالسجل التاريخي. لن تُحذف المهام المرتبطة." confirmLabel="حذف الهدف" onConfirm={async () => { try { await deleteGoal(goal.id); toast.success("تم حذف الهدف"); router.push("/goals"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حذف الهدف"); } }} />
+      <PendingGoalDeletionDialog
+        goal={goal}
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        onDeleted={() => router.replace("/goals")}
+      />
     </div>
   );
 }

@@ -7,6 +7,7 @@ import type {
   CreateDepartmentInput,
   CreateGoalInput,
   CreateTaskInput,
+  DeletePendingGoalInput,
   DeletePendingTaskInput,
   CreateUserInput,
   DashboardMetrics,
@@ -139,7 +140,7 @@ export interface GoalsContext {
   createGoal: (input: CreateGoalInput) => DataActionResult<Goal>;
   addGoal: (input: CreateGoalInput) => DataActionResult<Goal>;
   updateGoal: (id: string, input: UpdateGoalInput) => DataActionResult<Goal>;
-  deleteGoal: (id: string) => DataActionResult<void>;
+  deletePendingGoal: (input: DeletePendingGoalInput) => DataActionResult<void>;
   archiveGoal: (id: string) => DataActionResult<Goal>;
   restoreGoal: (id: string) => DataActionResult<Goal>;
   cancelGoal: (id: string) => DataActionResult<Goal>;

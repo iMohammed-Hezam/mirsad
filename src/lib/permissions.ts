@@ -268,6 +268,33 @@ export function canEditGoal(user: User | null | undefined, goal: Goal): boolean 
   );
 }
 
+/**
+ * فحص UX أولي لحذف هدف غير معتمد. قاعدة البيانات تبقى
+ * مصدر الحكم النهائي للعلاقات وجلسة الدعم.
+ */
+export function canDeletePendingGoal(
+  user: User | null | undefined,
+  goal: Goal,
+): boolean {
+  if (
+    !user?.isActive ||
+    goal.deletedAt !== null ||
+    goal.archivedAt !== null ||
+    goal.status !== "in_progress" ||
+    !["draft", "pending", "changes_requested", "rejected"].includes(
+      goal.approvalStatus,
+    )
+  ) {
+    return false;
+  }
+
+  if (user.role === "super_admin") return Boolean(user.supportAccessActive);
+  return (
+    user.role === "department_supervisor" &&
+    getSupervisorDepartmentIds(user).includes(goal.departmentId)
+  );
+}
+
 export function canCreateGoalInDepartment(
   user: User | null | undefined,
   departmentId: string,
