@@ -30,6 +30,7 @@ import {
   canUpdateStaffProfile,
   isGoalLimitOnlyUpdate,
   canSubmitEmployeeTaskInDepartment,
+  canViewDeletionAuditLogs,
   canViewGoalWithApproval,
   filterAccessibleDepartments,
   filterAccessibleGoalsWithApproval,
@@ -56,12 +57,14 @@ import type {
   CreateUserInput,
   DeletePendingGoalInput,
   DeletePendingTaskInput,
+  DeletionAuditLogPage,
   DataStore,
   AppNotification,
   Goal,
   GoalApprovalStatus,
   LoginCredentials,
   LoginResult,
+  ListDeletionAuditLogsInput,
   SystemSettings,
   SubmitEmployeeTaskInput,
   SubmitCrossDepartmentTaskInput,
@@ -1295,6 +1298,14 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
+  async function listDeletionAuditLogs(
+    input: ListDeletionAuditLogsInput,
+  ): Promise<DeletionAuditLogPage> {
+    const actor = requireActor();
+    if (!canViewDeletionAuditLogs(actor)) throw new AuthorizationError();
+    return requireAdapter().listDeletionAuditLogs(input);
+  }
+
   function getDepartmentPerformance(filters: DataFilters = {}) {
     return calculateDepartmentPerformance(
       departments.filter((department) => department.isActive),
@@ -1985,6 +1996,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     reviewGoalApproval,
     markNotificationRead,
     markAllNotificationsRead,
+    listDeletionAuditLogs,
     createTaskMessage,
     markTaskThreadRead,
     createTask,

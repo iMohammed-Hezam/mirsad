@@ -9,6 +9,7 @@ import type {
   AppStatusContext,
   DataActionResult,
   DataContextValue,
+  DeletionAuditContext,
   DepartmentsContext,
   GoalsContext,
   NotificationsContext,
@@ -27,6 +28,7 @@ type ComposedDataContext =
   & GoalsContext
   & TasksContext
   & NotificationsContext
+  & DeletionAuditContext
   & SettingsContext
   & PlatformContext;
 
@@ -118,6 +120,7 @@ const expectedDataContextMembers = [
   "reviewGoalApproval",
   "markNotificationRead",
   "markAllNotificationsRead",
+  "listDeletionAuditLogs",
   "createTaskMessage",
   "markTaskThreadRead",
   "createTask",
@@ -264,6 +267,9 @@ const expectedDomainMembers = {
     "markNotificationRead",
     "markAllNotificationsRead",
   ],
+  DeletionAuditContext: [
+    "listDeletionAuditLogs",
+  ],
   SettingsContext: [
     "settings",
     "updateSettings",
@@ -331,15 +337,15 @@ test("DataContextValue المركب يحافظ على كامل العقد الح
     left.localeCompare(right),
   );
 
-  assert.equal(snapshot.length, 98);
-  assert.equal(new Set(snapshot.map(({ name }) => name)).size, 98);
+  assert.equal(snapshot.length, 99);
+  assert.equal(new Set(snapshot.map(({ name }) => name)).size, 99);
   assert.deepEqual(
     sortedSnapshot.map(({ name }) => name),
     [...expectedDataContextMembers].sort((left, right) => left.localeCompare(right)),
   );
   assert.equal(
     digest(sortedSnapshot),
-    "9c63fdf0426ab0107340612a8de1a7ae13280583e1b6dea1346356bb4c10c942",
+    "752a05f512093a9658011db718969081053cf42ff45a8890e3da031a5ebbd84f",
   );
   assert.deepEqual(
     snapshot.filter(({ optional }) => optional).map(({ name }) => name),

@@ -30,10 +30,12 @@ import type {
   CreateUserInput,
   DeletePendingGoalInput,
   DeletePendingTaskInput,
+  DeletionAuditLogPage,
   Department,
   Goal,
   GoalApprovalStatus,
   GoalType,
+  ListDeletionAuditLogsInput,
   SystemSettings,
   SubmitEmployeeTaskInput,
   SubmitCrossDepartmentTaskInput,
@@ -109,6 +111,10 @@ import {
   createSupabaseNotificationOperations,
   type SupabaseNotificationOperations,
 } from "./notifications";
+import {
+  createSupabaseDeletionAuditOperations,
+  type SupabaseDeletionAuditOperations,
+} from "./deletion-audit";
 
 export type { SupabaseDataSnapshot } from "./snapshot";
 export type {
@@ -495,6 +501,7 @@ export class SupabaseDataAdapter {
   private readonly now: () => Date;
   private readonly departmentOperations: SupabaseDepartmentOperations;
   private readonly notificationOperations: SupabaseNotificationOperations;
+  private readonly deletionAuditOperations: SupabaseDeletionAuditOperations;
   private onHoldDatabaseValue: "on_hold" | "paused" = "on_hold";
 
   constructor(client: MirsadSupabaseClient, options: SupabaseAdapterOptions = {}) {
@@ -528,6 +535,10 @@ export class SupabaseDataAdapter {
       mapError: adapterError,
       createNotFoundError: (operation, entity) =>
         new SupabaseNotFoundError(operation, entity),
+    });
+    this.deletionAuditOperations = createSupabaseDeletionAuditOperations({
+      client: this.client,
+      mapError: adapterError,
     });
   }
 
@@ -1182,6 +1193,12 @@ export class SupabaseDataAdapter {
 
   async loadNotifications(): Promise<AppNotification[]> {
     return this.notificationOperations.loadNotifications();
+  }
+
+  async listDeletionAuditLogs(
+    input: ListDeletionAuditLogsInput,
+  ): Promise<DeletionAuditLogPage> {
+    return this.deletionAuditOperations.listDeletionAuditLogs(input);
   }
 
   async markAllNotificationsRead(): Promise<void> {

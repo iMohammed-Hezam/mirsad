@@ -12,6 +12,7 @@ import {
   ClipboardList,
   Database,
   FileBarChart,
+  FileClock,
   Goal,
   HelpCircle,
   LayoutDashboard,
@@ -53,6 +54,12 @@ type NavItem = {
   exact?: boolean;
 };
 
+const deletionAuditNav: NavItem = {
+  label: "سجلات الحذف",
+  href: "/deletion-logs",
+  icon: FileClock,
+};
+
 const mainNav: NavItem[] = [
   { label: "لوحة الإدارة", href: "/dashboard", icon: LayoutDashboard, exact: true },
   { label: "لوحة القسم", href: "/department", icon: Building2 },
@@ -78,6 +85,7 @@ const platformNav: NavItem[] = [
   { label: "إدارة المنصة", href: "/platform", icon: ShieldCheck, exact: true },
   { label: "إدارة المستخدمين", href: "/admin/users", icon: Users },
   { label: "الموارد البشرية", href: "/hr", icon: BriefcaseBusiness },
+  deletionAuditNav,
 ];
 
 const userAdminNav: NavItem[] = [
@@ -138,6 +146,7 @@ const titleMap: Record<string, string> = {
   "goal-approvals": "اعتماد الأهداف",
   "task-approvals": "اعتماد المهام",
   "task-routing": "توجيه المهام المشتركة",
+  "deletion-logs": "سجلات الحذف",
   users: "إدارة المستخدمين",
   departments: "إدارة الأقسام",
   settings: "إعدادات النظام",
@@ -406,7 +415,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               ? { ...item, href: "/reports/department", label: "تقرير القسم" }
               : item,
           )
-      : mainNav;
+      : currentUser.role === "management"
+        ? [...mainNav, deletionAuditNav]
+        : mainNav;
   const visibleMainNav = fullSnapshotReady && canApproveGoals(currentUser, settings)
     ? roleMainNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
     : roleMainNav;
