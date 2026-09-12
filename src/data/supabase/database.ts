@@ -763,6 +763,14 @@ export interface Database {
         };
         Returns: boolean;
       };
+      delete_pending_goal: {
+        Args: {
+          p_goal_id: string;
+          p_delete_reason_code: string;
+          p_delete_reason: string | null;
+        };
+        Returns: boolean;
+      };
       create_task_with_assignees: {
         Args: {
           p_title: string;

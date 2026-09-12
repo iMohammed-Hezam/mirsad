@@ -321,8 +321,8 @@ function readClient(options: {
               ? []
               : name === "record_task_first_view"
               ? [{ ...activityEvent, event_type: "first_viewed" }]
-            : name === "soft_delete_goal" ||
-                name === "soft_delete_task" ||
+            : name === "soft_delete_task" ||
+                name === "delete_pending_goal" ||
                 name === "delete_pending_task"
               ? true
             : 0;
@@ -766,16 +766,27 @@ test("public branding exposes only the names needed before login", async () => {
   assert.deepEqual(branding, { systemName: "مِرصد", companyName: "الشركة" });
 });
 
-test("task deletion uses the audited pending-task RPC with exact server-owned arguments", async () => {
+test("goal and task deletion use audited RPCs with exact server-owned arguments", async () => {
   const { client, rpcCalls, rpcArgumentCalls } = readClient();
   const adapter = createSupabaseDataAdapter(client);
-  await adapter.deleteGoal(goal.id);
+  await adapter.deletePendingGoal({
+    goalId: goal.id,
+    reasonCode: "duplicate",
+  });
   await adapter.deletePendingTask({
     taskId: task.id,
     reasonCode: "other",
     reasonDetails: "  مهمة أُنشئت بالخطأ  ",
   });
-  assert.deepEqual(rpcCalls, ["soft_delete_goal", "delete_pending_task"]);
+  assert.deepEqual(rpcCalls, ["delete_pending_goal", "delete_pending_task"]);
+  assert.deepEqual(rpcArgumentCalls[0], {
+    name: "delete_pending_goal",
+    args: {
+      p_goal_id: goal.id,
+      p_delete_reason_code: "duplicate",
+      p_delete_reason: null,
+    },
+  });
   assert.deepEqual(rpcArgumentCalls[1], {
     name: "delete_pending_task",
     args: {
@@ -788,6 +799,59 @@ test("task deletion uses the audited pending-task RPC with exact server-owned ar
   assert.equal("department" in (rpcArgumentCalls[1].args as object), false);
   assert.equal("actor" in (rpcArgumentCalls[1].args as object), false);
   assert.equal("supportAccessActive" in (rpcArgumentCalls[1].args as object), false);
+  for (const call of rpcArgumentCalls) {
+    assert.equal("role" in (call.args as object), false);
+    assert.equal("department" in (call.args as object), false);
+    assert.equal("actor" in (call.args as object), false);
+    assert.equal("supportAccessActive" in (call.args as object), false);
+  }
+});
+
+test("pending goal deletion rejects invalid reasons before the database request", async () => {
+  const { client, rpcCalls } = readClient();
+  await assert.rejects(
+    createSupabaseDataAdapter(client).deletePendingGoal({
+      goalId: goal.id,
+      reasonCode: "other",
+      reasonDetails: "1234",
+    }),
+    SupabaseValidationError,
+  );
+  assert.deepEqual(rpcCalls, []);
+});
+
+test("pending goal deletion maps database classifications to safe Arabic copy", async () => {
+  const cases = [
+    ["42501", "يتطلب حذف الهدف جلسة دعم فعالة.", "يتطلب هذا الإجراء جلسة دعم فعالة."],
+    ["42501", "permission denied", "ليس لديك صلاحية حذف هذا الهدف."],
+    ["22023", "invalid reason", "يرجى تحديد سبب حذف صحيح."],
+    ["23514", "لا يمكن حذف هدف له مهام مرتبطة محفوظة.", "لا يمكن حذف هدف مرتبط بمهام."],
+    ["23514", "لا يمكن حذف هدف له أهداف فرعية محفوظة.", "لا يمكن حذف هدف يحتوي على أهداف فرعية."],
+    ["23514", "يمكن حذف الأهداف غير المعتمدة فقط.", "لا يمكن حذف هذا الهدف في حالته الحالية."],
+    ["P0002", "not found", "تعذر حذف الهدف. حاول مرة أخرى."],
+  ] as const;
+
+  for (const [code, databaseMessage, expectedMessage] of cases) {
+    const { client } = readClient({
+      rpcResponses: {
+        delete_pending_goal: {
+          data: null,
+          error: postgrestError(code, databaseMessage),
+        },
+      },
+    });
+    await assert.rejects(
+      createSupabaseDataAdapter(client).deletePendingGoal({
+        goalId: goal.id,
+        reasonCode: "duplicate",
+      }),
+      (error) => {
+        assert.equal((error as Error).message, expectedMessage);
+        assert.equal((error as { code?: string }).code, code);
+        return true;
+      },
+    );
+  }
 });
 
 test("pending task deletion rejects invalid reasons before the database request", async () => {
