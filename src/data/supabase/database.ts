@@ -755,6 +755,27 @@ export interface Database {
         Args: { p_task_id: string };
         Returns: boolean;
       };
+      create_task_with_assignees: {
+        Args: {
+          p_title: string;
+          p_notes: string;
+          p_department_id: string;
+          p_parent_task_id: string | null;
+          p_goal_id: string | null;
+          p_planned_date: string;
+          p_due_date: string;
+          p_priority: TaskPriorityRow;
+          p_status: TaskStatusRow;
+          p_execution_mode: TaskExecutionModeRow;
+          p_assignee_ids: string[];
+          p_timer_enabled: boolean;
+          p_estimated_minutes: number | null;
+        };
+        Returns: {
+          task: TaskRow;
+          assignee_ids: string[];
+        };
+      };
       employee_set_assigned_task_status: {
         Args: { p_task_id: string; p_status: TaskStatusRow };
         Returns: TaskRow[];
