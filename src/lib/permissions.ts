@@ -102,6 +102,7 @@ export const SUPER_ADMIN_ONLY_ROUTES = [
 ] as const;
 
 export const HR_ONLY_ROUTES = ["/hr"] as const;
+export const DELETION_AUDIT_ROUTES = ["/deletion-logs"] as const;
 
 const WORKSPACE_PERMISSIONS = new Set<Permission>([
   "dashboard:view_all",
@@ -145,6 +146,12 @@ export function hasPermission(
 
 export function isUserAdministrator(user: User | null | undefined): boolean {
   return Boolean(user?.isActive && (user.role === "super_admin" || user.role === "admin"));
+}
+
+export function canViewDeletionAuditLogs(user: User | null | undefined): boolean {
+  return Boolean(
+    user?.isActive && (user.role === "super_admin" || user.role === "management"),
+  );
 }
 
 export function isGoalLimitOnlyUpdate(
@@ -499,6 +506,9 @@ export function filterAccessibleUsers(
 /** مساعد للـ middleware أو التخطيط؛ لا يغني عن فحص الخادم في وضع Supabase. */
 export function canAccessRoute(user: User | null | undefined, pathname: string): boolean {
   if (!user?.isActive) return false;
+  if (DELETION_AUDIT_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
+    return canViewDeletionAuditLogs(user);
+  }
   if (PLATFORM_ONLY_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`))) {
     return user.role === "super_admin";
   }

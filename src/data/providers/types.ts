@@ -9,6 +9,7 @@ import type {
   CreateTaskInput,
   DeletePendingGoalInput,
   DeletePendingTaskInput,
+  DeletionAuditLogPage,
   CreateUserInput,
   DashboardMetrics,
   DataMode,
@@ -22,6 +23,7 @@ import type {
   GoalType,
   LoginCredentials,
   LoginResult,
+  ListDeletionAuditLogsInput,
   SystemSettings,
   SubmitEmployeeTaskInput,
   SubmitCrossDepartmentTaskInput,
@@ -232,6 +234,12 @@ export interface NotificationsContext {
   markAllNotificationsRead: () => DataActionResult<void>;
 }
 
+export interface DeletionAuditContext {
+  listDeletionAuditLogs: (
+    input: ListDeletionAuditLogsInput,
+  ) => DataActionResult<DeletionAuditLogPage>;
+}
+
 export interface SettingsContext {
   settings: SystemSettings;
   updateSettings: (input: UpdateSystemSettingsInput) => DataActionResult<SystemSettings>;
@@ -254,6 +262,7 @@ export type DataContextValue =
   & GoalsContext
   & TasksContext
   & NotificationsContext
+  & DeletionAuditContext
   & SettingsContext
   & PlatformContext;
 

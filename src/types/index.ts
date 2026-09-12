@@ -628,6 +628,72 @@ export interface DeletePendingGoalInput {
   reasonDetails?: string;
 }
 
+export const DELETION_AUDIT_ENTITY_TYPES = ["task", "goal"] as const;
+export type DeletionAuditEntityType = (typeof DELETION_AUDIT_ENTITY_TYPES)[number];
+
+export const DELETION_AUDIT_DELETE_MODES = ["soft", "hard"] as const;
+export type DeletionAuditDeleteMode = (typeof DELETION_AUDIT_DELETE_MODES)[number];
+
+export type DeletionAuditReasonCode = DeletionReasonCode | "staging_demo_cleanup";
+
+export interface DeletionAuditOperationSummary {
+  id: string;
+  requestedCleanupMode: "clear" | "reset";
+  requestedByNameSnapshot: string;
+  requestedByRoleSnapshot: string;
+  startedAt: string;
+  completedAt: string | null;
+  taskCount: number;
+  goalCount: number;
+  cleanupStatus: "running" | "completed";
+  reason: string | null;
+}
+
+export interface DeletionAuditLog {
+  id: string;
+  operationId: string | null;
+  entityType: DeletionAuditEntityType;
+  entityId: string;
+  entityTitleSnapshot: string;
+  departmentId: string | null;
+  departmentNameSnapshot: string;
+  stateAtDeletion: string;
+  approvalStateAtDeletion: string;
+  deletedBy: string | null;
+  deletedByNameSnapshot: string;
+  deletedByRole: string;
+  deletedAt: string;
+  deleteReasonCode: DeletionAuditReasonCode;
+  deleteReason: string | null;
+  deleteMode: DeletionAuditDeleteMode;
+  restoredAt: string | null;
+  restoredBy: string | null;
+  operation: DeletionAuditOperationSummary | null;
+}
+
+export interface DeletionAuditLogFilters {
+  entityType?: DeletionAuditEntityType;
+  departmentId?: string;
+  actorId?: string;
+  actorRole?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  reasonCode?: DeletionAuditReasonCode;
+  deleteMode?: DeletionAuditDeleteMode;
+}
+
+export interface ListDeletionAuditLogsInput extends DeletionAuditLogFilters {
+  page: number;
+  pageSize: number;
+}
+
+export interface DeletionAuditLogPage {
+  items: DeletionAuditLog[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
 export type UpdateTaskInput = Partial<
   Omit<
     Task,

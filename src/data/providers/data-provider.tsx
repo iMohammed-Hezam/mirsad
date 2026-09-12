@@ -37,6 +37,7 @@ import {
   canUpdateStaffProfile,
   isGoalLimitOnlyUpdate,
   canSubmitEmployeeTaskInDepartment,
+  canViewDeletionAuditLogs,
   canViewGoal,
   filterAccessibleDepartments,
   filterAccessibleGoalsWithApproval,
@@ -89,6 +90,7 @@ import type {
   CreateUserInput,
   DeletePendingGoalInput,
   DeletePendingTaskInput,
+  DeletionAuditLogPage,
   DataMode,
   DataStore,
   Department,
@@ -98,6 +100,7 @@ import type {
   GoalType,
   LoginCredentials,
   LoginResult,
+  ListDeletionAuditLogsInput,
   SystemSettings,
   SubmitEmployeeTaskInput,
   SubmitCrossDepartmentTaskInput,
@@ -124,6 +127,7 @@ import type {
 } from "../../types";
 import { canUseTaskTimer } from "../../lib/task-timer";
 import { createSeedData, demoAccounts } from "../mock/seed";
+import { listMockDeletionAuditLogs } from "../mock/deletion-audit";
 import { DataContext } from "./context";
 import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
 import { applyGoalFilters, applyTaskFilters } from "./filters";
@@ -1131,6 +1135,18 @@ export function DataProvider({
     return calculateDashboardMetrics(
       applyGoalFilters(allGoals, filters),
       applyTaskFilters(allTasks, filters),
+    );
+  }
+
+  function listDeletionAuditLogs(
+    input: ListDeletionAuditLogsInput,
+  ): DeletionAuditLogPage {
+    const actor = requireCurrentUser();
+    if (!canViewDeletionAuditLogs(actor)) throw new AuthorizationError();
+    return listMockDeletionAuditLogs(
+      input,
+      storeRef.current.departments,
+      storeRef.current.users,
     );
   }
 
@@ -3368,6 +3384,7 @@ export function DataProvider({
     reviewGoalApproval,
     markNotificationRead,
     markAllNotificationsRead,
+    listDeletionAuditLogs,
     createTaskMessage,
     markTaskThreadRead,
     createTask,
