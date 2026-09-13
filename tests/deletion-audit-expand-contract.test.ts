@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { extname, relative, resolve } from "node:path";
 import test from "node:test";
 
 const read = (path: string) =>
@@ -14,11 +15,73 @@ const legacyDeleteMigration = read(
 const legacyCleanupMigration = read(
   "../supabase/migrations/202608110001_platform_access_roles.sql",
 );
-const adapter = read("../src/data/supabase/adapter.ts");
-const demoRoute = read("../app/api/admin/demo-data/route.ts");
+const repositoryRoot = resolve(import.meta.dirname, "..");
+const runtimeRoots = ["app", "src"] as const;
+const runtimeExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"]);
+const legacyCallerBaselines = {
+  soft_delete_task: {
+    maximum: 2,
+    files: ["src/data/supabase/adapter.ts"],
+  },
+  soft_delete_goal: {
+    maximum: 1,
+    files: ["src/data/supabase/adapter.ts"],
+  },
+  admin_clear_staging_demo_activity: {
+    maximum: 1,
+    files: ["app/api/admin/demo-data/route.ts"],
+  },
+} as const;
 
-const occurrences = (source: string, pattern: RegExp) =>
-  source.match(pattern)?.length ?? 0;
+type LegacyRpc = keyof typeof legacyCallerBaselines;
+
+type LegacyRuntimeReference = {
+  file: string;
+  line: number;
+  rpc: LegacyRpc;
+};
+
+const runtimeFiles = (directory: string): string[] =>
+  readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = resolve(directory, entry.name);
+    if (entry.isDirectory()) return runtimeFiles(path);
+    return runtimeExtensions.has(extname(entry.name)) ? [path] : [];
+  });
+
+const legacyRuntimeReferences = (): LegacyRuntimeReference[] =>
+  runtimeRoots.flatMap((root) =>
+    runtimeFiles(resolve(repositoryRoot, root)).flatMap((file) => {
+      const source = readFileSync(file, "utf8");
+      return source.split("\n").flatMap((line, index) =>
+        (Object.keys(legacyCallerBaselines) as LegacyRpc[]).flatMap((rpc) =>
+          new RegExp(`\\.rpc\\(\\s*["']${rpc}["']`).test(line)
+            ? [{ file: relative(repositoryRoot, file), line: index + 1, rpc }]
+            : [],
+        ),
+      );
+    }),
+  );
+
+const assertLegacyRuntimeReferencesAllowed = (
+  references: LegacyRuntimeReference[],
+) => {
+  for (const [rpc, baseline] of Object.entries(legacyCallerBaselines) as [
+    LegacyRpc,
+    (typeof legacyCallerBaselines)[LegacyRpc],
+  ][]) {
+    const rpcReferences = references.filter((reference) => reference.rpc === rpc);
+    assert.ok(
+      rpcReferences.length <= baseline.maximum,
+      `${rpc} exceeds the staging baseline maximum of ${baseline.maximum}`,
+    );
+    assert.ok(
+      rpcReferences.every((reference) =>
+        (baseline.files as readonly string[]).includes(reference.file),
+      ),
+      `${rpc} is referenced from an unexpected runtime file`,
+    );
+  }
+};
 
 test("migration is explicitly an Expand phase and defers exact Contract actions", () => {
   assert.match(expandMigration, /EXPAND PHASE ROLLOUT WARNING/);
@@ -82,16 +145,27 @@ test("all legacy and new contracts coexist across the Expand migration chain", (
   assert.match(expandMigration, /create table public\.deletion_audit_operations/);
 });
 
-test("current staging callers retain exactly their baseline RPC dependencies", () => {
-  assert.equal(
-    occurrences(adapter, /\.rpc\("soft_delete_task"/g),
-    2,
-    "manual task deletion and old create compensation both use soft_delete_task",
+test("reconciled application stages only remove known baseline legacy callers", () => {
+  assertLegacyRuntimeReferencesAllowed(legacyRuntimeReferences());
+  assert.doesNotThrow(() => assertLegacyRuntimeReferencesAllowed([]));
+});
+
+test("progressive caller guard rejects increases and unexpected runtime files", () => {
+  assert.throws(
+    () =>
+      assertLegacyRuntimeReferencesAllowed([
+        { file: "src/data/supabase/adapter.ts", line: 1, rpc: "soft_delete_task" },
+        { file: "src/data/supabase/adapter.ts", line: 2, rpc: "soft_delete_task" },
+        { file: "src/data/supabase/adapter.ts", line: 3, rpc: "soft_delete_task" },
+      ]),
+    /exceeds the staging baseline maximum/,
   );
-  assert.equal(occurrences(adapter, /\.rpc\("soft_delete_goal"/g), 1);
-  assert.equal(
-    occurrences(demoRoute, /\.rpc\("admin_clear_staging_demo_activity"/g),
-    1,
+  assert.throws(
+    () =>
+      assertLegacyRuntimeReferencesAllowed([
+        { file: "src/unexpected.ts", line: 1, rpc: "soft_delete_goal" },
+      ]),
+    /unexpected runtime file/,
   );
 });
 
