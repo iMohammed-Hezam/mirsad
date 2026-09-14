@@ -158,7 +158,7 @@ test("صفحة الاعتماد تعيد استخدام Modal الحالي وت�
   );
   assert.match(page, /activeDeepLinkTask\.departmentId/);
   assert.match(page, /: activeDeepLinkTask/);
-  assert.match(page, /<TaskReviewModal task=\{selectedTask\}/);
+  assert.match(page, /<TaskReviewModal\s+task=\{selectedTask\}/);
   assert.match(page, /لم تعد هذه المهمة بانتظار الاعتماد، أو لا تملك صلاحية مراجعتها/);
 });
 

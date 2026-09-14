@@ -16,6 +16,7 @@ import {
   canApproveGoals,
   canCreateGoalInDepartment,
   canCreateTaskInDepartment,
+  canDeletePendingTask,
   canEditOwnTaskSubmission,
   canEditArchivedData,
   canEditGoal,
@@ -52,6 +53,7 @@ import type {
   CreateGoalInput,
   CreateTaskInput,
   CreateUserInput,
+  DeletePendingTaskInput,
   DataStore,
   AppNotification,
   Goal,
@@ -354,6 +356,45 @@ export function applyCreatedTaskReconciliation<
     ...state,
     tasks,
     goals: relatedGoal ? upsertById(state.goals, relatedGoal) : state.goals,
+  };
+}
+
+type TaskScopedDataState = Pick<
+  DataStore,
+  | "tasks"
+  | "timeEntries"
+  | "timePauses"
+  | "nonCompletionReports"
+  | "taskActivityEvents"
+  | "taskMessages"
+  | "taskThreadReads"
+  | "taskApprovalEvents"
+  | "taskRoutingEvents"
+>;
+
+export function applyDeletedTaskReconciliation<T extends TaskScopedDataState>(
+  state: T,
+  taskId: string,
+): T {
+  return {
+    ...state,
+    tasks: state.tasks.filter((task) => task.id !== taskId),
+    timeEntries: state.timeEntries.filter((entry) => entry.taskId !== taskId),
+    timePauses: state.timePauses.filter((pause) => pause.taskId !== taskId),
+    nonCompletionReports: state.nonCompletionReports.filter(
+      (report) => report.taskId !== taskId,
+    ),
+    taskActivityEvents: state.taskActivityEvents.filter(
+      (event) => event.taskId !== taskId,
+    ),
+    taskMessages: state.taskMessages.filter((message) => message.taskId !== taskId),
+    taskThreadReads: state.taskThreadReads.filter((read) => read.taskId !== taskId),
+    taskApprovalEvents: state.taskApprovalEvents.filter(
+      (event) => event.taskId !== taskId,
+    ),
+    taskRoutingEvents: state.taskRoutingEvents.filter(
+      (event) => event.taskId !== taskId,
+    ),
   };
 }
 
@@ -1483,11 +1524,36 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return mutateWithTargetedTaskActivity(id, () => requireAdapter().updateTask(id, input));
   }
 
-  async function deleteTask(id: string): Promise<void> {
+  async function deletePendingTask(input: DeletePendingTaskInput): Promise<void> {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
-    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
-    return mutate(() => requireAdapter().deleteTask(id));
+    const existing = allTasks.find((task) => task.id === input.taskId);
+    if (!existing || !canDeletePendingTask(actor, existing)) {
+      throw new AuthorizationError("ليس لديك صلاحية حذف هذه المهمة.");
+    }
+
+    try {
+      setOperationError(null);
+      await requireAdapter().deletePendingTask(input);
+      setSnapshot((current) =>
+        current ? applyDeletedTaskReconciliation(current, input.taskId) : current,
+      );
+      setDashboardCore((current) => current ? {
+        ...current,
+        tasks: current.tasks.filter((task) => task.id !== input.taskId),
+        timeEntries: current.timeEntries.filter((entry) => entry.taskId !== input.taskId),
+        timePauses: current.timePauses.filter((pause) => pause.taskId !== input.taskId),
+        nonCompletionReports: current.nonCompletionReports.filter(
+          (report) => report.taskId !== input.taskId,
+        ),
+        taskActivityEvents: current.taskActivityEvents.filter(
+          (event) => event.taskId !== input.taskId,
+        ),
+      } : current);
+      void loadNotificationsForUser(actor.id);
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
   }
 
   async function archiveTask(id: string) {
@@ -1897,7 +1963,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     createTask,
     addTask: createTask,
     updateTask,
-    deleteTask,
+    deletePendingTask,
     archiveTask,
     restoreTask,
     cancelTask,

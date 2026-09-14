@@ -22,6 +22,7 @@ import {
   assertPermission,
   canCreateGoalInDepartment,
   canCreateTaskInDepartment,
+  canDeletePendingTask,
   canApproveGoals,
   canEditOwnTaskSubmission,
   canEditArchivedData,
@@ -53,6 +54,10 @@ import { buildGoalNotificationDrafts } from "../../lib/goal-notifications";
 import { buildTaskNotificationDrafts } from "../../lib/task-approval";
 import { buildTaskRoutingNotificationDrafts } from "../../lib/task-routing";
 import {
+  getPendingTaskDeletionReasonError,
+  normalizePendingTaskDeletionInput,
+} from "../../lib/task-deletion";
+import {
   buildTaskCompletionNotifications,
   canAccessTaskConversation,
   canSupervisorRouteDirectly,
@@ -76,6 +81,7 @@ import type {
   CreateGoalInput,
   CreateTaskInput,
   CreateUserInput,
+  DeletePendingTaskInput,
   DataMode,
   DataStore,
   Department,
@@ -2427,25 +2433,55 @@ export function DataProvider({
     return next.tasks.find((task) => task.id === id) as Task;
   }
 
-  function deleteTask(id: string): void {
+  function deletePendingTask(input: DeletePendingTaskInput): void {
     const actor = requireCurrentUser();
-    const existing = storeRef.current.tasks.find((task) => task.id === id);
-    if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    const existing = storeRef.current.tasks.find((task) => task.id === input.taskId);
+    if (!existing || !canDeletePendingTask(actor, existing)) {
+      throw new AuthorizationError("ليس لديك صلاحية حذف هذه المهمة.");
+    }
+    const normalized = normalizePendingTaskDeletionInput(input);
+    const reasonError = getPendingTaskDeletionReasonError(normalized);
+    if (reasonError) throw new ValidationError(reasonError);
     const timestamp = nowIso();
     mutate((current) => ({
       ...current,
       tasks: current.tasks.map((task) =>
-        task.id === id ? { ...task, deletedAt: timestamp, updatedAt: timestamp } : task,
+        task.id === input.taskId
+          ? { ...task, deletedAt: timestamp, updatedAt: timestamp }
+          : task,
       ),
-      timeEntries: closeRunningEntries(
-        current.timeEntries,
-        (entry) => entry.taskId === id,
-        timestamp,
+      timeEntries: current.timeEntries.filter(
+        (entry) => entry.taskId !== input.taskId,
       ),
-      timePauses: closeRunningPauses(
-        current.timePauses,
-        (pause) => pause.taskId === id,
-        timestamp,
+      timePauses: current.timePauses.filter(
+        (pause) => pause.taskId !== input.taskId,
+      ),
+      nonCompletionReports: current.nonCompletionReports.filter(
+        (report) => report.taskId !== input.taskId,
+      ),
+      taskActivityEvents: current.taskActivityEvents.filter(
+        (event) => event.taskId !== input.taskId,
+      ),
+      taskMessages: current.taskMessages.filter(
+        (message) => message.taskId !== input.taskId,
+      ),
+      taskThreadReads: current.taskThreadReads.filter(
+        (read) => read.taskId !== input.taskId,
+      ),
+      taskApprovalEvents: current.taskApprovalEvents.filter(
+        (event) => event.taskId !== input.taskId,
+      ),
+      taskRoutingEvents: current.taskRoutingEvents.filter(
+        (event) => event.taskId !== input.taskId,
+      ),
+      notifications: current.notifications.map((notification) =>
+        notification.taskId === input.taskId &&
+        notification.readAt === null &&
+        ["task_approval_submitted", "task_approval_resubmitted"].includes(
+          notification.type,
+        )
+          ? { ...notification, readAt: timestamp }
+          : notification,
       ),
     }));
   }
@@ -3306,7 +3342,7 @@ export function DataProvider({
     createTask,
     addTask: createTask,
     updateTask,
-    deleteTask,
+    deletePendingTask,
     archiveTask,
     restoreTask,
     cancelTask,

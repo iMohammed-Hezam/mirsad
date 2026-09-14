@@ -164,6 +164,17 @@ const settings: SystemSettingsRow = {
   updated_at: now,
 };
 
+function postgrestError(code: string, message: string): PostgrestError {
+  return {
+    code,
+    message,
+    details: "",
+    hint: "",
+    name: "PostgrestError",
+    toJSON: () => ({ code, message, details: "", hint: "", name: "PostgrestError" }),
+  };
+}
+
 function readClient(options: {
   tableErrors?: Partial<
     Record<
@@ -310,7 +321,9 @@ function readClient(options: {
               ? []
               : name === "record_task_first_view"
               ? [{ ...activityEvent, event_type: "first_viewed" }]
-            : name === "soft_delete_goal" || name === "soft_delete_task"
+            : name === "soft_delete_goal" ||
+                name === "soft_delete_task" ||
+                name === "delete_pending_task"
               ? true
             : 0;
       return Promise.resolve({ data, error: null });
@@ -753,12 +766,74 @@ test("public branding exposes only the names needed before login", async () => {
   assert.deepEqual(branding, { systemName: "مِرصد", companyName: "الشركة" });
 });
 
-test("soft delete uses permission-checked RPCs for goals and tasks", async () => {
-  const { client, rpcCalls } = readClient();
+test("task deletion uses the audited pending-task RPC with exact server-owned arguments", async () => {
+  const { client, rpcCalls, rpcArgumentCalls } = readClient();
   const adapter = createSupabaseDataAdapter(client);
   await adapter.deleteGoal(goal.id);
-  await adapter.deleteTask(task.id);
-  assert.deepEqual(rpcCalls, ["soft_delete_goal", "soft_delete_task"]);
+  await adapter.deletePendingTask({
+    taskId: task.id,
+    reasonCode: "other",
+    reasonDetails: "  مهمة أُنشئت بالخطأ  ",
+  });
+  assert.deepEqual(rpcCalls, ["soft_delete_goal", "delete_pending_task"]);
+  assert.deepEqual(rpcArgumentCalls[1], {
+    name: "delete_pending_task",
+    args: {
+      p_task_id: task.id,
+      p_delete_reason_code: "other",
+      p_delete_reason: "مهمة أُنشئت بالخطأ",
+    },
+  });
+  assert.equal("role" in (rpcArgumentCalls[1].args as object), false);
+  assert.equal("department" in (rpcArgumentCalls[1].args as object), false);
+  assert.equal("actor" in (rpcArgumentCalls[1].args as object), false);
+  assert.equal("supportAccessActive" in (rpcArgumentCalls[1].args as object), false);
+});
+
+test("pending task deletion rejects invalid reasons before the database request", async () => {
+  const { client, rpcCalls } = readClient();
+  await assert.rejects(
+    createSupabaseDataAdapter(client).deletePendingTask({
+      taskId: task.id,
+      reasonCode: "other",
+      reasonDetails: "1234",
+    }),
+    SupabaseValidationError,
+  );
+  assert.deepEqual(rpcCalls, []);
+});
+
+test("pending task deletion maps stable database classifications to safe Arabic copy", async () => {
+  const cases = [
+    ["42501", "يتطلب حذف المهمة جلسة دعم فعالة.", "يتطلب هذا الإجراء جلسة دعم فعالة."],
+    ["42501", "permission denied", "ليس لديك صلاحية حذف هذه المهمة."],
+    ["22023", "invalid reason", "يرجى تحديد سبب حذف صحيح."],
+    ["23514", "لا يمكن حذف مهمة لها سجل تنفيذ.", "لا يمكن حذف مهمة بدأ تنفيذها."],
+    ["23514", "لا يمكن حذف مهمة لها مهام تفصيلية محفوظة.", "لا يمكن حذف مهمة لديها مهام مرتبطة."],
+    ["23514", "يمكن حذف المهام غير المعتمدة فقط.", "لا يمكن حذف هذه المهمة في حالتها الحالية."],
+  ] as const;
+
+  for (const [code, databaseMessage, expectedMessage] of cases) {
+    const { client } = readClient({
+      rpcResponses: {
+        delete_pending_task: {
+          data: null,
+          error: postgrestError(code, databaseMessage),
+        },
+      },
+    });
+    await assert.rejects(
+      createSupabaseDataAdapter(client).deletePendingTask({
+        taskId: task.id,
+        reasonCode: "duplicate",
+      }),
+      (error) => {
+        assert.equal((error as Error).message, expectedMessage);
+        assert.equal((error as { code?: string }).code, code);
+        return true;
+      },
+    );
+  }
 });
 
 test("normal task creation uses one atomic RPC and maps the server result", async () => {

@@ -123,7 +123,7 @@ const expectedDataContextMembers = [
   "createTask",
   "addTask",
   "updateTask",
-  "deleteTask",
+  "deletePendingTask",
   "archiveTask",
   "restoreTask",
   "cancelTask",
@@ -237,7 +237,7 @@ const expectedDomainMembers = {
     "createTask",
     "addTask",
     "updateTask",
-    "deleteTask",
+    "deletePendingTask",
     "archiveTask",
     "restoreTask",
     "cancelTask",
@@ -339,7 +339,7 @@ test("DataContextValue المركب يحافظ على كامل العقد الح
   );
   assert.equal(
     digest(sortedSnapshot),
-    "2e1ae35f343021671eaf99a884d8c519dbc5362e9877d953757bbc233d284045",
+    "a91835fca00ec7b16222752ff1a4445045a5a158a60fca42690a3bf26df4bb00",
   );
   assert.deepEqual(
     snapshot.filter(({ optional }) => optional).map(({ name }) => name),

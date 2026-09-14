@@ -53,7 +53,6 @@ import {
   CardHeader,
   CardTitle,
   Checkbox,
-  ConfirmDialog,
   FormField,
   Input,
   Modal,
@@ -70,12 +69,13 @@ import {
   getYearWeeks,
   getWeekDayFromDate,
 } from "@/lib/calculations";
-import { canActivateReturnedTask, canEditTask, hasPermission } from "@/lib/permissions";
+import { canActivateReturnedTask, canDeletePendingTask, canEditTask, hasPermission } from "@/lib/permissions";
 import { isTaskExecutor } from "@/lib/employee-tasks";
 import { EmployeeTaskStatusActions, TaskTimerPanel } from "@/features/employee/employee-workspace";
 import { TaskApprovalBadge } from "@/features/tasks/task-approval";
 import { TaskConversation } from "@/features/tasks/task-conversation";
 import { TaskReminderButton } from "@/features/tasks/task-reminder";
+import { PendingTaskDeletionDialog } from "@/features/tasks/pending-task-deletion-dialog";
 import {
   formatTrackedDuration,
 } from "@/lib/task-timer";
@@ -375,9 +375,10 @@ function taskAccent(task: Task) {
 }
 
 function TaskActions({ task }: { task: Task }) {
-  const { currentUser, toggleTaskCompletion, archiveTask, deleteTask } = useData();
+  const { currentUser, toggleTaskCompletion, archiveTask } = useData();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const editable = canEditTask(currentUser, task);
+  const deletable = canDeletePendingTask(currentUser, task);
   return (
     <>
       <div className="flex items-center gap-1">
@@ -395,11 +396,17 @@ function TaskActions({ task }: { task: Task }) {
             </button>
             <Link aria-label="تعديل المهمة" className="focus-ring rounded-lg p-2 text-[#2F80ED] hover:bg-blue-50" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /></Link>
             <button aria-label="أرشفة المهمة" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveTask(task.id); toast.success("تمت أرشفة المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة"); } }} type="button"><Archive className="h-4 w-4" /></button>
-            <button aria-label="حذف المهمة" className="focus-ring rounded-lg p-2 text-[#D64545] hover:bg-red-50" onClick={() => setConfirmDelete(true)} type="button"><Trash2 className="h-4 w-4" /></button>
           </>
         ) : null}
+        {deletable ? (
+          <button aria-label="حذف المهمة" className="focus-ring rounded-lg p-2 text-[#D64545] hover:bg-red-50" onClick={() => setConfirmDelete(true)} type="button"><Trash2 className="h-4 w-4" /></button>
+        ) : null}
       </div>
-      <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete} title="حذف المهمة" description={`سيتم إخفاء «${task.title}» من القوائم مع بقاء السجل التاريخي.`} confirmLabel="حذف المهمة" onConfirm={async () => { try { await deleteTask(task.id); toast.success("تم حذف المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حذف المهمة"); } }} />
+      <PendingTaskDeletionDialog
+        task={task}
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+      />
     </>
   );
 }
@@ -1338,7 +1345,6 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
     recordTaskFirstView,
     setTaskStatus,
     toggleTaskCompletion,
-    deleteTask,
     archiveTask,
   } = useData();
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -1427,6 +1433,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const assignees = task.assigneeIds.map((id) => users.find((user) => user.id === id)).filter(Boolean);
   const creator = users.find((user) => user.id === task.createdBy);
   const editable = task.approvalStatus === "approved" && canEditTask(currentUser, task);
+  const deletable = canDeletePendingTask(currentUser, task);
   const canSetupReturnedTask = canActivateReturnedTask(currentUser, task);
   const isAssignedExecutor = isTaskExecutor(currentUser) && task.assigneeIds.includes(currentUser.id);
   const awaitingRouting = ["pending_management", "returned_internal"].includes(task.routingStatus);
@@ -1472,7 +1479,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         title={task.title}
         description={task.notes || "لا توجد ملاحظات إضافية لهذه المهمة."}
         icon={ListChecks}
-        actions={<><TaskReminderButton task={task} />{canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "super_admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button></> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "super_admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}</>}
+        actions={<><TaskReminderButton task={task} />{canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "super_admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button></> : deletable ? <><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف المهمة</Button>{task.approvalStatus === "pending" ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href={`/task-approvals?taskId=${encodeURIComponent(task.id)}`}>مراجعة الطلب</Link> : null}</> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "super_admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}</>}
       />
 
       {awaitingApproval ? (
@@ -1613,7 +1620,12 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         </div>
       </div>
 
-      <ConfirmDialog open={confirmDelete} onOpenChange={setConfirmDelete} title="حذف المهمة" description="سيتم حذف المهمة حذفًا ناعمًا، ولن تُزال من السجل التاريخي." confirmLabel="حذف المهمة" onConfirm={async () => { try { await deleteTask(task.id); toast.success("تم حذف المهمة"); router.push("/tasks"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر حذف المهمة"); } }} />
+      <PendingTaskDeletionDialog
+        task={task}
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        onDeleted={() => router.replace("/tasks")}
+      />
     </div>
   );
 }

@@ -603,6 +603,21 @@ export type ReviewTaskApprovalInput = {
   >;
 };
 
+export const TASK_DELETION_REASON_CODES = [
+  "created_by_mistake",
+  "duplicate",
+  "invalid_data",
+  "no_longer_needed",
+  "other",
+] as const;
+export type TaskDeletionReasonCode = (typeof TASK_DELETION_REASON_CODES)[number];
+
+export interface DeletePendingTaskInput {
+  taskId: string;
+  reasonCode: TaskDeletionReasonCode;
+  reasonDetails?: string;
+}
+
 export type UpdateTaskInput = Partial<
   Omit<
     Task,
