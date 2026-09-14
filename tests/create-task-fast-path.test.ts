@@ -26,6 +26,22 @@ const adapterCreateTaskFlow = adapterSource.slice(
   adapterSource.indexOf("async createTask(input: CreateTaskInput)"),
   adapterSource.indexOf("async submitEmployeeTask(", adapterSource.indexOf("async createTask(input: CreateTaskInput)")),
 );
+const submitEmployeeTaskFlow = adapterSource.slice(
+  adapterSource.indexOf("async submitEmployeeTask("),
+  adapterSource.indexOf("async resubmitEmployeeTask("),
+);
+const reviewEmployeeTaskFlow = adapterSource.slice(
+  adapterSource.indexOf("async reviewTaskApproval("),
+  adapterSource.indexOf("async submitCrossDepartmentTask("),
+);
+const submitCrossDepartmentTaskFlow = adapterSource.slice(
+  adapterSource.indexOf("async submitCrossDepartmentTask("),
+  adapterSource.indexOf("async reviewCrossDepartmentTask("),
+);
+const activateReturnedTaskFlow = adapterSource.slice(
+  adapterSource.indexOf("async activateReturnedTask("),
+  adapterSource.indexOf("async updateTask("),
+);
 const providerValueFlow = providerSource.slice(
   providerSource.indexOf("const value: DataContextValue"),
   providerSource.indexOf("return <DataContext.Provider", providerSource.indexOf("const value: DataContextValue")),
@@ -38,12 +54,14 @@ test("createTask يستدعي عملية الـAdapter مرة واحدة", () =>
   );
 });
 
-test("مسار الـAdapter يحفظ كتابة المهمة ثم الإسنادات الحالية", () => {
-  assert.equal(adapterCreateTaskFlow.match(/insertTaskRow\(payload\)/g)?.length, 1);
+test("مسار الـAdapter ينشئ المهمة وإسناداتها بطلب RPC ذري واحد", () => {
   assert.equal(
-    adapterCreateTaskFlow.match(/replaceTaskAssignees\(row\.id, assigneeIds\)/g)?.length,
+    adapterCreateTaskFlow.match(/this\.client\.rpc\("create_task_with_assignees"/g)?.length,
     1,
   );
+  assert.doesNotMatch(adapterCreateTaskFlow, /\.from\("tasks"\)/);
+  assert.doesNotMatch(adapterCreateTaskFlow, /\.from\("task_assignees"\)/);
+  assert.doesNotMatch(adapterCreateTaskFlow, /insertTaskRow|replaceTaskAssignees/);
 });
 
 test("generic mutate يبقى مسار Full Snapshot لبقية العمليات", () => {
@@ -58,13 +76,29 @@ test("createTask لا يستخدم mutate أو refreshSnapshot", () => {
 });
 
 test("المهمة المعادة تحتفظ بنتيجة الخادم والمسؤولين الفعليين", () => {
-  assert.match(adapterCreateTaskFlow, /const row = await this\.insertTaskRow\(payload\)/);
-  assert.match(adapterCreateTaskFlow, /return mapTaskRow\(row, assigneeIds\)/);
+  assert.match(adapterCreateTaskFlow, /parseAtomicTaskCreationResult/);
+  assert.match(adapterCreateTaskFlow, /return mapTaskRow\(result\.row, result\.assigneeIds\)/);
+  assert.doesNotMatch(adapterCreateTaskFlow, /completed_at|completedAt/);
 });
 
-test("فشل الإسناد يحافظ على التعويض ولا يخفي الخطأ", () => {
-  assert.match(adapterCreateTaskFlow, /soft_delete_task/);
-  assert.match(adapterCreateTaskFlow, /throw error/);
+test("مسار الإنشاء الذري لا يستخدم تعويض الحذف أو fallback قديم", () => {
+  assert.doesNotMatch(adapterCreateTaskFlow, /soft_delete_task/);
+  assert.doesNotMatch(adapterCreateTaskFlow, /insertTaskRow|replaceTaskAssignees/);
+});
+
+test("مسارات الموظف والاعتماد والمشترك والمعاد تبقى على عقودها المستقلة", () => {
+  assert.match(submitEmployeeTaskFlow, /"submit_employee_task"/);
+  assert.match(reviewEmployeeTaskFlow, /"review_employee_task"/);
+  assert.match(submitCrossDepartmentTaskFlow, /"submit_cross_department_task"/);
+  assert.match(activateReturnedTaskFlow, /"activate_returned_task"/);
+  for (const flow of [
+    submitEmployeeTaskFlow,
+    reviewEmployeeTaskFlow,
+    submitCrossDepartmentTaskFlow,
+    activateReturnedTaskFlow,
+  ]) {
+    assert.doesNotMatch(flow, /create_task_with_assignees/);
+  }
 });
 
 test("alias addTask يظل مرتبطًا بـcreateTask", () => {

@@ -61,7 +61,6 @@ import type {
   SupportAccessSessionRow,
   TaskAssigneeInsert,
   TaskActivityEventRow,
-  TaskInsert,
   TaskRow,
   TaskUpdate,
   TaskTimeEntryRow,
@@ -263,6 +262,70 @@ function dateAtLocalNoon(value: string): Date {
 
 function uniqueIds(ids: readonly string[]): string[] {
   return [...new Set(ids.filter(Boolean))];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseAtomicTaskCreationResult(value: unknown): {
+  row: TaskRow;
+  assigneeIds: string[];
+} {
+  if (!isRecord(value) || !isRecord(value.task)) {
+    throw new SupabaseAdapterError(
+      "create-task",
+      "لم تُرجع قاعدة البيانات بيانات المهمة المتوقعة.",
+    );
+  }
+
+  const row = value.task;
+  const requiredStringFields = [
+    "id",
+    "title",
+    "notes",
+    "department_id",
+    "requesting_department_id",
+    "executing_department_id",
+    "routing_status",
+    "execution_mode",
+    "planned_date",
+    "due_date",
+    "priority",
+    "status",
+    "approval_status",
+    "created_by",
+    "created_at",
+    "updated_at",
+  ];
+  const requiredNumberFields = [
+    "progress",
+    "detail_task_count",
+    "completed_detail_task_count",
+    "completion_delay_days",
+  ];
+  const hasValidTaskShape =
+    requiredStringFields.every((field) => typeof row[field] === "string") &&
+    requiredNumberFields.every((field) => typeof row[field] === "number") &&
+    typeof row.timer_enabled === "boolean";
+  const hasValidAssignees =
+    Array.isArray(value.assignee_ids) &&
+    value.assignee_ids.length > 0 &&
+    value.assignee_ids.every(
+      (assigneeId) => typeof assigneeId === "string" && assigneeId.length > 0,
+    );
+
+  if (!hasValidTaskShape || !hasValidAssignees) {
+    throw new SupabaseAdapterError(
+      "create-task",
+      "لم تُرجع قاعدة البيانات بيانات المهمة المتوقعة.",
+    );
+  }
+
+  return {
+    row: row as TaskRow,
+    assigneeIds: value.assignee_ids as string[],
+  };
 }
 
 const TASK_ACTIVITY_EVENT_FIELDS =
@@ -1084,19 +1147,6 @@ export class SupabaseDataAdapter {
     return mapTaskRow(record.row, record.assigneeIds);
   }
 
-  private async insertTaskRow(payload: TaskInsert): Promise<TaskRow> {
-    let response = await this.client.from("tasks").insert(payload).select("*").single();
-    if (payload.status === "on_hold" && isLegacyOnHoldError(response.error)) {
-      this.onHoldDatabaseValue = "paused";
-      response = await this.client
-        .from("tasks")
-        .insert({ ...payload, status: "paused" })
-        .select("*")
-        .single();
-    }
-    return requireData("create-task", response);
-  }
-
   private async updateTaskRow(id: string, payload: TaskUpdate): Promise<TaskRow> {
     let response = await this.client
       .from("tasks")
@@ -1232,7 +1282,7 @@ export class SupabaseDataAdapter {
   }
 
   async createTask(input: CreateTaskInput): Promise<Task> {
-    const assigneeIds = uniqueIds(input.assigneeIds);
+    const assigneeIds = input.assigneeIds.filter(Boolean);
     if (assigneeIds.length === 0) {
       throw new SupabaseValidationError("create-task", "اختر مسؤولًا واحدًا على الأقل.");
     }
@@ -1242,48 +1292,25 @@ export class SupabaseDataAdapter {
       throw new SupabaseValidationError("create-task", "تاريخ الاستحقاق يسبق تاريخ التخطيط.");
     }
     const status = input.status ?? "not_started";
-    const payload: TaskInsert = {
-      title: nonEmpty(input.title, "اسم المهمة"),
-      notes: input.notes?.trim() ?? "",
-      department_id: input.departmentId,
-      parent_task_id: input.parentTaskId ?? null,
-      requesting_department_id: input.requestingDepartmentId ?? input.departmentId,
-      executing_department_id: input.executingDepartmentId ?? input.departmentId,
-      responsible_supervisor_id: input.responsibleSupervisorId ?? null,
-      execution_mode: input.executionMode ?? "employee",
-      goal_id: input.goalId ?? null,
-      planned_date: plannedDate,
-      due_date: dueDate,
-      priority: input.priority,
-      status: mapTaskStatusToDatabase(status, this.onHoldDatabaseValue),
-      completed_at: status === "completed" ? input.completedAt ?? this.nowIso() : null,
-      timer_enabled: input.timerEnabled ?? false,
-      estimated_minutes: input.estimatedMinutes ?? null,
-    };
-    const row = await this.insertTaskRow(payload);
-    try {
-      await this.replaceTaskAssignees(row.id, assigneeIds);
-    } catch (error) {
-      // A supervisor cannot physically delete under RLS. A soft-delete is a
-      // valid compensating action and also re-syncs any linked goal metrics.
-      const compensation = await this.client.rpc("soft_delete_task", {
-        p_task_id: row.id,
-      });
-      if (compensation.error || compensation.data !== true) {
-        throw new SupabaseAdapterError(
-          "rollback-created-task",
-          "تعذر إسناد المهمة ولم نتمكن من إلغاء السجل الجزئي تلقائيًا.",
-          {
-            code: compensation.error?.code,
-            details: compensation.error?.details,
-            hint: compensation.error?.hint,
-            cause: { assignmentError: error, rollbackError: compensation.error },
-          },
-        );
-      }
-      throw error;
-    }
-    return mapTaskRow(row, assigneeIds);
+    const response = await this.client.rpc("create_task_with_assignees", {
+      p_title: nonEmpty(input.title, "اسم المهمة"),
+      p_notes: input.notes?.trim() ?? "",
+      p_department_id: input.departmentId,
+      p_parent_task_id: input.parentTaskId ?? null,
+      p_goal_id: input.goalId ?? null,
+      p_planned_date: plannedDate,
+      p_due_date: dueDate,
+      p_priority: input.priority,
+      p_status: status,
+      p_execution_mode: input.executionMode ?? "employee",
+      p_assignee_ids: assigneeIds,
+      p_timer_enabled: input.timerEnabled ?? false,
+      p_estimated_minutes: input.estimatedMinutes ?? null,
+    });
+    const result = parseAtomicTaskCreationResult(
+      requireData("create-task", response),
+    );
+    return mapTaskRow(result.row, result.assigneeIds);
   }
 
   async submitEmployeeTask(input: SubmitEmployeeTaskInput): Promise<Task> {
