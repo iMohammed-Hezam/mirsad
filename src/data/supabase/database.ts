@@ -137,6 +137,49 @@ export type SupportAccessSessionRow = {
   ended_at: string | null;
 }
 
+export type DeletionAuditOperationRow = {
+  id: string;
+  requested_cleanup_mode: "clear" | "reset";
+  requested_by: string | null;
+  requested_by_name_snapshot: string;
+  requested_by_role_snapshot: string;
+  support_session_id: string;
+  environment_name_snapshot: string;
+  started_at: string;
+  completed_at: string | null;
+  task_count: number;
+  goal_count: number;
+  cleanup_status: "running" | "completed";
+  reason: string | null;
+}
+
+export type DeletionAuditLogRow = {
+  id: string;
+  operation_id: string | null;
+  entity_type: "task" | "goal";
+  entity_id: string;
+  entity_title_snapshot: string;
+  department_id: string | null;
+  department_name_snapshot: string;
+  state_at_deletion: string;
+  approval_state_at_deletion: string;
+  deleted_by: string | null;
+  deleted_by_name_snapshot: string;
+  deleted_by_role: string;
+  deleted_at: string;
+  delete_reason_code:
+    | "created_by_mistake"
+    | "duplicate"
+    | "invalid_data"
+    | "no_longer_needed"
+    | "staging_demo_cleanup"
+    | "other";
+  delete_reason: string | null;
+  delete_mode: "soft" | "hard";
+  restored_at: string | null;
+  restored_by: string | null;
+}
+
 export type GoalRow = {
   id: string;
   title: string;
@@ -694,6 +737,8 @@ export interface Database {
         SupportAccessSessionInsert,
         SupportAccessSessionUpdate
       >;
+      deletion_audit_operations: TableDefinition<DeletionAuditOperationRow, never, never>;
+      deletion_audit_logs: TableDefinition<DeletionAuditLogRow, never, never>;
       system_settings: TableDefinition<
         SystemSettingsRow,
         SystemSettingsInsert,

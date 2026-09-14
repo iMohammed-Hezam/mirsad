@@ -26,6 +26,7 @@ import {
 import { Card, CardContent } from "@/components/ui";
 import { useData } from "@/data/providers/data-provider";
 import { HrWorkspacePage, PlatformAccessPage } from "@/features/platform/access-pages";
+import { DeletionAuditPage } from "@/features/audit/deletion-audit-page";
 
 export function PlatformRouter({ segments }: { segments: string[] }) {
   const [section = "dashboard", second, third] = segments;
@@ -40,6 +41,7 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
   if (section === "goal-approvals") return <GoalApprovalsPage />;
   if (section === "task-approvals") return <Suspense fallback={<RouteSkeleton />}><TaskApprovalsPage /></Suspense>;
   if (section === "task-routing") return <TaskRoutingPage />;
+  if (section === "deletion-logs" && !second) return <DeletionAuditPage />;
 
   if (section === "goals") {
     if (!second) return <Suspense fallback={<RouteSkeleton />}><GoalsPage /></Suspense>;
