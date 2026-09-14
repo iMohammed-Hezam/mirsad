@@ -17,16 +17,19 @@ test("أدوات بيانات Demo تظهر في Staging فقط وتوضح بق�
   assert.match(adminPage, /<StagingDemoDataControls dataMode=\{dataMode\} \/>/);
 });
 
-test("مسار الخادم يرفض غير Staging ويتحقق من جلسة المدير", () => {
+test("مسار الخادم يفوض التحقق الكامل ثم يستخدم عميل الصيانة المخصص", () => {
   const route = read("app/api/admin/demo-data/route.ts");
+  const handler = read("src/data/supabase/demo-cleanup-api.ts");
 
-  assert.match(route, /environment !== "staging"/);
-  assert.match(route, /dataMode !== "supabase"/);
-  assert.match(route, /STAGING_SUPABASE_PROJECT_REF/);
-  assert.match(route, /hostname === `\$\{projectRef\}\.supabase\.co`/);
-  assert.match(route, /authClient\.auth\.getUser\(accessToken\)/);
-  assert.match(route, /profile\.role !== "super_admin"/);
-  assert.match(route, /admin_clear_staging_demo_activity/);
+  assert.match(route, /handleDemoCleanupRequest/);
+  assert.match(route, /createStagingDemoMaintenanceClient/);
+  assert.match(route, /isVerifiedStagingMaintenanceRuntime/);
+  assert.match(handler, /authClient\.auth\.getUser\(accessToken\)/);
+  assert.match(handler, /profile\.role !== "super_admin"/);
+  assert.match(handler, /from\("support_access_sessions"\)/);
+  assert.match(route, /runStagingDemoCleanup/);
+  assert.doesNotMatch(route, /admin_clear_staging_demo_activity/);
+  assert.doesNotMatch(handler, /admin_clear_staging_demo_activity/);
 });
 
 test("دالة المسح تحفظ المستخدمين والأقسام والإعدادات وتعمل بوسم Staging", () => {
