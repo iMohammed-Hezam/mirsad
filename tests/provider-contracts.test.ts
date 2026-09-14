@@ -109,7 +109,7 @@ const expectedDataContextMembers = [
   "createGoal",
   "addGoal",
   "updateGoal",
-  "deleteGoal",
+  "deletePendingGoal",
   "archiveGoal",
   "restoreGoal",
   "cancelGoal",
@@ -208,7 +208,7 @@ const expectedDomainMembers = {
     "createGoal",
     "addGoal",
     "updateGoal",
-    "deleteGoal",
+    "deletePendingGoal",
     "archiveGoal",
     "restoreGoal",
     "cancelGoal",
@@ -339,7 +339,7 @@ test("DataContextValue المركب يحافظ على كامل العقد الح
   );
   assert.equal(
     digest(sortedSnapshot),
-    "a91835fca00ec7b16222752ff1a4445045a5a158a60fca42690a3bf26df4bb00",
+    "9c63fdf0426ab0107340612a8de1a7ae13280583e1b6dea1346356bb4c10c942",
   );
   assert.deepEqual(
     snapshot.filter(({ optional }) => optional).map(({ name }) => name),

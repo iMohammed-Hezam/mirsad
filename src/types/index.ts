@@ -603,18 +603,28 @@ export type ReviewTaskApprovalInput = {
   >;
 };
 
-export const TASK_DELETION_REASON_CODES = [
+export const DELETION_REASON_CODES = [
   "created_by_mistake",
   "duplicate",
   "invalid_data",
   "no_longer_needed",
   "other",
 ] as const;
-export type TaskDeletionReasonCode = (typeof TASK_DELETION_REASON_CODES)[number];
+export type DeletionReasonCode = (typeof DELETION_REASON_CODES)[number];
+
+/** Compatibility alias retained for the pending-task deletion feature. */
+export const TASK_DELETION_REASON_CODES = DELETION_REASON_CODES;
+export type TaskDeletionReasonCode = DeletionReasonCode;
 
 export interface DeletePendingTaskInput {
   taskId: string;
   reasonCode: TaskDeletionReasonCode;
+  reasonDetails?: string;
+}
+
+export interface DeletePendingGoalInput {
+  goalId: string;
+  reasonCode: DeletionReasonCode;
   reasonDetails?: string;
 }
 

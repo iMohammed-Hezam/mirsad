@@ -8,6 +8,7 @@ import {
   MessageSquareWarning,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
@@ -26,7 +27,12 @@ import {
   Textarea,
 } from "@/components/ui";
 import { formatArabicDate } from "@/lib/date-utils";
-import { canApproveGoals } from "@/lib/permissions";
+import {
+  canApproveGoals,
+  canDeletePendingGoal,
+} from "@/lib/permissions";
+import { getPendingGoalDeletionRelationshipError } from "@/lib/goal-deletion";
+import { PendingGoalDeletionDialog } from "@/features/goals/pending-goal-deletion-dialog";
 import {
   GOAL_APPROVAL_EVENT_LABELS,
   GOAL_APPROVAL_STATUS_LABELS,
@@ -53,6 +59,8 @@ export function GoalApprovalsPage() {
   const {
     currentUser,
     goals,
+    allGoals,
+    allTasks,
     departments,
     users,
     settings,
@@ -60,6 +68,7 @@ export function GoalApprovalsPage() {
     reviewGoalApproval,
   } = useData();
   const [reviewTarget, setReviewTarget] = useState<{ goal: Goal; decision: ReviewDecision } | null>(null);
+  const [deletionTarget, setDeletionTarget] = useState<Goal | null>(null);
   const [note, setNote] = useState("");
   const [workingId, setWorkingId] = useState<string | null>(null);
   const allowed = canApproveGoals(currentUser, settings);
@@ -134,6 +143,10 @@ export function GoalApprovalsPage() {
             const owner = users.find((item) => item.id === goal.ownerId);
             const creator = users.find((item) => item.id === goal.createdBy);
             const selfSubmitted = currentUser?.role !== "super_admin" && currentUser?.id === goal.createdBy;
+            const deletable = canDeletePendingGoal(currentUser, goal);
+            const deletionBlockReason = deletable
+              ? getPendingGoalDeletionRelationshipError(goal.id, allGoals, allTasks)
+              : null;
             return (
               <Card key={goal.id} className="border-amber-100">
                 <CardContent className="p-5">
@@ -157,6 +170,18 @@ export function GoalApprovalsPage() {
                       <Button size="sm" variant="success" disabled={selfSubmitted} loading={workingId === goal.id} leadingIcon={<CheckCircle2 className="h-3.5 w-3.5" />} onClick={() => approve(goal)}>اعتماد</Button>
                       <Button size="sm" variant="outline" disabled={selfSubmitted} leadingIcon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => { setReviewTarget({ goal, decision: "changes_requested" }); setNote(""); }}>إعادة للتعديل</Button>
                       <Button size="sm" variant="danger" disabled={selfSubmitted} leadingIcon={<XCircle className="h-3.5 w-3.5" />} onClick={() => { setReviewTarget({ goal, decision: "rejected" }); setNote(""); }}>رفض</Button>
+                      {deletable ? (
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={Boolean(deletionBlockReason)}
+                          title={deletionBlockReason ?? "حذف الهدف"}
+                          leadingIcon={<Trash2 className="h-3.5 w-3.5" />}
+                          onClick={() => setDeletionTarget(goal)}
+                        >
+                          حذف الهدف
+                        </Button>
+                      ) : null}
                     </div>
                   </div>
                   {selfSubmitted ? <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-[10px] font-bold text-amber-700">لا يمكن للمفوّض اعتماد هدف أنشأه بنفسه. يستطيع مدير النظام اتخاذ القرار.</p> : null}
@@ -200,6 +225,13 @@ export function GoalApprovalsPage() {
           <Textarea data-modal-autofocus value={note} onChange={(event) => setNote(event.target.value)} placeholder="اكتب ملاحظة واضحة تساعد المشرف على معرفة المطلوب..." />
         </FormField>
       </Modal>
+      {deletionTarget ? (
+        <PendingGoalDeletionDialog
+          goal={deletionTarget}
+          open={Boolean(deletionTarget)}
+          onOpenChange={(open) => { if (!open) setDeletionTarget(null); }}
+        />
+      ) : null}
     </div>
   );
 }

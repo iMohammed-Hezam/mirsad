@@ -16,6 +16,7 @@ import {
   canApproveGoals,
   canCreateGoalInDepartment,
   canCreateTaskInDepartment,
+  canDeletePendingGoal,
   canDeletePendingTask,
   canEditOwnTaskSubmission,
   canEditArchivedData,
@@ -53,6 +54,7 @@ import type {
   CreateGoalInput,
   CreateTaskInput,
   CreateUserInput,
+  DeletePendingGoalInput,
   DeletePendingTaskInput,
   DataStore,
   AppNotification,
@@ -395,6 +397,15 @@ export function applyDeletedTaskReconciliation<T extends TaskScopedDataState>(
     taskRoutingEvents: state.taskRoutingEvents.filter(
       (event) => event.taskId !== taskId,
     ),
+  };
+}
+
+export function applyDeletedGoalReconciliation<
+  T extends Pick<SupabaseDataSnapshot, "goals">,
+>(state: T, goalId: string): T {
+  return {
+    ...state,
+    goals: state.goals.filter((goal) => goal.id !== goalId),
   };
 }
 
@@ -1345,11 +1356,27 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return mutate(() => requireAdapter().updateGoal(id, input));
   }
 
-  async function deleteGoal(id: string): Promise<void> {
+  async function deletePendingGoal(input: DeletePendingGoalInput): Promise<void> {
     const actor = requireActor();
-    const existing = allGoals.find((goal) => goal.id === id);
-    if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
-    return mutate(() => requireAdapter().deleteGoal(id));
+    const existing = allGoals.find((goal) => goal.id === input.goalId);
+    if (!existing || !canDeletePendingGoal(actor, existing)) {
+      throw new AuthorizationError("ليس لديك صلاحية حذف هذا الهدف.");
+    }
+
+    try {
+      setOperationError(null);
+      await requireAdapter().deletePendingGoal(input);
+      setSnapshot((current) =>
+        current ? applyDeletedGoalReconciliation(current, input.goalId) : current,
+      );
+      setDashboardCore((current) =>
+        current ? applyDeletedGoalReconciliation(current, input.goalId) : current,
+      );
+      void loadNotificationsForUser(actor.id);
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
   }
 
   async function archiveGoal(id: string): Promise<Goal> {
@@ -1949,7 +1976,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     createGoal,
     addGoal: createGoal,
     updateGoal,
-    deleteGoal,
+    deletePendingGoal,
     archiveGoal,
     restoreGoal,
     cancelGoal,
