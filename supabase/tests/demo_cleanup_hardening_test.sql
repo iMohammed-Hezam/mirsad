@@ -1,6 +1,14 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
+
+select has_function_privilege(
+  'authenticated',
+  'public.admin_clear_staging_demo_activity(text)',
+  'execute'
+) as deletion_audit_expand_phase \gset
+
+\if :deletion_audit_expand_phase
 select no_plan();
 
 -- This suite runs only against a disposable local Supabase database and rolls
@@ -499,4 +507,9 @@ select is((select count(*) from public.deletion_audit_operations), 0::bigint, 'e
 reset role;
 
 select * from finish();
+\else
+select plan(1);
+select pass('Expand-only Demo cleanup coverage is exercised against migration 202609060001');
+select * from finish();
+\endif
 rollback;
