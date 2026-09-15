@@ -1,6 +1,14 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
+
+select has_function_privilege(
+  'authenticated',
+  'public.soft_delete_task(uuid)',
+  'execute'
+) as deletion_audit_expand_phase \gset
+
+\if :deletion_audit_expand_phase
 select no_plan();
 
 -- Expand compatibility is exercised only in the disposable local database.
@@ -236,4 +244,9 @@ select is((select count(*) from public.tasks), 0::bigint, 'legacy Demo cleanup h
 select is((select count(*) from public.goals), 0::bigint, 'legacy Demo cleanup hard deletes goals during Expand');
 
 select * from finish();
+\else
+select plan(1);
+select pass('Expand-only compatibility coverage is exercised against migration 202609060001');
+select * from finish();
+\endif
 rollback;

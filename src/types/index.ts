@@ -79,6 +79,7 @@ export const APP_NOTIFICATION_TYPES = [
   "task_returned_internal",
   "task_internal_activated",
   "task_routed_direct",
+  "task_assigned",
   "task_completed",
   "task_reminder",
   "task_message_created",
