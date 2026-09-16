@@ -100,6 +100,7 @@ import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
 } from "@/data/supabase/client";
+import { subscribeToNotificationInserts } from "@/data/supabase/notification-realtime";
 import { DataContext } from "./context";
 import {
   DashboardCoreStateProvider,
@@ -321,6 +322,23 @@ export function applyNotificationLoadSuccess(
   };
 }
 
+export function applyRealtimeNotificationInsert(
+  state: NotificationLoadState,
+  userId: string,
+  notification: AppNotification,
+): NotificationLoadState {
+  if (state.userId !== userId || notification.recipientId !== userId) return state;
+  return {
+    status: "ready",
+    userId,
+    notifications: mergeNotificationsPreservingConfirmedReads(
+      state.notifications,
+      [notification],
+    ),
+    error: null,
+  };
+}
+
 export function applyReadNotificationLoadReconciliation(
   state: NotificationLoadState,
   userId: string,
@@ -535,6 +553,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const loadSequence = useRef(0);
   const dashboardCoreSequence = useRef(0);
   const notificationLoadSequence = useRef(0);
+  const notificationRealtimeGeneration = useRef(0);
 
   useEffect(() => {
     authUserRef.current = auth.user;
@@ -556,13 +575,14 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     try {
       const client = getSupabaseBrowserClient();
       return {
+        client: client as MirsadSupabaseClient | null,
         adapter: client
           ? createSupabaseDataAdapter(client as MirsadSupabaseClient)
           : null,
         error: null,
       };
     } catch (error) {
-      return { adapter: null, error: errorMessage(error) };
+      return { client: null, adapter: null, error: errorMessage(error) };
     }
   }, []);
   const adapter = adapterResult.adapter;
@@ -583,14 +603,21 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     };
   }, [adapter]);
 
-  const loadNotificationsForUser = useCallback(async (userId: string): Promise<void> => {
+  const loadNotificationsForUser = useCallback(async (
+    userId: string,
+    options: { background?: boolean } = {},
+  ): Promise<void> => {
     const sequence = ++notificationLoadSequence.current;
-    updateNotificationLoad((current) => ({
-      status: "pending",
-      userId,
-      notifications: current.userId === userId ? current.notifications : [],
-      error: null,
-    }));
+    updateNotificationLoad((current) =>
+      options.background && current.userId === userId
+        ? current
+        : {
+            status: "pending",
+            userId,
+            notifications: current.userId === userId ? current.notifications : [],
+            error: null,
+          },
+    );
 
     if (!adapter) {
       if (sequence === notificationLoadSequence.current) {
@@ -622,7 +649,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         authUserRef.current?.id !== userId
       ) return;
       updateNotificationLoad((current) =>
-        current.userId === userId
+        options.background && current.userId === userId && current.status === "ready"
+          ? current
+          : current.userId === userId
           ? { ...current, status: "error", error: errorMessage(error) }
           : current,
       );
@@ -838,6 +867,73 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [authUserId, loadNotificationsForUser, updateNotificationLoad]);
 
   useEffect(() => {
+    const user = authUserRef.current;
+    const client = adapterResult.client;
+    const generation = ++notificationRealtimeGeneration.current;
+    if (!client || !user?.isActive || user.id !== authUserId) return;
+
+    const userId = user.id;
+    let active = true;
+    let subscribedOnce = false;
+    let connectionInterrupted = false;
+    let catchUpInFlight = false;
+    let catchUpQueued = false;
+
+    const isCurrentSubscription = () =>
+      active &&
+      generation === notificationRealtimeGeneration.current &&
+      authUserRef.current?.id === userId;
+
+    const requestCatchUp = () => {
+      if (!isCurrentSubscription()) return;
+      if (catchUpInFlight) {
+        catchUpQueued = true;
+        return;
+      }
+      catchUpInFlight = true;
+      void loadNotificationsForUser(userId, { background: true }).finally(() => {
+        catchUpInFlight = false;
+        if (!isCurrentSubscription() || !catchUpQueued) return;
+        catchUpQueued = false;
+        requestCatchUp();
+      });
+    };
+
+    const subscription = subscribeToNotificationInserts({
+      client,
+      userId,
+      onInsert: (notification) => {
+        if (!isCurrentSubscription() || notification.recipientId !== userId) return;
+        updateNotificationLoad((current) =>
+          applyRealtimeNotificationInsert(current, userId, notification),
+        );
+      },
+      onStatus: (status) => {
+        if (!isCurrentSubscription()) return;
+        if (status === "SUBSCRIBED") {
+          if (!subscribedOnce || connectionInterrupted) requestCatchUp();
+          subscribedOnce = true;
+          connectionInterrupted = false;
+          return;
+        }
+        if (
+          status === "TIMED_OUT" ||
+          status === "CLOSED" ||
+          status === "CHANNEL_ERROR"
+        ) {
+          connectionInterrupted = subscribedOnce;
+        }
+      },
+    });
+
+    return () => {
+      active = false;
+      notificationRealtimeGeneration.current += 1;
+      void subscription.unsubscribe();
+    };
+  }, [adapterResult.client, authUserId, loadNotificationsForUser, updateNotificationLoad]);
+
+  useEffect(() => {
     const authUser = authUserRef.current;
     if (!authUser) {
       loadSequence.current += 1;
@@ -892,18 +988,24 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       !currentUser ||
       loadedUserId !== auth.user.id
     ) return;
+    const focusUserId = auth.user.id;
 
     const refreshInBackground = () => {
       if (document.visibilityState !== "visible") return;
       void refreshSnapshot({ background: true }).catch(() => undefined);
     };
+    const catchUpOnFocus = () => {
+      if (document.visibilityState !== "visible") return;
+      refreshInBackground();
+      void loadNotificationsForUser(focusUserId, { background: true });
+    };
     const interval = window.setInterval(refreshInBackground, 30_000);
-    window.addEventListener("focus", refreshInBackground);
+    window.addEventListener("focus", catchUpOnFocus);
     return () => {
       window.clearInterval(interval);
-      window.removeEventListener("focus", refreshInBackground);
+      window.removeEventListener("focus", catchUpOnFocus);
     };
-  }, [auth.user, currentUser, loadedUserId, refreshSnapshot]);
+  }, [auth.user, currentUser, loadNotificationsForUser, loadedUserId, refreshSnapshot]);
 
   const source: DataStore = currentSnapshot
     ? currentDashboardCore?.taskActivityEvents.length
@@ -1464,8 +1566,26 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }
 
   async function markAllNotificationsRead(): Promise<void> {
-    requireActor();
-    await mutate(() => requireAdapter().markAllNotificationsRead());
+    const actor = requireActor();
+    try {
+      setOperationError(null);
+      const updatedNotifications = await requireAdapter().markAllNotificationsRead();
+      updateNotificationLoad((current) =>
+        current.userId === actor.id
+          ? {
+              ...current,
+              notifications: mergeNotificationsPreservingConfirmedReads(
+                current.notifications,
+                updatedNotifications,
+              ),
+              error: null,
+            }
+          : current,
+      );
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
   }
 
   async function createTaskMessage(

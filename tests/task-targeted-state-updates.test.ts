@@ -95,9 +95,13 @@ test("أخطاء الفتح والإرسال تستمر في تحديث خطأ �
   }
 });
 
-test("polling والتركيز والتحميل الأولي تبقى شبكة المصالحة", () => {
+test("polling يبقي Snapshot العام بينما التركيز يصالح الإشعارات بطلب موجه", () => {
   assert.match(providerSource, /window\.setInterval\(refreshInBackground, 30_000\)/);
-  assert.match(providerSource, /window\.addEventListener\("focus", refreshInBackground\)/);
+  assert.match(providerSource, /window\.addEventListener\("focus", catchUpOnFocus\)/);
+  assert.match(
+    providerSource,
+    /loadNotificationsForUser\(focusUserId, \{ background: true \}\)/,
+  );
   assert.match(providerSource, /void refreshSnapshot\(\)\.catch\(\(\) => undefined\)/);
 });
 

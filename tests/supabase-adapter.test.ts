@@ -365,7 +365,6 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
     "goals",
     "goal_approval_events",
     "goal_approvers",
-    "notifications",
     "tasks",
     "task_assignees",
     "task_time_entries",

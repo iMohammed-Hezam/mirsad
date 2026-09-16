@@ -1201,7 +1201,7 @@ export class SupabaseDataAdapter {
     return this.deletionAuditOperations.listDeletionAuditLogs(input);
   }
 
-  async markAllNotificationsRead(): Promise<void> {
+  async markAllNotificationsRead(): Promise<AppNotification[]> {
     return this.notificationOperations.markAllNotificationsRead();
   }
 
