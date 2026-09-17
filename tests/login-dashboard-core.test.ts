@@ -223,11 +223,12 @@ test("P3A does not present fake landing data and delegates notification readines
   assert.doesNotMatch(appShellSource, /disabled=\{!fullSnapshotReady\}/);
 });
 
-test("P3A preserves the existing Full Snapshot contract and operation set", () => {
+test("P3A preserves the workspace Snapshot contract while notifications load independently", () => {
   assert.match(providerSource, /isHydrated: loadingState\.fullSnapshotReady/);
   assert.match(providerSource, /const next = await adapter\.loadSnapshot\(\)/);
   assert.match(snapshotSource, /client\.from\("tasks"\)\.select\("\*"\)/);
-  assert.match(snapshotSource, /client\.from\("notifications"\)\.select\("\*"\)/);
+  assert.doesNotMatch(snapshotSource, /client\.from\("notifications"\)/);
+  assert.match(snapshotSource, /notifications: \[\]/);
   assert.match(snapshotSource, /client\.from\("support_access_sessions"\)/);
 });
 

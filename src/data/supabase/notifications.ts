@@ -14,7 +14,7 @@ export interface SupabaseNotificationDependencies {
 export interface SupabaseNotificationOperations {
   loadNotifications(): Promise<AppNotification[]>;
   markNotificationRead(id: string): Promise<AppNotification>;
-  markAllNotificationsRead(): Promise<void>;
+  markAllNotificationsRead(): Promise<AppNotification[]>;
 }
 
 export function createSupabaseNotificationOperations({
@@ -44,12 +44,14 @@ export function createSupabaseNotificationOperations({
     return mapAppNotificationRow(response.data);
   }
 
-  async function markAllNotificationsRead(): Promise<void> {
+  async function markAllNotificationsRead(): Promise<AppNotification[]> {
     const response = await client
       .from("notifications")
       .update({ read_at: nowIso() })
-      .is("read_at", null);
+      .is("read_at", null)
+      .select("*");
     if (response.error) throw mapError("mark-all-notifications-read", response.error);
+    return (response.data ?? []).map(mapAppNotificationRow);
   }
 
   return {

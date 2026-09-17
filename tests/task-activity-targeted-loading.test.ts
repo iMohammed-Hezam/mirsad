@@ -183,7 +183,7 @@ test("mutation success is not converted to failure when activity reconciliation 
 
 test("focus and 30-second polling do not request global activity history", () => {
   assert.match(providerSource, /window\.setInterval\(refreshInBackground, 30_000\)/);
-  assert.match(providerSource, /window\.addEventListener\("focus", refreshInBackground\)/);
+  assert.match(providerSource, /window\.addEventListener\("focus", catchUpOnFocus\)/);
   assert.doesNotMatch(snapshotSource, /task_activity_events/);
   assert.doesNotMatch(liveExecutionSource, /setInterval\([^)]*loadTaskExecutionActivityEvents/);
 });

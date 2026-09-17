@@ -13,7 +13,6 @@ import type {
   SupportAccessSessionRow,
 } from "./database";
 import {
-  mapAppNotificationRow,
   mapDepartmentRow,
   mapGoalApprovalEventRow,
   mapGoalRow,
@@ -81,7 +80,6 @@ export async function loadSupabaseSnapshot({
     goalsResult,
     goalApprovalEventsResult,
     goalApproversResult,
-    notificationsResult,
     tasksResult,
     assigneesResult,
     timeEntriesResult,
@@ -103,7 +101,6 @@ export async function loadSupabaseSnapshot({
     client.from("goals").select("*").order("created_at"),
     client.from("goal_approval_events").select("*").order("created_at"),
     client.from("goal_approvers").select("*").order("created_at"),
-    client.from("notifications").select("*").order("created_at"),
     client.from("tasks").select("*").order("created_at"),
     client.from("task_assignees").select("*").order("created_at"),
     client.from("task_time_entries").select("*").order("created_at"),
@@ -137,7 +134,6 @@ export async function loadSupabaseSnapshot({
     goalApprovalEventsResult,
   );
   const goalApproverRows = requireData("load-goal-approvers", goalApproversResult);
-  const notificationRows = requireData("load-notifications", notificationsResult);
   const taskRows = requireData("load-tasks", tasksResult);
   const assigneeRows = requireData("load-task-assignees", assigneesResult);
   const timeEntryRows = requireData("load-task-time-entries", timeEntriesResult);
@@ -223,7 +219,9 @@ export async function loadSupabaseSnapshot({
     departments: departmentRows.map(mapDepartmentRow),
     goals: recalculated.goals,
     goalApprovalEvents: goalApprovalEventRows.map(mapGoalApprovalEventRow),
-    notifications: notificationRows.map(mapAppNotificationRow),
+    // Compatibility boundary: notifications have an independent loader and
+    // realtime lifecycle, so workspace snapshots never poll notification rows.
+    notifications: [],
     tasks: recalculated.tasks,
     timeEntries: timeEntryRows.map(mapTaskTimeEntryRow),
     timePauses: timePauseRows.map(mapTaskPauseEntryRow),

@@ -217,12 +217,13 @@ test("bell readiness is independent, hides fake zero, and exposes local retry", 
   assert.doesNotMatch(appShellSource, /disabled=\{!fullSnapshotReady\}/);
 });
 
-test("full snapshot remains a compatibility source and mark-one stays targeted", () => {
+test("full snapshot omits notification reads and mark-one stays targeted", () => {
   const markOneFlow = providerSource.slice(
     providerSource.indexOf("async function markNotificationRead(id: string)"),
     providerSource.indexOf("async function markAllNotificationsRead()"),
   );
-  assert.match(snapshotSource, /client\.from\("notifications"\)\.select\("\*"\)/);
+  assert.doesNotMatch(snapshotSource, /client\.from\("notifications"\)/);
+  assert.match(snapshotSource, /notifications: \[\]/);
   assert.match(providerSource, /mergeSnapshotPreservingConfirmedNotificationReads/);
   assert.match(markOneFlow, /updateNotificationLoad\(/);
   assert.match(markOneFlow, /setSnapshot\(/);

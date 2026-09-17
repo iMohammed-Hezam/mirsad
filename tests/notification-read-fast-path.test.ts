@@ -272,7 +272,13 @@ test("التحديث الدوري يدمج القراءة المؤكدة ولا 
   assert.doesNotMatch(refreshFlow, /\.from\("notifications"\)/);
 });
 
-test("تحديد الكل كمقروء يبقى على مساره الحالي", () => {
-  assert.match(providerMarkAllFlow, /await mutate\(\(\) => requireAdapter\(\)\.markAllNotificationsRead\(\)\)/);
-  assert.doesNotMatch(providerMarkAllFlow, /applyReadNotificationReconciliation/);
+test("تحديد الكل كمقروء يصالح حالة الإشعارات مباشرة دون Snapshot", () => {
+  assert.match(
+    providerMarkAllFlow,
+    /await requireAdapter\(\)\.markAllNotificationsRead\(\)/,
+  );
+  assert.match(providerMarkAllFlow, /updateNotificationLoad\(/);
+  assert.match(providerMarkAllFlow, /mergeNotificationsPreservingConfirmedReads/);
+  assert.doesNotMatch(providerMarkAllFlow, /\bmutate\(/);
+  assert.doesNotMatch(providerMarkAllFlow, /refreshSnapshot/);
 });

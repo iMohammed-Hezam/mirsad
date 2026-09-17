@@ -611,18 +611,21 @@ test("markNotificationRead preserves not-found and database error labels", async
   );
 });
 
-test("markAllNotificationsRead preserves unread filter, timestamp, and void return", async () => {
-  const { client, calls } = recordingClient([ok(null)]);
+test("markAllNotificationsRead returns authoritative mapped rows", async () => {
+  const { client, calls } = recordingClient([ok([notification])]);
   const result = await createSupabaseDataAdapter(client, {
     now: () => new Date(now),
   }).markAllNotificationsRead();
 
-  assert.equal(result, undefined);
+  assert.equal(result.length, 1);
+  assert.equal(result[0].id, notification.id);
+  assert.equal(result[0].readAt, notification.read_at);
   assert.deepEqual(calls, [{
     table: "notifications",
     actions: [
       { method: "update", args: [{ read_at: now }] },
       { method: "is", args: ["read_at", null] },
+      { method: "select", args: ["*"] },
     ],
   }]);
 });
