@@ -174,11 +174,14 @@ test("mutation success is not converted to failure when activity reconciliation 
     providerSource.indexOf("async function mutateWithTargetedTaskActivity"),
     providerSource.indexOf("function getUserById"),
   );
-  assert.match(flow, /const result = await mutate\(operation\)/);
+  assert.match(
+    flow,
+    /const result = await mutateWithLocalReconciliation\(operation, reconcile\)/,
+  );
   assert.match(flow, /void loadTaskActivityEvents\(taskId\)\.catch\(\(\) => undefined\)/);
   assert.match(flow, /return result/);
-  assert.match(providerSource, /mutateWithTargetedTaskActivity\(id/);
-  assert.match(providerSource, /mutateWithTargetedTaskActivity\(taskId/);
+  assert.match(providerSource, /mutateWithTargetedTaskActivity\(\s*id/);
+  assert.match(providerSource, /mutateWithTargetedTaskActivity\(\s*taskId/);
 });
 
 test("focus and 30-second polling do not request global activity history", () => {
