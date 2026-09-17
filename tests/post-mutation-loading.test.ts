@@ -73,7 +73,7 @@ test("التحديث الأمامي يستمر في رفع حالة تحميل s
   assert.match(loadingFlow, /snapshotLoading/);
 });
 
-test("كل mutation ناجحة تطلب refreshSnapshot مرة واحدة", () => {
+test("generic mutate يطلب refreshSnapshot مرة واحدة للعمليات غير المستهدفة", () => {
   assert.equal(mutateFlow.match(/refreshSnapshot\(\)/g)?.length, 1);
   assert.match(mutateFlow, /const result = await operation\(\)/);
   assert.match(mutateFlow, /await refreshSnapshot\(\)/);

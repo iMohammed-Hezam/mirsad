@@ -144,12 +144,16 @@ test("المصالحة المستهدفة تستخدم الموارد المرت
   assert.doesNotMatch(providerCreateTaskFlow, /loadSnapshot/);
 });
 
-test("بقية Task mutations تستمر عبر المسار العام ثم تصالح النشاط بصورة منفصلة", () => {
+test("Task mutations تصالح الحالة محليًا ثم تصالح النشاط بصورة منفصلة", () => {
   const updateTaskFlow = providerSource.slice(
     providerSource.indexOf("async function updateTask("),
     providerSource.indexOf("async function deletePendingTask("),
   );
-  assert.match(updateTaskFlow, /return mutateWithTargetedTaskActivity\(id/);
-  assert.match(providerSource, /const result = await mutate\(operation\)/);
+  assert.match(updateTaskFlow, /return mutateWithTargetedTaskActivity\(\s*id/);
+  assert.match(
+    providerSource,
+    /const result = await mutateWithLocalReconciliation\(operation, reconcile\)/,
+  );
   assert.match(providerSource, /void loadTaskActivityEvents\(taskId\)\.catch/);
+  assert.doesNotMatch(updateTaskFlow, /refreshSnapshot/);
 });

@@ -9,6 +9,7 @@ import {
   calculateGoalMetrics,
   getQuarterForMonth,
   getMonthWeekPeriod,
+  recalculateStoreMetrics,
 } from "@/lib/calculations";
 import {
   AuthorizationError,
@@ -286,6 +287,57 @@ function upsertById<T extends { id: string }>(items: T[], item: T): T[] {
   return [...items.filter((candidate) => candidate.id !== item.id), item];
 }
 
+type WorkReconciliationState = Pick<
+  SupabaseDataSnapshot,
+  "tasks" | "goals"
+>;
+
+export function applyTaskMutationReconciliation<
+  T extends WorkReconciliationState,
+>(state: T, task: Task, now = new Date()): T {
+  const work = recalculateStoreMetrics(
+    state.goals,
+    upsertById(state.tasks, task),
+    now,
+  );
+  return { ...state, ...work };
+}
+
+export function applyGoalMutationReconciliation<
+  T extends WorkReconciliationState,
+>(state: T, goal: Goal, now = new Date()): T {
+  const work = recalculateStoreMetrics(
+    upsertById(state.goals, goal),
+    state.tasks,
+    now,
+  );
+  return { ...state, ...work };
+}
+
+export function applyTaskTimerMutationReconciliation<
+  T extends WorkReconciliationState & Pick<DataStore, "timeEntries">,
+>(state: T, task: Task, entry: DataStore["timeEntries"][number], now = new Date()): T {
+  return {
+    ...applyTaskMutationReconciliation(state, task, now),
+    timeEntries: upsertById(state.timeEntries, entry),
+  };
+}
+
+export async function executeConfirmedMutation<T>(
+  operation: () => Promise<T>,
+  reconcile: (result: T) => void,
+): Promise<T> {
+  const result = await operation();
+  try {
+    reconcile(result);
+  } catch {
+    // The server-confirmed business result remains authoritative. Local
+    // reconciliation is a non-critical follow-up and must not create a false
+    // mutation failure after the write has already succeeded.
+  }
+  return result;
+}
+
 export function mergeNotificationsPreservingConfirmedReads(
   current: readonly AppNotification[],
   incoming: readonly AppNotification[],
@@ -531,7 +583,8 @@ export function replaceRecentTaskReminderEventsForTasks<
 
 /**
  * مزود الإنتاج. لا ينسخ بيانات Supabase إلى localStorage؛ الجلسة وحدها يديرها
- * عميل Supabase، بينما كل قراءة وكتابة تمر عبر RLS ثم يعاد تحميل snapshot متسق.
+ * عميل Supabase، بينما كل قراءة وكتابة تمر عبر RLS. العمليات المؤكدة تصالح
+ * حالتها محليًا، وتبقى دورات Snapshot الدورية مسؤولة عن الاتساق اللاحق.
  */
 export function SupabaseDataProvider({ children }: DataProviderProps) {
   const fallbackSettings = useMemo<SystemSettings>(() => createSeedData().settings, []);
@@ -1185,6 +1238,53 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }
 
+  function reconcileTaskMutation(task: Task): void {
+    setSnapshot((current) =>
+      current ? applyTaskMutationReconciliation(current, task) : current,
+    );
+    setDashboardCore((current) =>
+      current ? applyTaskMutationReconciliation(current, task) : current,
+    );
+  }
+
+  function reconcileGoalMutation(goal: Goal): void {
+    setSnapshot((current) =>
+      current ? applyGoalMutationReconciliation(current, goal) : current,
+    );
+    setDashboardCore((current) =>
+      current ? applyGoalMutationReconciliation(current, goal) : current,
+    );
+  }
+
+  function reconcileTaskTimerMutation(
+    task: Task,
+    entry: DataStore["timeEntries"][number],
+  ): void {
+    setSnapshot((current) =>
+      current
+        ? applyTaskTimerMutationReconciliation(current, task, entry)
+        : current,
+    );
+    setDashboardCore((current) =>
+      current
+        ? applyTaskTimerMutationReconciliation(current, task, entry)
+        : current,
+    );
+  }
+
+  async function mutateWithLocalReconciliation<T>(
+    operation: () => Promise<T>,
+    reconcile: (result: T) => void,
+  ): Promise<T> {
+    setOperationError(null);
+    try {
+      return await executeConfirmedMutation(operation, reconcile);
+    } catch (error) {
+      setOperationError(errorMessage(error));
+      throw error;
+    }
+  }
+
   function assertGoalLimit(
     candidate: Pick<Goal, "departmentId" | "type" | "year" | "quarter" | "month" | "weekNumber">,
     excludeId?: string,
@@ -1342,8 +1442,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   async function mutateWithTargetedTaskActivity<T>(
     taskId: string,
     operation: () => Promise<T>,
+    reconcile: (result: T) => void,
   ): Promise<T> {
-    const result = await mutate(operation);
+    const result = await mutateWithLocalReconciliation(operation, reconcile);
     // Activity reconciliation is deliberately detached from mutation success.
     // A local timeline failure must never turn a successful database mutation
     // into a false operation error for the user.
@@ -1539,7 +1640,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   ): Promise<Goal> {
     const actor = requireActor();
     if (!canApproveGoals(actor, source.settings)) throw new AuthorizationError();
-    return mutate(() => requireAdapter().reviewGoalApproval(id, decision, note));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().reviewGoalApproval(id, decision, note),
+      reconcileGoalMutation,
+    );
   }
 
   async function markNotificationRead(id: string) {
@@ -1679,7 +1783,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const actor = requireActor();
     const existing = allTasks.find((task) => task.id === id);
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
-    return mutateWithTargetedTaskActivity(id, () => requireAdapter().updateTask(id, input));
+    return mutateWithTargetedTaskActivity(
+      id,
+      () => requireAdapter().updateTask(id, input),
+      reconcileTaskMutation,
+    );
   }
 
   async function deletePendingTask(input: DeletePendingTaskInput): Promise<void> {
@@ -1748,11 +1856,13 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       }
       return mutateWithTargetedTaskActivity(id, () =>
         requireAdapter().setEmployeeTaskStatus(id, status),
+        (task) => reconcileTaskMutation({ ...task, assigneeIds: existing.assigneeIds }),
       );
     }
     if (!canEditTask(actor, existing)) throw new AuthorizationError();
     return mutateWithTargetedTaskActivity(id, () =>
       requireAdapter().setTaskStatus(id, status),
+      reconcileTaskMutation,
     );
   }
 
@@ -1762,6 +1872,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
     return mutateWithTargetedTaskActivity(id, () =>
       requireAdapter().toggleTaskCompletion(id),
+      reconcileTaskMutation,
     );
   }
 
@@ -1771,8 +1882,18 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
-    return mutateWithTargetedTaskActivity(taskId, () =>
-      requireAdapter().startTaskTimer(taskId),
+    return mutateWithTargetedTaskActivity(
+      taskId,
+      () => requireAdapter().startTaskTimer(taskId),
+      (entry) => reconcileTaskTimerMutation(
+        {
+          ...existing,
+          status: "in_progress",
+          completedAt: null,
+          updatedAt: entry.startedAt,
+        },
+        entry,
+      ),
     );
   }
 
@@ -1782,8 +1903,17 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
-    return mutateWithTargetedTaskActivity(taskId, () =>
-      requireAdapter().pauseTaskTimer(taskId),
+    return mutateWithTargetedTaskActivity(
+      taskId,
+      () => requireAdapter().pauseTaskTimer(taskId),
+      (entry) => reconcileTaskTimerMutation(
+        {
+          ...existing,
+          status: existing.status === "overdue" ? "overdue" : "on_hold",
+          updatedAt: entry.stoppedAt ?? existing.updatedAt,
+        },
+        entry,
+      ),
     );
   }
 
@@ -1798,8 +1928,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     ) {
       throw new AuthorizationError();
     }
-    return mutateWithTargetedTaskActivity(taskId, () =>
-      requireAdapter().markTaskNotCompleted(taskId, reason),
+    return mutateWithTargetedTaskActivity(
+      taskId,
+      () => requireAdapter().markTaskNotCompleted(taskId, reason),
+      (task) => reconcileTaskMutation({ ...task, assigneeIds: existing.assigneeIds }),
     );
   }
 
@@ -1882,7 +2014,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || !canReviewTaskApproval(actor, existing)) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().reviewTaskApproval(id, input));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().reviewTaskApproval(id, input),
+      reconcileTaskMutation,
+    );
   }
 
   async function submitCrossDepartmentTask(input: SubmitCrossDepartmentTaskInput) {
@@ -1899,7 +2034,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || !canReviewTaskRouting(actor, existing)) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().reviewTaskRouting(id, input));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().reviewTaskRouting(id, input),
+      reconcileTaskMutation,
+    );
   }
 
   async function activateReturnedTask(id: string, input: ActivateReturnedTaskInput) {

@@ -1184,7 +1184,7 @@ export class SupabaseDataAdapter {
     const rows = requireData("review-goal-approval", response);
     const row = rows[0];
     if (!row) throw new SupabaseNotFoundError("review-goal-approval", "الهدف");
-    return this.goalWithMetrics(row);
+    return mapGoalRow(row);
   }
 
   async markNotificationRead(id: string): Promise<AppNotification> {
@@ -1501,7 +1501,10 @@ export class SupabaseDataAdapter {
     const rows = requireData("review-employee-task", response);
     const row = rows[0];
     if (!row) throw new SupabaseNotFoundError("review-employee-task", "المهمة");
-    return this.getTask(row.id);
+    const assigneeIds = input.decision === "approved"
+      ? uniqueIds(updates.assigneeIds ?? [row.created_by])
+      : [];
+    return mapTaskRow(row, assigneeIds);
   }
 
   async submitCrossDepartmentTask(
@@ -1542,7 +1545,10 @@ export class SupabaseDataAdapter {
     const rows = requireData("review-cross-department-task", response);
     const row = rows[0];
     if (!row) throw new SupabaseNotFoundError("review-cross-department-task", "المهمة");
-    return this.getTask(row.id);
+    const assigneeIds = input.decision === "routed_external" && input.responsibleSupervisorId
+      ? [input.responsibleSupervisorId]
+      : [];
+    return mapTaskRow(row, assigneeIds);
   }
 
   async activateReturnedTask(
@@ -1684,8 +1690,9 @@ export class SupabaseDataAdapter {
       p_task_id: id,
       p_status: mapTaskStatusToDatabase(status, this.onHoldDatabaseValue),
     });
-    requireData("employee-set-task-status", response);
-    return this.getTask(id);
+    const row = requireData("employee-set-task-status", response)[0];
+    if (!row) throw new SupabaseNotFoundError("employee-set-task-status", "المهمة");
+    return mapTaskRow(row);
   }
 
   async startTaskTimer(taskId: string): Promise<TaskTimeEntry> {
@@ -1711,8 +1718,9 @@ export class SupabaseDataAdapter {
       p_task_id: taskId,
       p_reason: reason.trim(),
     });
-    requireData("employee-mark-task-not-completed", response);
-    return this.getTask(taskId);
+    const row = requireData("employee-mark-task-not-completed", response)[0];
+    if (!row) throw new SupabaseNotFoundError("employee-mark-task-not-completed", "المهمة");
+    return mapTaskRow(row);
   }
 
   async recordTaskFirstView(taskId: string): Promise<TaskActivityEvent> {
