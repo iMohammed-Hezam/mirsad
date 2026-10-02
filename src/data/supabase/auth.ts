@@ -137,7 +137,9 @@ export function clearSupabaseIdentityHandoffs(client: SupabaseClient): void {
 
 export type SupabaseAuthErrorCode =
   | "NOT_CONFIGURED"
+  | "EMAIL_NOT_CONFIRMED"
   | "INVALID_CREDENTIALS"
+  | "RATE_LIMITED"
   | "PROFILE_NOT_FOUND"
   | "ACCOUNT_DISABLED"
   | "INVALID_PROFILE"
@@ -239,17 +241,60 @@ function mapProfile(
   };
 }
 
-function toArabicSignInError(error: unknown): SupabaseAuthError {
-  const message = error instanceof Error ? error.message.toLowerCase() : "";
+function getSupabaseAuthErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== "object" || !("code" in error)) return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code.toLowerCase() : null;
+}
+
+export function mapSupabaseSignInError(error: unknown): SupabaseAuthError {
+  const code = getSupabaseAuthErrorCode(error);
+  if (code === "email_not_confirmed") {
+    return new SupabaseAuthError(
+      "يجب تأكيد البريد الإلكتروني قبل تسجيل الدخول.",
+      "EMAIL_NOT_CONFIRMED",
+      error,
+    );
+  }
+  if (code === "invalid_credentials") {
+    return new SupabaseAuthError(
+      "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+      "INVALID_CREDENTIALS",
+      error,
+    );
+  }
   if (
-    message.includes("invalid login credentials") ||
-    message.includes("email not confirmed")
+    code === "over_request_rate_limit" ||
+    code === "over_email_send_rate_limit"
   ) {
     return new SupabaseAuthError(
-      message.includes("email not confirmed")
-        ? "يجب تأكيد البريد الإلكتروني قبل تسجيل الدخول"
-        : "البريد الإلكتروني أو كلمة المرور غير صحيحة",
+      "تمت محاولات كثيرة، حاول مرة أخرى بعد قليل.",
+      "RATE_LIMITED",
+      error,
+    );
+  }
+
+  // Older Auth SDK/server combinations may omit `code`; keep a safe,
+  // localized compatibility fallback without exposing provider details.
+  const message = error instanceof Error ? error.message.toLowerCase() : "";
+  if (message.includes("email not confirmed")) {
+    return new SupabaseAuthError(
+      "يجب تأكيد البريد الإلكتروني قبل تسجيل الدخول.",
+      "EMAIL_NOT_CONFIRMED",
+      error,
+    );
+  }
+  if (message.includes("invalid login credentials")) {
+    return new SupabaseAuthError(
+      "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
       "INVALID_CREDENTIALS",
+      error,
+    );
+  }
+  if (message.includes("rate limit") || message.includes("too many requests")) {
+    return new SupabaseAuthError(
+      "تمت محاولات كثيرة، حاول مرة أخرى بعد قليل.",
+      "RATE_LIMITED",
       error,
     );
   }
@@ -351,7 +396,7 @@ export async function signInToSupabase(
   });
 
   if (error || !data.session || !data.user) {
-    throw toArabicSignInError(error);
+    throw mapSupabaseSignInError(error);
   }
 
   const profilePromise = fetchActiveSupabaseProfile(client, data.user.id);

@@ -143,7 +143,10 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const { error: updateError } = await adminClient.auth.admin.updateUserById(
       target.id,
-      { password: parsed.data.password },
+      {
+        password: parsed.data.password,
+        email_confirm: true,
+      },
     );
 
     if (updateError) {
@@ -159,7 +162,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     }
 
     return NextResponse.json({
-      message: "تم تعيين كلمة المرور المؤقتة بنجاح.",
+      message: "تم تجهيز الحساب للدخول باستخدام كلمة المرور المؤقتة.",
     });
   } catch {
     return NextResponse.json(

@@ -152,7 +152,7 @@ test("session restore uses the existing redirect and does not activate fresh-log
 
 test("auth failure remains on the login form", () => {
   assert.match(loginSource, /if \(result === false\)[\s\S]{0,180}setFlowPhase\("form"\)/);
-  assert.match(loginSource, /catch \{[\s\S]{0,180}setFlowPhase\("form"\)/);
+  assert.match(loginSource, /catch \(error\) \{[\s\S]{0,320}setFlowPhase\("form"\)/);
   assert.match(loginSource, /بيانات الدخول غير صحيحة أو أن الحساب معطل/);
 });
 

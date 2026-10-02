@@ -394,7 +394,7 @@ function TemporaryPasswordDialog({
         throw new Error(body.error || "تعذر تعيين كلمة المرور المؤقتة.");
       }
 
-      toast.success("تم تعيين كلمة المرور المؤقتة");
+      toast.success(body.message || "تم تجهيز الحساب للدخول");
       close();
     } catch (error) {
       toast.error(

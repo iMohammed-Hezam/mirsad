@@ -26,6 +26,7 @@ import {
   type DashboardCoreState,
 } from "@/data/providers/dashboard-core-state";
 import { useData } from "@/data/providers/data-provider";
+import { SupabaseAuthError } from "@/data/supabase/auth";
 import { getDefaultRouteForUser } from "@/lib/permissions";
 import type { User, UserRole } from "@/types";
 
@@ -195,8 +196,12 @@ export function LoginPage() {
       setFreshLoginTarget({ userId: result.user.id, role: result.user.role });
       setFlowPhase("preparing");
       toast.success(`مرحبًا بك في ${settings.systemName || "مِرصد"}`);
-    } catch {
-      toast.error("تعذر تسجيل الدخول. تحقق من البيانات وحاول مجددًا");
+    } catch (error) {
+      const message =
+        error instanceof SupabaseAuthError
+          ? error.message
+          : "تعذر تسجيل الدخول. تحقق من البيانات وحاول مجددًا";
+      toast.error(message);
       setFlowPhase("form");
     }
   }
