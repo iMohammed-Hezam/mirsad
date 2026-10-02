@@ -209,9 +209,9 @@ test("الحساب غير النشط يبقى مرفوضًا", async () => {
 
 test("بيانات الدخول غير الصالحة تبقى مرفوضة قبل تحقق الملف", () => {
   assert.match(signInFlow, /if \(error \|\| !data\.session \|\| !data\.user\)/);
-  assert.match(signInFlow, /throw toArabicSignInError\(error\)/);
+  assert.match(signInFlow, /throw mapSupabaseSignInError\(error\)/);
   assert.ok(
-    signInFlow.indexOf("throw toArabicSignInError(error)") <
+    signInFlow.indexOf("throw mapSupabaseSignInError(error)") <
       signInFlow.indexOf("fetchActiveSupabaseProfile"),
   );
 });
