@@ -104,6 +104,9 @@ const TASK_LIST_COLUMNS = [
   "updated_at",
 ].join(",");
 
+const TASK_ASSIGNEE_FILTER_RELATION =
+  "matching_assignees:task_assignees!inner(profile_id)";
+
 const TASK_DETAIL_COLUMNS = [
   "id",
   "title",
@@ -285,25 +288,22 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
 
   async listTasks(query: TaskListQuery): Promise<TaskListPage> {
     const { from, to } = normalizeTaskReadPage(query);
-    let restrictedTaskIds: string[] | null = null;
-    if (query.assigneeId) {
-      const assignments = await this.client
-        .from("task_assignees")
-        .select("task_id")
-        .eq("profile_id", query.assigneeId);
-      restrictedTaskIds = requireRows("filter-tasks-by-assignee", assignments).map(
-        (row) => row.task_id,
-      );
-      if (restrictedTaskIds.length === 0) return emptyPage(query);
-    }
+    const assigneeId = query.assigneeId
+      ? safeFilterId(query.assigneeId)
+      : null;
+    const columns = assigneeId
+      ? `${TASK_LIST_COLUMNS},${TASK_ASSIGNEE_FILTER_RELATION}`
+      : TASK_LIST_COLUMNS;
 
     let request = this.client
       .from("tasks")
-      .select(TASK_LIST_COLUMNS, { count: "exact" })
+      .select(columns, { count: "exact" })
       .is("deleted_at", null)
       .is("archived_at", null);
 
-    if (restrictedTaskIds) request = request.in("id", restrictedTaskIds);
+    if (assigneeId) {
+      request = request.eq("matching_assignees.profile_id", assigneeId);
+    }
     if (query.search?.trim()) {
       request = request.ilike("title", `%${escapeIlike(query.search.trim())}%`);
     }
@@ -358,10 +358,10 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
     const filter = query.collaboration ?? "all";
     if (filter === "all") return request;
     if (filter === "internal") {
-      return filterBuilder(request).eq("routing_status", "not_required");
+      return filterBuilder(request).eq("is_shared", false);
     }
     if (filter === "shared") {
-      return filterBuilder(request).neq("routing_status", "not_required");
+      return filterBuilder(request).eq("is_shared", true);
     }
 
     const departmentIds = [...new Set(query.collaborationDepartmentIds ?? [])].map(safeFilterId);
@@ -376,7 +376,7 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
       return filterBuilder(primaryTasks).in("executing_department_id", departmentIds);
     }
     if (filter === "incoming") {
-      const sharedTasks = filterBuilder(request).neq("routing_status", "not_required");
+      const sharedTasks = filterBuilder(request).eq("is_shared", true);
       const executedByDepartments = filterBuilder(sharedTasks).in(
         "executing_department_id",
         departmentIds,
@@ -387,7 +387,7 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
         encodedIds,
       );
     }
-    const sharedTasks = filterBuilder(request).neq("routing_status", "not_required");
+    const sharedTasks = filterBuilder(request).eq("is_shared", true);
     const requestedByDepartments = filterBuilder(sharedTasks).in(
       "requesting_department_id",
       departmentIds,

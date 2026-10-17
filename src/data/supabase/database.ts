@@ -270,6 +270,7 @@ export type TaskRow = {
   responsible_supervisor_id: string | null;
   requested_executing_department_id: string | null;
   routing_status: TaskRoutingStatusRow;
+  is_shared: boolean;
   routing_submitted_at: string | null;
   routing_reviewed_at: string | null;
   routing_reviewed_by: string | null;
@@ -500,6 +501,7 @@ export type TaskInsert = Omit<
   | "responsible_supervisor_id"
   | "requested_executing_department_id"
   | "routing_status"
+  | "is_shared"
   | "routing_submitted_at"
   | "routing_reviewed_at"
   | "routing_reviewed_by"

@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   createMockTaskReadRepository,
   createSupabaseTaskReadRepository,
+  normalizeTaskReadPage,
   SessionIsolatedTaskReadRepository,
   TaskReadNotFoundError,
   TaskReadSessionRequiredError,
@@ -26,7 +27,7 @@ function taskRow(
   overrides: Partial<TaskRow> = {},
 ): TaskRow {
   const id = `task-${String(index).padStart(3, "0")}`;
-  return {
+  const row: TaskRow = {
     id,
     title: `مهمة ${String(index).padStart(3, "0")}`,
     notes: `تفاصيل ${index}`,
@@ -37,6 +38,7 @@ function taskRow(
     responsible_supervisor_id: "supervisor-a",
     requested_executing_department_id: null,
     routing_status: "not_required",
+    is_shared: false,
     routing_submitted_at: null,
     routing_reviewed_at: null,
     routing_reviewed_by: null,
@@ -65,6 +67,13 @@ function taskRow(
     created_at: now,
     updated_at: now,
     ...overrides,
+  };
+  return {
+    ...row,
+    is_shared: overrides.is_shared ?? (
+      row.requesting_department_id !== row.executing_department_id ||
+      row.routing_status !== "not_required"
+    ),
   };
 }
 
@@ -162,8 +171,30 @@ function fakeSupabaseClient(input: {
       logs.push(log);
 
       const execute = () => {
+        const relationshipFilters = log.filters.filter(
+          (filter) =>
+            filter.kind === "eq" &&
+            filter.column === "matching_assignees.profile_id",
+        );
+        const rowFilters = log.filters.filter(
+          (filter) =>
+            !(
+              filter.kind === "eq" &&
+              filter.column === "matching_assignees.profile_id"
+            ),
+        );
         const filtered = (tables[table] as Array<Record<string, unknown>>)
-          .filter((row) => matches(row, log.filters));
+          .filter((row) => {
+            if (!matches(row, rowFilters)) return false;
+            if (table !== "tasks" || relationshipFilters.length === 0) return true;
+            return relationshipFilters.every((filter) =>
+              input.assignees.some(
+                (assignment) =>
+                  assignment.task_id === row.id &&
+                  assignment.profile_id === filter.value,
+              ),
+            );
+          });
         const ordered = [...filtered].sort((left, right) => {
           for (const order of log.orders) {
             const leftValue = left[order.column];
@@ -271,6 +302,32 @@ function fakeSupabaseClient(input: {
 const rows = Array.from({ length: 55 }, (_, index) => taskRow(index + 1));
 const assignments = rows.map((row) => assigneeRow(row));
 
+test("task pagination keeps its default, bounds and empty-page semantics", async () => {
+  assert.deepEqual(normalizeTaskReadPage({}), {
+    page: 1,
+    pageSize: 10,
+    from: 0,
+    to: 9,
+  });
+  assert.deepEqual(normalizeTaskReadPage({ page: -3, pageSize: 1_000 }), {
+    page: 1,
+    pageSize: 100,
+    from: 0,
+    to: 99,
+  });
+
+  const source = fakeSupabaseClient({ tasks: rows, assignees: assignments });
+  const page = await createSupabaseTaskReadRepository(source.client).listTasks({
+    page: 99,
+    pageSize: 10,
+  });
+  assert.equal(page.items.length, 0);
+  assert.equal(page.total, 55);
+  assert.equal(page.page, 99);
+  assert.equal(page.pageCount, 6);
+  assert.equal(source.count("task_assignees"), 0);
+});
+
 test("task list reads real server pages with a stable ID tie-breaker and exact count", async () => {
   const source = fakeSupabaseClient({ tasks: rows, assignees: assignments });
   const repository = createSupabaseTaskReadRepository(source.client);
@@ -337,15 +394,269 @@ test("assignees are loaded once per non-empty page and never with N+1 requests",
   assert.equal(emptySource.count("task_assignees"), 0);
 });
 
-test("assignee filter remains bounded to one scope query and one page relationship query", async () => {
+test("assignee filter uses one bounded relationship query and page-only enrichment", async () => {
   const source = fakeSupabaseClient({ tasks: rows, assignees: assignments });
   const page = await createSupabaseTaskReadRepository(source.client).listTasks({
     assigneeId: "employee-a",
     pageSize: 10,
   });
   assert.equal(page.items.length, 10);
+  assert.equal(page.total, 55);
   assert.equal(source.count("tasks"), 1);
-  assert.equal(source.count("task_assignees"), 2);
+  assert.equal(source.count("task_assignees"), 1);
+  const taskQuery = source.logs.find((log) => log.table === "tasks");
+  assert.ok(taskQuery?.columns.includes("task_assignees!inner(profile_id)"));
+  assert.ok(taskQuery?.filters.some(
+    (filter) =>
+      filter.kind === "eq" &&
+      filter.column === "matching_assignees.profile_id" &&
+      filter.value === "employee-a",
+  ));
+  assert.equal(taskQuery?.filters.some(
+    (filter) => filter.kind === "in" && filter.column === "id",
+  ), false);
+  const enrichment = source.logs.find((log) => log.table === "task_assignees");
+  const pageIds = enrichment?.filters.find(
+    (filter) => filter.kind === "in" && filter.column === "task_id",
+  );
+  assert.ok(pageIds && pageIds.kind === "in");
+  assert.equal(pageIds.value.length, 10);
+});
+
+test("assignee filtering stays at two requests from one through 1001 matches", async () => {
+  for (const matchingTaskCount of [1, 10, 50, 100, 1001]) {
+    const scaleRows = Array.from(
+      { length: matchingTaskCount },
+      (_, index) => taskRow(10_000 + index),
+    );
+    const source = fakeSupabaseClient({
+      tasks: scaleRows,
+      assignees: scaleRows.map((row) => assigneeRow(row, "scale-employee")),
+    });
+    const pageSize = Math.min(matchingTaskCount, 100);
+    const page = await createSupabaseTaskReadRepository(source.client).listTasks({
+      assigneeId: "scale-employee",
+      pageSize,
+    });
+
+    assert.equal(page.total, matchingTaskCount);
+    assert.equal(page.items.length, pageSize);
+    assert.equal(source.logs.length, 2);
+    assert.equal(source.count("tasks"), 1);
+    assert.equal(source.count("task_assignees"), 1);
+    const enrichment = source.logs.find((log) => log.table === "task_assignees");
+    const ids = enrichment?.filters.find(
+      (filter) => filter.kind === "in" && filter.column === "task_id",
+    );
+    assert.ok(ids && ids.kind === "in");
+    assert.equal(ids.value.length, pageSize);
+  }
+});
+
+test("generated collaboration filtering matches the canonical Mock predicate", async () => {
+  const collaborationRows = [
+    taskRow(20_001, {
+      requesting_department_id: "dept-a",
+      executing_department_id: "dept-a",
+      routing_status: "not_required",
+    }),
+    taskRow(20_002, {
+      parent_task_id: "hidden-parent",
+      requesting_department_id: "dept-a",
+      executing_department_id: "dept-b",
+      routing_status: "not_required",
+    }),
+    taskRow(20_003, {
+      requesting_department_id: "dept-a",
+      executing_department_id: "dept-b",
+      routing_status: "pending_management",
+    }),
+    taskRow(20_004, {
+      requesting_department_id: "dept-a",
+      executing_department_id: "dept-b",
+      routing_status: "routed_external",
+    }),
+    taskRow(20_005, {
+      requesting_department_id: "dept-a",
+      executing_department_id: "dept-a",
+      routing_status: "returned_internal",
+    }),
+  ];
+  const assignees = collaborationRows.map((row) => assigneeRow(row));
+  const source = fakeSupabaseClient({ tasks: collaborationRows, assignees });
+  const supabase = createSupabaseTaskReadRepository(source.client);
+  const mock = createMockTaskReadRepository({
+    tasks: collaborationRows.map((row) => mapTaskRow(row, ["employee-a"])),
+  });
+
+  const [supabaseInternal, mockInternal, supabaseShared, mockShared] = await Promise.all([
+    supabase.listTasks({ collaboration: "internal", pageSize: 100 }),
+    mock.listTasks({ collaboration: "internal", pageSize: 100 }),
+    supabase.listTasks({ collaboration: "shared", pageSize: 100 }),
+    mock.listTasks({ collaboration: "shared", pageSize: 100 }),
+  ]);
+
+  assert.deepEqual(supabaseInternal, mockInternal);
+  assert.deepEqual(supabaseShared, mockShared);
+  assert.deepEqual(supabaseInternal.items.map((item) => item.id), ["task-20001"]);
+  assert.deepEqual(
+    supabaseShared.items.map((item) => item.id),
+    ["task-20002", "task-20003", "task-20004", "task-20005"],
+  );
+  assert.equal(supabaseShared.items[0].parentTaskId, "hidden-parent");
+
+  const taskQueries = source.logs.filter((log) => log.table === "tasks");
+  assert.equal(taskQueries.length, 2);
+  assert.ok(taskQueries.some((log) => log.filters.some(
+    (filter) =>
+      filter.kind === "eq" &&
+      filter.column === "is_shared" &&
+      filter.value === false,
+  )));
+  assert.ok(taskQueries.some((log) => log.filters.some(
+    (filter) =>
+      filter.kind === "eq" &&
+      filter.column === "is_shared" &&
+      filter.value === true,
+  )));
+  assert.equal(taskQueries.some((log) => log.filters.some(
+    (filter) =>
+      (filter.kind === "eq" || filter.kind === "neq") &&
+      filter.column === "routing_status",
+  )), false);
+
+  const directionalSource = fakeSupabaseClient({
+    tasks: collaborationRows,
+    assignees,
+  });
+  const directionalSupabase = createSupabaseTaskReadRepository(
+    directionalSource.client,
+  );
+  const [incoming, outgoing, mockIncoming, mockOutgoing] = await Promise.all([
+    directionalSupabase.listTasks({
+      collaboration: "incoming",
+      collaborationDepartmentIds: ["dept-b"],
+      pageSize: 100,
+    }),
+    directionalSupabase.listTasks({
+      collaboration: "outgoing",
+      collaborationDepartmentIds: ["dept-a"],
+      pageSize: 100,
+    }),
+    mock.listTasks({
+      collaboration: "incoming",
+      collaborationDepartmentIds: ["dept-b"],
+      pageSize: 100,
+    }),
+    mock.listTasks({
+      collaboration: "outgoing",
+      collaborationDepartmentIds: ["dept-a"],
+      pageSize: 100,
+    }),
+  ]);
+  assert.deepEqual(incoming, mockIncoming);
+  assert.deepEqual(outgoing, mockOutgoing);
+  assert.equal(directionalSource.logs
+    .filter((log) => log.table === "tasks")
+    .every((log) => log.filters.some(
+      (filter) =>
+        filter.kind === "eq" &&
+        filter.column === "is_shared" &&
+        filter.value === true,
+    )), true);
+});
+
+test("assignee and collaboration combinations remain server-filtered and paginated", async () => {
+  const combinedRows = Array.from({ length: 30 }, (_, index) =>
+    taskRow(30_000 + index, {
+      department_id: "dept-a",
+      requesting_department_id: "dept-a",
+      executing_department_id: index % 2 === 0 ? "dept-b" : "dept-a",
+      routing_status: "not_required",
+      status: index % 3 === 0 ? "completed" : "not_started",
+      priority: index % 5 === 0 ? "high" : "medium",
+      planned_date: `2026-10-${String(index + 1).padStart(2, "0")}`,
+      due_date: `2026-11-${String((index % 20) + 1).padStart(2, "0")}`,
+    }),
+  );
+  const combinedAssignments = combinedRows.map((row) =>
+    assigneeRow(row, "combined-employee"),
+  );
+
+  const sharedSource = fakeSupabaseClient({
+    tasks: combinedRows,
+    assignees: combinedAssignments,
+  });
+  const shared = await createSupabaseTaskReadRepository(sharedSource.client).listTasks({
+    assigneeId: "combined-employee",
+    collaboration: "shared",
+    page: 2,
+    pageSize: 5,
+  });
+  assert.equal(shared.total, 15);
+  assert.equal(shared.items.length, 5);
+  assert.equal(new Set(shared.items.map((item) => item.id)).size, 5);
+  assert.equal(sharedSource.logs.length, 2);
+
+  const internalSource = fakeSupabaseClient({
+    tasks: combinedRows,
+    assignees: combinedAssignments,
+  });
+  const internal = await createSupabaseTaskReadRepository(internalSource.client).listTasks({
+    assigneeId: "combined-employee",
+    collaboration: "internal",
+    page: 3,
+    pageSize: 5,
+  });
+  assert.equal(internal.total, 15);
+  assert.equal(internal.items.length, 5);
+  assert.equal(new Set(internal.items.map((item) => item.id)).size, 5);
+  assert.equal(internalSource.logs.length, 2);
+
+  const combinedSource = fakeSupabaseClient({
+    tasks: combinedRows,
+    assignees: combinedAssignments,
+  });
+  const combined = await createSupabaseTaskReadRepository(combinedSource.client).listTasks({
+    assigneeId: "combined-employee",
+    collaboration: "shared",
+    statuses: ["completed"],
+    priorities: ["high"],
+    departmentId: "dept-a",
+    period: { dateFrom: "2026-10-01", dateTo: "2026-10-30" },
+    pageSize: 10,
+  });
+  const expected = combinedRows.filter(
+    (row) =>
+      row.is_shared &&
+      row.status === "completed" &&
+      row.priority === "high" &&
+      row.planned_date >= "2026-10-01" &&
+      row.planned_date <= "2026-10-30",
+  );
+  assert.equal(combined.total, expected.length);
+  assert.deepEqual(
+    combined.items.map((item) => item.id),
+    expected.map((row) => row.id),
+  );
+  const taskQuery = combinedSource.logs.find((log) => log.table === "tasks");
+  assert.ok(taskQuery?.filters.some(
+    (filter) => filter.kind === "eq" && filter.column === "is_shared",
+  ));
+  assert.ok(taskQuery?.filters.some(
+    (filter) => filter.kind === "in" && filter.column === "status",
+  ));
+  assert.ok(taskQuery?.filters.some(
+    (filter) => filter.kind === "in" && filter.column === "priority",
+  ));
+  assert.ok(taskQuery?.filters.some((filter) => filter.kind === "or"));
+  assert.ok(taskQuery?.filters.some(
+    (filter) => filter.kind === "gte" && filter.column === "planned_date",
+  ));
+  assert.ok(taskQuery?.filters.some(
+    (filter) => filter.kind === "lte" && filter.column === "planned_date",
+  ));
+  assert.deepEqual(taskQuery?.orders.map((order) => order.column), ["created_at", "id"]);
 });
 
 test("task detail reads one exact task and one batched assignee set", async () => {
