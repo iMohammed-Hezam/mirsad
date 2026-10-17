@@ -223,7 +223,10 @@ test("affected provider mutations have zero blocking Full Snapshot refreshes", (
     assert.doesNotMatch(flow, /refreshSnapshot/);
     assert.doesNotMatch(flow, /loadNotificationsForUser/);
     assert.doesNotMatch(flow, /return mutate\(/);
-    assert.match(flow, /mutateWith(LocalReconciliation|TargetedTaskActivity)/);
+    assert.match(
+      flow,
+      /mutate(?:Task)?With(LocalReconciliation|TargetedTaskActivity)/,
+    );
   }
 });
 
@@ -276,7 +279,10 @@ test("targeted task activity remains detached from confirmed mutation success", 
     "function getUserById",
   );
 
-  assert.match(flow, /await mutateWithLocalReconciliation\(operation, reconcile\)/);
+  assert.match(
+    flow,
+    /await mutateTaskWithLocalReconciliation\(operation, reconcile\)/,
+  );
   assert.match(flow, /void loadTaskActivityEvents\(taskId\)\.catch\(\(\) => undefined\)/);
   assert.doesNotMatch(flow, /refreshSnapshot/);
 });
