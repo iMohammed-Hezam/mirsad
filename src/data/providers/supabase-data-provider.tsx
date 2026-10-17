@@ -39,6 +39,7 @@ import {
   filterAccessibleUsers,
 } from "@/lib/permissions";
 import { getAssignableTaskUsers } from "@/lib/task-assignees";
+import type { TaskListItem } from "@/data/tasks";
 import {
   canTaskExecutorUpdateStatus,
   getTaskRelatedUserIds,
@@ -50,6 +51,7 @@ import {
   canSendTaskReminder,
   getTaskReminderCooldownRemainingMs,
   validateTaskReminderMessage,
+  type TaskReminderTarget,
 } from "@/lib/task-reminders";
 import type {
   CreateDepartmentInput,
@@ -109,6 +111,7 @@ import {
 } from "./dashboard-core-state";
 import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
 import { applyGoalFilters, applyTaskFilters } from "./filters";
+import { TaskListActionsProvider } from "./task-list-actions";
 import type {
   DataContextValue,
   DataFilters,
@@ -389,6 +392,24 @@ export function applyRealtimeNotificationInsert(
     ),
     error: null,
   };
+}
+
+/**
+ * The targeted list row is an authenticated/RLS-filtered precheck source for
+ * list actions. Legacy callers keep using the workspace collection, while the
+ * mutation endpoint remains the final authorization authority in both cases.
+ */
+export function resolveTaskActionTarget<
+  WorkspaceTask extends { id: string },
+  TargetedTask extends { id: string },
+>(
+  taskId: string,
+  workspaceTasks: readonly WorkspaceTask[],
+  targetedTask?: TargetedTask,
+): WorkspaceTask | TargetedTask | undefined {
+  return targetedTask?.id === taskId
+    ? targetedTask
+    : workspaceTasks.find((task) => task.id === taskId);
 }
 
 export function applyReadNotificationLoadReconciliation(
@@ -1426,6 +1447,16 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       scopedTaskIds,
       since,
     );
+    setDashboardCore((current) =>
+      current
+        ? replaceRecentTaskReminderEventsForTasks(
+            current,
+            scopedTaskIds,
+            since,
+            events,
+          )
+        : current,
+    );
     setSnapshot((current) =>
       current
         ? replaceRecentTaskReminderEventsForTasks(
@@ -1790,9 +1821,16 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function deletePendingTask(input: DeletePendingTaskInput): Promise<void> {
+  async function deletePendingTask(
+    input: DeletePendingTaskInput,
+    targetedTask?: TaskListItem,
+  ): Promise<void> {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === input.taskId);
+    const existing = resolveTaskActionTarget(
+      input.taskId,
+      allTasks,
+      targetedTask,
+    );
     if (!existing || !canDeletePendingTask(actor, existing)) {
       throw new AuthorizationError("ليس لديك صلاحية حذف هذه المهمة.");
     }
@@ -1822,9 +1860,13 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }
 
-  async function archiveTask(id: string) {
+  async function archiveTask(id: string, targetedTask?: TaskListItem) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
+    const existing = resolveTaskActionTarget(
+      id,
+      allTasks,
+      targetedTask,
+    );
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
     return mutate(() => requireAdapter().archiveTask(id));
   }
@@ -1866,9 +1908,13 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function toggleTaskCompletion(id: string) {
+  async function toggleTaskCompletion(id: string, targetedTask?: TaskListItem) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
+    const existing = resolveTaskActionTarget(
+      id,
+      allTasks,
+      targetedTask,
+    );
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
     return mutateWithTargetedTaskActivity(id, () =>
       requireAdapter().toggleTaskCompletion(id),
@@ -1961,10 +2007,18 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }
 
-  async function sendTaskReminder(taskId: string, rawMessage: string) {
+  async function sendTaskReminder(
+    taskId: string,
+    rawMessage: string,
+    targetedTask?: TaskReminderTarget,
+  ) {
     try {
       const actor = requireActor();
-      const task = allTasks.find((candidate) => candidate.id === taskId);
+      const task = resolveTaskActionTarget(
+        taskId,
+        allTasks,
+        targetedTask,
+      );
       if (!task || !canSendTaskReminder(actor, task, allUsers)) {
         throw new AuthorizationError();
       }
@@ -1974,6 +2028,15 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       const message = validateTaskReminderMessage(rawMessage);
       setOperationError(null);
       const events = await requireAdapter().sendTaskReminder(taskId, message);
+      setDashboardCore((current) => current ? {
+        ...current,
+        taskActivityEvents: [
+          ...current.taskActivityEvents.filter(
+            (event) => !events.some((created) => created.id === event.id),
+          ),
+          ...events,
+        ],
+      } : current);
       setSnapshot((current) => current ? {
         ...current,
         taskActivityEvents: [
@@ -2289,9 +2352,23 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     updateSettings,
   };
 
+  const taskListActions = {
+    deletePendingTask: (
+      input: DeletePendingTaskInput,
+      task: Task | TaskListItem,
+    ) => deletePendingTask(input, task),
+    archiveTask: (task: TaskListItem) => archiveTask(task.id, task),
+    toggleTaskCompletion: (task: TaskListItem) =>
+      toggleTaskCompletion(task.id, task),
+    sendTaskReminder: (task: TaskReminderTarget, message: string) =>
+      sendTaskReminder(task.id, message, task),
+  };
+
   return (
     <DashboardCoreStateProvider value={dashboardCoreState}>
-      <DataContext.Provider value={value}>{children}</DataContext.Provider>
+      <TaskListActionsProvider value={taskListActions}>
+        <DataContext.Provider value={value}>{children}</DataContext.Provider>
+      </TaskListActionsProvider>
     </DashboardCoreStateProvider>
   );
 }

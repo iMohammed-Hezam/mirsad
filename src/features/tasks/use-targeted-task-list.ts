@@ -51,6 +51,7 @@ function logTaskReadMetric(metric: {
 export function useTargetedTaskList(query: TaskListQuery) {
   const {
     activeSupportSession,
+    allGoals,
     allTasks,
     currentUser,
     dataMode,
@@ -67,9 +68,9 @@ export function useTargetedTaskList(query: TaskListQuery) {
   const mockRepository = useMemo(() => {
     if (dataMode !== "mock") return null;
     return new SessionIsolatedTaskReadRepository(
-      createMockTaskReadRepository({ tasks: allTasks }),
+      createMockTaskReadRepository({ tasks: allTasks, goals: allGoals }),
     );
-  }, [allTasks, dataMode]);
+  }, [allGoals, allTasks, dataMode]);
   const repository = supabaseRepository ?? mockRepository;
 
   repository?.setIdentity(currentUser

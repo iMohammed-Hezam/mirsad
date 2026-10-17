@@ -8,6 +8,7 @@ import {
 } from "@/data/supabase/adapter";
 import type {
   Database,
+  GoalRow,
   TaskAssigneeRow,
   TaskRow,
   TaskStatusRow,
@@ -161,7 +162,11 @@ const SORT_COLUMNS: Record<TaskListSortField, keyof TaskRow> = {
 };
 
 export interface TaskReadMetric {
-  operation: "task-list-page" | "task-list-assignees" | "task-list-ready";
+  operation:
+    | "task-list-page"
+    | "task-list-assignees"
+    | "task-list-goals"
+    | "task-list-ready";
   durationMs: number;
   rowCount: number;
   probeRowCount?: number;
@@ -227,6 +232,7 @@ function databaseStatuses(statuses: readonly TaskListItem["status"][]): TaskStat
 function mapTaskListRow(
   row: TaskListRow,
   assigneeIds: readonly string[] = [],
+  goalTitle: string | null = null,
 ): TaskListItem {
   return {
     id: row.id,
@@ -247,6 +253,7 @@ function mapTaskListRow(
     detailTaskCount: row.detail_task_count ?? 0,
     completedDetailTaskCount: row.completed_detail_task_count ?? 0,
     goalId: row.goal_id,
+    goalTitle,
     assigneeIds: [...new Set(assigneeIds)],
     priority: row.priority,
     status: mapDatabaseTaskStatus(row.status),
@@ -321,14 +328,53 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
     }
   }
 
+  private async loadGoalTitles(goalIds: readonly (string | null)[]): Promise<Map<string, string>> {
+    const ids = [...new Set(goalIds.filter((id): id is string => Boolean(id)))];
+    if (ids.length === 0) return new Map();
+    const startedAt = Date.now();
+    try {
+      const result = await this.client
+        .from("goals")
+        .select("id,title")
+        .in("id", ids);
+      if (result.error) throw readError("load-targeted-task-goals", result.error);
+      const rows = (result.data ?? []) as Pick<GoalRow, "id" | "title">[];
+      this.emitMetric({
+        operation: "task-list-goals",
+        durationMs: elapsedMs(startedAt),
+        rowCount: rows.length,
+        success: true,
+      });
+      return new Map(rows.map((row) => [row.id, row.title]));
+    } catch (error) {
+      this.emitMetric({
+        operation: "task-list-goals",
+        durationMs: elapsedMs(startedAt),
+        rowCount: 0,
+        success: false,
+        errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
+      });
+      // Goal titles are auxiliary. RLS denial or a transient Goal lookup
+      // failure must not make an otherwise-readable Task page unavailable.
+      return new Map();
+    }
+  }
+
   private async mapTaskListPage(
     rows: readonly TaskListRow[],
     hasNextPage: boolean,
     query: TaskReadPageQuery,
   ): Promise<TaskListPage> {
-    const assignees = await this.loadAssignees(rows.map((row) => row.id));
+    const [assignees, goalTitles] = await Promise.all([
+      this.loadAssignees(rows.map((row) => row.id)),
+      this.loadGoalTitles(rows.map((row) => row.goal_id)),
+    ]);
     return createTaskListPage(
-      rows.map((row) => mapTaskListRow(row, assignees.get(row.id) ?? [])),
+      rows.map((row) => mapTaskListRow(
+        row,
+        assignees.get(row.id) ?? [],
+        row.goal_id ? goalTitles.get(row.goal_id) ?? null : null,
+      )),
       hasNextPage,
       query,
     );

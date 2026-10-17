@@ -41,8 +41,13 @@ import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
 import { eachDayOfInterval, parseISO } from "date-fns";
-import type { TaskListItem, TaskListSortField } from "@/data/tasks";
+import {
+  taskListGoalLabel,
+  type TaskListItem,
+  type TaskListSortField,
+} from "@/data/tasks";
 import { useData } from "@/data/providers/data-provider";
+import { useTaskListActions } from "@/data/providers/task-list-actions";
 import { DataTable } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
 import {
@@ -394,7 +399,8 @@ function TaskActions({
   task: TaskListItem;
   onChanged?: () => void;
 }) {
-  const { currentUser, toggleTaskCompletion, archiveTask } = useData();
+  const { currentUser } = useData();
+  const { toggleTaskCompletion, archiveTask } = useTaskListActions();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const editable = canEditTask(currentUser, task);
   const deletable = canDeletePendingTask(currentUser, task);
@@ -408,13 +414,13 @@ function TaskActions({
             <button
               aria-label={["completed", "not_completed"].includes(task.status) ? "إعادة المهمة لقيد التنفيذ" : "إكمال المهمة"}
               className={`focus-ring rounded-lg p-2 ${["completed", "not_completed"].includes(task.status) ? "text-[#D99A1E] hover:bg-amber-50" : "text-[#2E8B57] hover:bg-emerald-50"}`}
-              onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success(["completed", "not_completed"].includes(task.status) ? "أعيدت المهمة إلى قيد التنفيذ" : "تم إكمال المهمة"); onChanged?.(); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}
+              onClick={async () => { try { await toggleTaskCompletion(task); toast.success(["completed", "not_completed"].includes(task.status) ? "أعيدت المهمة إلى قيد التنفيذ" : "تم إكمال المهمة"); onChanged?.(); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}
               type="button"
             >
               {["completed", "not_completed"].includes(task.status) ? <RotateCcw className="h-4 w-4" /> : <Check className="h-4 w-4" />}
             </button>
             <Link aria-label="تعديل المهمة" className="focus-ring rounded-lg p-2 text-[#2F80ED] hover:bg-blue-50" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /></Link>
-            <button aria-label="أرشفة المهمة" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveTask(task.id); toast.success("تمت أرشفة المهمة"); onChanged?.(); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة"); } }} type="button"><Archive className="h-4 w-4" /></button>
+            <button aria-label="أرشفة المهمة" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveTask(task); toast.success("تمت أرشفة المهمة"); onChanged?.(); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة"); } }} type="button"><Archive className="h-4 w-4" /></button>
           </>
         ) : null}
         {deletable ? (
@@ -447,7 +453,11 @@ function buildTaskColumns(
             <Link className="font-black text-[#123F5D] hover:text-[#2F80ED]" href={`/tasks/${row.original.id}`}>{row.original.title}</Link>
             {isSharedTask(row.original) ? <Badge variant="purple">مشتركة بين الأقسام</Badge> : null}
           </div>
-          <p className="mt-1 line-clamp-1 text-[10px] text-slate-400">{goals.find((goal) => goal.id === row.original.goalId)?.title ?? "مهمة مستقلة"}</p>
+          <p className="mt-1 line-clamp-1 text-[10px] text-slate-400">
+            {options.serverManaged
+              ? taskListGoalLabel(row.original)
+              : goals.find((goal) => goal.id === row.original.goalId)?.title ?? "مهمة مستقلة"}
+          </p>
         </div>
       ),
     },
@@ -635,7 +645,7 @@ function DebouncedTaskSearch({
 }
 
 export function AllTasksPage() {
-  const { currentUser, departments, users, goals } = useData();
+  const { currentUser, departments, users } = useData();
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -692,11 +702,11 @@ export function AllTasksPage() {
   ]);
 
   const columns = useMemo(
-    () => buildTaskColumns(departments, users, goals, {
+    () => buildTaskColumns(departments, users, [], {
       serverManaged: true,
       onChanged: taskList.reconcile,
     }),
-    [departments, goals, taskList.reconcile, users],
+    [departments, taskList.reconcile, users],
   );
   const currentYear = new Date().getFullYear();
   const years = Array.from(

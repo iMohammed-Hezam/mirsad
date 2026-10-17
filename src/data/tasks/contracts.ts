@@ -88,7 +88,14 @@ export type TaskListItem = Pick<
   | "createdBy"
   | "createdAt"
   | "updatedAt"
->;
+> & {
+  /**
+   * Enriched only for the displayed targeted list page. Null means the Goal
+   * is unavailable under the current RLS scope (or the auxiliary lookup
+   * failed); it never implies that a non-null goalId is a standalone task.
+   */
+  goalTitle?: string | null;
+};
 
 export interface TaskReadPage<T> {
   items: T[];

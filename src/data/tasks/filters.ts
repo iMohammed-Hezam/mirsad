@@ -101,6 +101,7 @@ export function toTaskListItem(task: Task): TaskListItem {
     detailTaskCount: task.detailTaskCount,
     completedDetailTaskCount: task.completedDetailTaskCount,
     goalId: task.goalId,
+    goalTitle: null,
     assigneeIds: [...task.assigneeIds],
     priority: task.priority,
     status: task.status,
@@ -114,6 +115,11 @@ export function toTaskListItem(task: Task): TaskListItem {
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
+}
+
+export function taskListGoalLabel(task: Pick<TaskListItem, "goalId" | "goalTitle">): string {
+  if (!task.goalId) return "مهمة مستقلة";
+  return task.goalTitle ?? "هدف غير متاح";
 }
 
 function sortValue(task: TaskListItem, field: TaskListSortField): string | number {

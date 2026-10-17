@@ -1,5 +1,5 @@
 import { canReviewTaskApproval, canReviewTaskRouting } from "@/lib/permissions";
-import type { Task } from "@/types";
+import type { Goal, Task } from "@/types";
 
 import {
   createTaskListPage,
@@ -27,10 +27,16 @@ import {
 
 export interface MockTaskReadRepositoryOptions {
   tasks: readonly Task[] | (() => readonly Task[]);
+  goals?: readonly Pick<Goal, "id" | "title">[] | (() => readonly Pick<Goal, "id" | "title">[]);
   canReadTask?: (task: Task) => boolean;
 }
 
 function sourceTasks(source: MockTaskReadRepositoryOptions["tasks"]): readonly Task[] {
+  return typeof source === "function" ? source() : source;
+}
+
+function sourceGoals(source: MockTaskReadRepositoryOptions["goals"]): readonly Pick<Goal, "id" | "title">[] {
+  if (!source) return [];
   return typeof source === "function" ? source() : source;
 }
 
@@ -54,9 +60,13 @@ export class MockTaskReadRepository implements TaskReadRepository {
 
   async listTasks(query: TaskListQuery): Promise<TaskListPage> {
     const { page, pageSize } = normalizeTaskReadPage(query);
+    const goalTitles = new Map(sourceGoals(this.options.goals).map((goal) => [goal.id, goal.title]));
     const items = this.readableTasks()
       .filter((task) => matchesTaskListQuery(task, query))
-      .map(toTaskListItem)
+      .map((task) => ({
+        ...toTaskListItem(task),
+        goalTitle: task.goalId ? goalTitles.get(task.goalId) ?? null : null,
+      }))
       .sort((left, right) =>
         compareTaskListItems(
           left,
