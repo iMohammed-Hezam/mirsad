@@ -1,6 +1,7 @@
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 
 import { recalculateStoreMetrics } from "../../lib/calculations";
+import { isStagingEnvironment } from "../../lib/app-environment";
 import type {
   AssigneePerformance,
   DataStore,
@@ -11,6 +12,8 @@ import type {
   Database,
   ProfileDepartmentRow,
   SupportAccessSessionRow,
+  TaskAssigneeRow,
+  TaskRow,
 } from "./database";
 import {
   mapDepartmentRow,
@@ -38,6 +41,233 @@ type QueryResult<T> = {
   error: PostgrestError | null;
 };
 
+const SNAPSHOT_PAGE_SIZE = 500;
+const SNAPSHOT_RUNTIME_DIAGNOSTIC_PREFIX = "[snapshot-runtime]";
+let snapshotRuntimeDiagnosticSequence = 0;
+
+type SnapshotRuntimeDiagnosticStatus = "success" | "error";
+
+interface SnapshotRuntimeDiagnosticToken {
+  operation: string;
+  startedAt: string;
+  startedAtMs: number;
+}
+
+function runtimeNowMs(): number {
+  return typeof performance === "undefined" ? Date.now() : performance.now();
+}
+
+function diagnosticErrorCode(error: unknown): string | null {
+  if (!error || typeof error !== "object" || !("code" in error)) return null;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : null;
+}
+
+function createSnapshotRuntimeDiagnostic() {
+  const enabled = isStagingEnvironment();
+  const snapshotId = `snapshot-${Date.now()}-${++snapshotRuntimeDiagnosticSequence}`;
+  const startedAt = new Date().toISOString();
+  const startedAtMs = runtimeNowMs();
+  const pendingOperations = new Set<string>();
+  const navigation = typeof performance === "undefined"
+    ? null
+    : performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  const pathname = typeof document === "undefined" ? "unknown" : document.location.pathname;
+  const trigger = `${navigation?.type ?? "runtime"}:${pathname}`;
+
+  const emit = (payload: Record<string, unknown>) => {
+    if (!enabled) return;
+    // Staging-only diagnostic metadata. Never include row contents or credentials.
+    console.info(SNAPSHOT_RUNTIME_DIAGNOSTIC_PREFIX, JSON.stringify({ snapshot_id: snapshotId, ...payload }));
+  };
+
+  emit({ event: "snapshot_started", trigger, started_at: startedAt });
+
+  return {
+    datasetStarted(operation: string): SnapshotRuntimeDiagnosticToken {
+      const token = { operation, startedAt: new Date().toISOString(), startedAtMs: runtimeNowMs() };
+      pendingOperations.add(operation);
+      emit({ event: "dataset_started", operation_name: operation, started_at: token.startedAt });
+      return token;
+    },
+    datasetFinished(
+      token: SnapshotRuntimeDiagnosticToken,
+      rowCount: number,
+      status: SnapshotRuntimeDiagnosticStatus,
+      errorCode: string | null = null,
+    ): void {
+      pendingOperations.delete(token.operation);
+      const finishedAt = new Date().toISOString();
+      emit({
+        event: "dataset_finished",
+        operation_name: token.operation,
+        started_at: token.startedAt,
+        finished_at: finishedAt,
+        duration_ms: Math.round(runtimeNowMs() - token.startedAtMs),
+        row_count: rowCount,
+        status,
+        error_code: errorCode,
+      });
+    },
+    pageStarted(operation: string, page: number, from: number, to: number) {
+      const token = { operation, startedAt: new Date().toISOString(), startedAtMs: runtimeNowMs() };
+      emit({
+        event: "page_started",
+        operation_name: operation,
+        page,
+        from,
+        to,
+        sequential: true,
+        started_at: token.startedAt,
+      });
+      return token;
+    },
+    pageFinished(
+      token: SnapshotRuntimeDiagnosticToken,
+      page: number,
+      rowCount: number,
+      status: SnapshotRuntimeDiagnosticStatus,
+      errorCode: string | null = null,
+    ): void {
+      emit({
+        event: "page_finished",
+        operation_name: token.operation,
+        page,
+        started_at: token.startedAt,
+        finished_at: new Date().toISOString(),
+        duration_ms: Math.round(runtimeNowMs() - token.startedAtMs),
+        row_count: rowCount,
+        status,
+        error_code: errorCode,
+        sequential: true,
+      });
+    },
+    snapshotFinished(status: SnapshotRuntimeDiagnosticStatus, error: unknown = null): void {
+      emit({
+        event: "snapshot_finished",
+        trigger,
+        started_at: startedAt,
+        finished_at: new Date().toISOString(),
+        duration_ms: Math.round(runtimeNowMs() - startedAtMs),
+        status,
+        error_code: diagnosticErrorCode(error),
+        pending_operations: [...pendingOperations],
+      });
+    },
+  };
+}
+
+type SnapshotRuntimeDiagnostic = ReturnType<typeof createSnapshotRuntimeDiagnostic>;
+
+function dataRowCount(data: unknown): number {
+  if (data == null) return 0;
+  return Array.isArray(data) ? data.length : 1;
+}
+
+async function measureSnapshotQuery<T>(
+  diagnostic: SnapshotRuntimeDiagnostic,
+  operation: string,
+  request: () => PromiseLike<QueryResult<T>>,
+): Promise<QueryResult<T>> {
+  const token = diagnostic.datasetStarted(operation);
+  try {
+    const response = await request();
+    diagnostic.datasetFinished(
+      token,
+      dataRowCount(response.data),
+      response.error ? "error" : "success",
+      response.error?.code ?? null,
+    );
+    return response;
+  } catch (error) {
+    diagnostic.datasetFinished(token, 0, "error", diagnosticErrorCode(error));
+    throw error;
+  }
+}
+
+async function measureSnapshotValue<T>(
+  diagnostic: SnapshotRuntimeDiagnostic,
+  operation: string,
+  request: () => Promise<T>,
+  rowCount: (value: T) => number,
+): Promise<T> {
+  const token = diagnostic.datasetStarted(operation);
+  try {
+    const value = await request();
+    diagnostic.datasetFinished(token, rowCount(value), "success");
+    return value;
+  } catch (error) {
+    diagnostic.datasetFinished(token, 0, "error", diagnosticErrorCode(error));
+    throw error;
+  }
+}
+
+interface SnapshotPageReaderInput<T extends { id: string }> {
+  operation: string;
+  fetchPage: (
+    from: number,
+    to: number,
+  ) => PromiseLike<QueryResult<T[]>>;
+  requireData: <TData>(operation: string, response: QueryResult<TData>) => TData;
+  diagnostic: SnapshotRuntimeDiagnostic;
+  pageSize?: number;
+}
+
+async function readAllSnapshotPages<T extends { id: string }>({
+  operation,
+  fetchPage,
+  requireData,
+  diagnostic,
+  pageSize = SNAPSHOT_PAGE_SIZE,
+}: SnapshotPageReaderInput<T>): Promise<T[]> {
+  if (!Number.isInteger(pageSize) || pageSize < 1) {
+    throw new Error(`${operation}: invalid snapshot page size`);
+  }
+
+  const rows: T[] = [];
+  const rowIds = new Set<string>();
+
+  for (let from = 0, pageNumber = 1; ; from += pageSize, pageNumber += 1) {
+    const pageToken = diagnostic.pageStarted(
+      operation,
+      pageNumber,
+      from,
+      from + pageSize - 1,
+    );
+    let pageResponse: QueryResult<T[]>;
+    try {
+      pageResponse = await fetchPage(from, from + pageSize - 1);
+      diagnostic.pageFinished(
+        pageToken,
+        pageNumber,
+        dataRowCount(pageResponse.data),
+        pageResponse.error ? "error" : "success",
+        pageResponse.error?.code ?? null,
+      );
+    } catch (error) {
+      diagnostic.pageFinished(
+        pageToken,
+        pageNumber,
+        0,
+        "error",
+        diagnosticErrorCode(error),
+      );
+      throw error;
+    }
+    const page = requireData(operation, pageResponse);
+
+    for (const row of page) {
+      if (rowIds.has(row.id)) {
+        throw new Error(`${operation}: duplicate row ${row.id}`);
+      }
+      rowIds.add(row.id);
+      rows.push(row);
+    }
+
+    if (page.length < pageSize) return rows;
+  }
+}
+
 export interface SupabaseSnapshotDependencies {
   client: SupabaseClient<Database>;
   getCurrentProfile: () => Promise<User | null>;
@@ -62,7 +292,15 @@ export async function loadSupabaseSnapshot({
   mapSupportAccessSession,
   setOnHoldDatabaseValue,
 }: SupabaseSnapshotDependencies): Promise<SupabaseDataSnapshot> {
+  const diagnostic = createSnapshotRuntimeDiagnostic();
+  try {
+  const currentProfileToken = diagnostic.datasetStarted("load-current-profile");
   const currentUser = await getCurrentProfile();
+  diagnostic.datasetFinished(
+    currentProfileToken,
+    currentUser ? 1 : 0,
+    "success",
+  );
   if (!currentUser) throw createAuthenticationError();
 
   // تقرير الموارد البشرية مقيد في قاعدة البيانات بدوري HR ومدير المنصة.
@@ -70,9 +308,16 @@ export async function loadSupabaseSnapshot({
   // المستخدمين والأقسام المسموح بها لمسؤول النظام أو مساحة العمل.
   const hrPerformanceRequest =
     currentUser.role === "hr" || currentUser.role === "super_admin"
-      ? client.rpc("get_hr_performance_summary")
-      : Promise.resolve({ data: [], error: null });
-
+      ? measureSnapshotQuery(
+          diagnostic,
+          "load-hr-performance-summary",
+          () => client.rpc("get_hr_performance_summary"),
+        )
+      : measureSnapshotQuery(
+          diagnostic,
+          "load-hr-performance-summary",
+          () => Promise.resolve({ data: [], error: null }),
+        );
   const [
     departmentsResult,
     profilesResult,
@@ -80,8 +325,8 @@ export async function loadSupabaseSnapshot({
     goalsResult,
     goalApprovalEventsResult,
     goalApproversResult,
-    tasksResult,
-    assigneesResult,
+    taskRows,
+    assigneeRows,
     timeEntriesResult,
     timePausesResult,
     nonCompletionReportsResult,
@@ -95,31 +340,131 @@ export async function loadSupabaseSnapshot({
     settingsResult,
     currentDateResult,
   ] = await Promise.all([
-    client.from("departments").select("*").order("display_order"),
-    client.from("profiles").select("*").order("full_name"),
-    client.from("profile_departments").select("*").order("created_at"),
-    client.from("goals").select("*").order("created_at"),
-    client.from("goal_approval_events").select("*").order("created_at"),
-    client.from("goal_approvers").select("*").order("created_at"),
-    client.from("tasks").select("*").order("created_at"),
-    client.from("task_assignees").select("*").order("created_at"),
-    client.from("task_time_entries").select("*").order("created_at"),
-    client.from("task_time_pauses").select("*").order("created_at"),
-    client.from("task_non_completion_reports").select("*").order("created_at"),
-    client.from("task_approval_events").select("*").order("created_at"),
-    client.from("task_routing_events").select("*").order("created_at"),
-    client.from("task_messages").select("*").order("created_at"),
-    client.from("task_message_mentions").select("*").order("created_at"),
-    client.from("task_thread_reads").select("*").order("last_read_at"),
-    client.from("support_access_sessions").select("*").order("started_at"),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-departments",
+      () => client.from("departments").select("*").order("display_order"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-profiles",
+      () => client.from("profiles").select("*").order("full_name"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-profile-departments",
+      () => client.from("profile_departments").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-goals",
+      () => client.from("goals").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-goal-approval-events",
+      () => client.from("goal_approval_events").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-goal-approvers",
+      () => client.from("goal_approvers").select("*").order("created_at"),
+    ),
+    measureSnapshotValue(
+      diagnostic,
+      "load-tasks",
+      () => readAllSnapshotPages<TaskRow>({
+        operation: "load-tasks",
+        requireData,
+        diagnostic,
+        fetchPage: (from, to) =>
+          client
+            .from("tasks")
+            .select("*")
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(from, to),
+      }),
+      (rows) => rows.length,
+    ),
+    measureSnapshotValue(
+      diagnostic,
+      "load-task-assignees",
+      () => readAllSnapshotPages<TaskAssigneeRow>({
+        operation: "load-task-assignees",
+        requireData,
+        diagnostic,
+        fetchPage: (from, to) =>
+          client
+            .from("task_assignees")
+            .select("*")
+            .order("created_at", { ascending: true })
+            .order("id", { ascending: true })
+            .range(from, to),
+      }),
+      (rows) => rows.length,
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-task-time-entries",
+      () => client.from("task_time_entries").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-task-time-pauses",
+      () => client.from("task_time_pauses").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-task-non-completion-reports",
+      () => client.from("task_non_completion_reports").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-task-approval-events",
+      () => client.from("task_approval_events").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-task-routing-events",
+      () => client.from("task_routing_events").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-task-messages",
+      () => client.from("task_messages").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-task-message-mentions",
+      () => client.from("task_message_mentions").select("*").order("created_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-task-thread-reads",
+      () => client.from("task_thread_reads").select("*").order("last_read_at"),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-support-access-sessions",
+      () => client.from("support_access_sessions").select("*").order("started_at"),
+    ),
     hrPerformanceRequest,
-    client
-      .from("system_settings")
-      .select("*")
-      .eq("singleton", true)
-      .limit(1)
-      .maybeSingle(),
-    client.rpc("app_current_date"),
+    measureSnapshotQuery<Database["public"]["Tables"]["system_settings"]["Row"]>(
+      diagnostic,
+      "load-settings",
+      () => client
+        .from("system_settings")
+        .select("*")
+        .eq("singleton", true)
+        .limit(1)
+        .maybeSingle(),
+    ),
+    measureSnapshotQuery(
+      diagnostic,
+      "load-application-date",
+      () => client.rpc("app_current_date"),
+    ),
   ]);
 
   const departmentRows = requireData("load-departments", departmentsResult);
@@ -134,8 +479,6 @@ export async function loadSupabaseSnapshot({
     goalApprovalEventsResult,
   );
   const goalApproverRows = requireData("load-goal-approvers", goalApproversResult);
-  const taskRows = requireData("load-tasks", tasksResult);
-  const assigneeRows = requireData("load-task-assignees", assigneesResult);
   const timeEntryRows = requireData("load-task-time-entries", timeEntriesResult);
   const timePauseRows = requireData("load-task-time-pauses", timePausesResult);
   const nonCompletionReportRows = requireData(
@@ -199,7 +542,7 @@ export async function loadSupabaseSnapshot({
 
   if (!users.some((user) => user.id === currentUser.id)) users.push(currentUser);
 
-  return {
+  const snapshot = {
     schemaVersion: 16,
     currentUser,
     hrPerformance: hrPerformanceRows.map((row) => ({
@@ -239,4 +582,10 @@ export async function loadSupabaseSnapshot({
       goalApproverRows.map((row) => row.profile_id),
     ),
   };
+  diagnostic.snapshotFinished("success");
+  return snapshot;
+  } catch (error) {
+    diagnostic.snapshotFinished("error", error);
+    throw error;
+  }
 }

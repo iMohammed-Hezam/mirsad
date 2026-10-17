@@ -176,7 +176,7 @@ test("mutation success is not converted to failure when activity reconciliation 
   );
   assert.match(
     flow,
-    /const result = await mutateWithLocalReconciliation\(operation, reconcile\)/,
+    /const result = await mutateTaskWithLocalReconciliation\(operation, reconcile\)/,
   );
   assert.match(flow, /void loadTaskActivityEvents\(taskId\)\.catch\(\(\) => undefined\)/);
   assert.match(flow, /return result/);

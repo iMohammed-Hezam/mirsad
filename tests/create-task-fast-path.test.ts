@@ -152,8 +152,9 @@ test("Task mutations تصالح الحالة محليًا ثم تصالح الن
   assert.match(updateTaskFlow, /return mutateWithTargetedTaskActivity\(\s*id/);
   assert.match(
     providerSource,
-    /const result = await mutateWithLocalReconciliation\(operation, reconcile\)/,
+    /const result = await mutateTaskWithLocalReconciliation\(operation, reconcile\)/,
   );
+  assert.match(providerSource, /if \(!commitTaskMutation\(mutationUserId\)\) return/);
   assert.match(providerSource, /void loadTaskActivityEvents\(taskId\)\.catch/);
   assert.doesNotMatch(updateTaskFlow, /refreshSnapshot/);
 });

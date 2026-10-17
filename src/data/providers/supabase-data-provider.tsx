@@ -102,6 +102,7 @@ import {
   isSupabaseConfigured,
 } from "@/data/supabase/client";
 import { subscribeToNotificationInserts } from "@/data/supabase/notification-realtime";
+import { TaskSnapshotMutationGuard } from "@/data/supabase/task-snapshot-mutation-guard";
 import { DataContext } from "./context";
 import {
   DashboardCoreStateProvider,
@@ -607,10 +608,21 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const dashboardCoreSequence = useRef(0);
   const notificationLoadSequence = useRef(0);
   const notificationRealtimeGeneration = useRef(0);
+  const [taskSnapshotMutationGuard] = useState(
+    () => new TaskSnapshotMutationGuard(authUserId),
+  );
+  const [taskSnapshotCatchUpRequest, setTaskSnapshotCatchUpRequest] = useState<{
+    userId: string;
+    requestId: number;
+  } | null>(null);
 
   useEffect(() => {
     authUserRef.current = auth.user;
-  }, [auth.user]);
+    taskSnapshotMutationGuard.activate(authUserId);
+    setTaskSnapshotCatchUpRequest((current) =>
+      current?.userId === authUserId ? current : null,
+    );
+  }, [auth.user, authUserId, taskSnapshotMutationGuard]);
 
   const updateNotificationLoad = useCallback((
     updater:
@@ -720,11 +732,37 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       );
     }
 
+    const requestedUserId = authUserRef.current?.id ?? auth.user?.id ?? null;
+    const taskSnapshotGeneration = requestedUserId
+      ? taskSnapshotMutationGuard.capture(requestedUserId)
+      : null;
     const sequence = ++loadSequence.current;
     if (!options.background) setSnapshotLoading(true);
     try {
       const next = await adapter.loadSnapshot();
       if (sequence === loadSequence.current) {
+        const activeUserId = authUserRef.current?.id ?? null;
+        const sameActiveWorkspace = Boolean(
+          taskSnapshotGeneration &&
+            activeUserId === taskSnapshotGeneration.userId &&
+            next.currentUser.id === taskSnapshotGeneration.userId,
+        );
+        if (
+          sameActiveWorkspace &&
+          taskSnapshotGeneration &&
+          !taskSnapshotMutationGuard.isCurrent(
+            taskSnapshotGeneration,
+            activeUserId,
+          )
+        ) {
+          setTaskSnapshotCatchUpRequest((current) => ({
+            userId: taskSnapshotGeneration.userId,
+            requestId: (current?.requestId ?? 0) + 1,
+          }));
+          return next;
+        }
+        if (!sameActiveWorkspace) return next;
+
         const notificationState = notificationLoadRef.current;
         const compatibleNext =
           notificationState.userId === next.currentUser.id
@@ -769,7 +807,34 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     } finally {
       if (sequence === loadSequence.current && !options.background) setSnapshotLoading(false);
     }
-  }, [adapter, adapterResult.error, auth.user?.id, updateNotificationLoad]);
+  }, [
+    adapter,
+    adapterResult.error,
+    auth.user?.id,
+    taskSnapshotMutationGuard,
+    updateNotificationLoad,
+  ]);
+
+  useEffect(() => {
+    if (
+      !taskSnapshotCatchUpRequest ||
+      taskSnapshotCatchUpRequest.userId !== authUserId
+    ) return;
+    const requestedUserId = taskSnapshotCatchUpRequest.userId;
+    const requestedId = taskSnapshotCatchUpRequest.requestId;
+    const timer = window.setTimeout(() => {
+      setTaskSnapshotCatchUpRequest((current) =>
+        current?.userId === requestedUserId && current.requestId === requestedId
+          ? null
+          : current,
+      );
+      if (authUserRef.current?.id !== requestedUserId) return;
+      void refreshSnapshot({ background: true, recordError: true }).catch(
+        () => undefined,
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [authUserId, refreshSnapshot, taskSnapshotCatchUpRequest]);
 
   const loadDashboardSecondary = useCallback(async (
     core: DashboardCoreSnapshot,
@@ -1285,6 +1350,21 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }
 
+  function commitTaskMutation(userId: string): boolean {
+    return taskSnapshotMutationGuard.commit(userId);
+  }
+
+  async function mutateTaskWithLocalReconciliation<T>(
+    operation: () => Promise<T>,
+    reconcile: (result: T) => void,
+  ): Promise<T> {
+    const mutationUserId = requireActor().id;
+    return mutateWithLocalReconciliation(operation, (result) => {
+      if (!commitTaskMutation(mutationUserId)) return;
+      reconcile(result);
+    });
+  }
+
   function assertGoalLimit(
     candidate: Pick<Goal, "departmentId" | "type" | "year" | "quarter" | "month" | "weekNumber">,
     excludeId?: string,
@@ -1444,7 +1524,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     operation: () => Promise<T>,
     reconcile: (result: T) => void,
   ): Promise<T> {
-    const result = await mutateWithLocalReconciliation(operation, reconcile);
+    const result = await mutateTaskWithLocalReconciliation(operation, reconcile);
     // Activity reconciliation is deliberately detached from mutation success.
     // A local timeline failure must never turn a successful database mutation
     // into a false operation error for the user.
@@ -1754,6 +1834,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       setOperationError(null);
       const dataAdapter = requireAdapter();
       const createdTask = await dataAdapter.createTask(input);
+      if (!commitTaskMutation(actor.id)) return createdTask;
       const [relatedGoal, parentTask] = await Promise.all([
         createdTask.goalId
           ? dataAdapter.getGoal(createdTask.goalId).catch(() => null)
@@ -1800,6 +1881,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     try {
       setOperationError(null);
       await requireAdapter().deletePendingTask(input);
+      if (!commitTaskMutation(actor.id)) return;
       setSnapshot((current) =>
         current ? applyDeletedTaskReconciliation(current, input.taskId) : current,
       );
@@ -2014,7 +2096,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || !canReviewTaskApproval(actor, existing)) {
       throw new AuthorizationError();
     }
-    return mutateWithLocalReconciliation(
+    return mutateTaskWithLocalReconciliation(
       () => requireAdapter().reviewTaskApproval(id, input),
       reconcileTaskMutation,
     );
@@ -2034,7 +2116,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!existing || !canReviewTaskRouting(actor, existing)) {
       throw new AuthorizationError();
     }
-    return mutateWithLocalReconciliation(
+    return mutateTaskWithLocalReconciliation(
       () => requireAdapter().reviewTaskRouting(id, input),
       reconcileTaskMutation,
     );

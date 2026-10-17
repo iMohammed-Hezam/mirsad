@@ -188,6 +188,14 @@ function readClient(options: {
   additionalMemberships?: ProfileDepartmentRow[];
   additionalTasks?: TaskRow[];
   additionalAssignees?: TaskAssigneeRow[];
+  implicitMaxRows?: number;
+  rangeErrors?: Record<
+    string,
+    Record<
+      number,
+      { code: string; message: string; details: string | null; hint: string | null }
+    >
+  >;
   rpcResponses?: Partial<
     Record<string, { data: unknown; error: PostgrestError | null }>
   >;
@@ -222,6 +230,8 @@ function readClient(options: {
     columns: string;
     filters: Array<{ kind: "eq" | "in" | "gte" | "or"; column: string; value: unknown }>;
     order: { column: string; ascending: boolean } | null;
+    orders: Array<{ column: string; ascending: boolean }>;
+    range: { from: number; to: number } | null;
   }> = [];
   const authCalls: string[] = [];
   const client = {
@@ -246,6 +256,8 @@ function readClient(options: {
           value: unknown;
         }>,
         order: null as { column: string; ascending: boolean } | null,
+        orders: [] as Array<{ column: string; ascending: boolean }>,
+        range: null as { from: number; to: number } | null,
       };
       queryCalls.push(call);
       const matches = (row: unknown) => call.filters.every((filter) => {
@@ -266,6 +278,30 @@ function readClient(options: {
         if (filter.kind === "in") return (filter.value as unknown[]).includes(rowValue);
         return String(rowValue) >= String(filter.value);
       });
+      const resolveRows = () => {
+        const rows = [...tables[table].filter(matches)];
+        rows.sort((left, right) => {
+          for (const order of call.orders) {
+            const leftValue = String(
+              (left as unknown as Record<string, unknown>)[order.column] ?? "",
+            );
+            const rightValue = String(
+              (right as unknown as Record<string, unknown>)[order.column] ?? "",
+            );
+            const comparison = leftValue.localeCompare(rightValue);
+            if (comparison !== 0) return order.ascending ? comparison : -comparison;
+          }
+          return 0;
+        });
+        if (call.range) return rows.slice(call.range.from, call.range.to + 1);
+        return options.implicitMaxRows
+          ? rows.slice(0, options.implicitMaxRows)
+          : rows;
+      };
+      const queryError = () =>
+        (call.range
+          ? options.rangeErrors?.[table]?.[call.range.from]
+          : undefined) ?? options.tableErrors?.[table] ?? null;
       const query = {
         select: (columns = "*") => {
           call.columns = columns;
@@ -289,19 +325,24 @@ function readClient(options: {
         },
         order: (column: string, options?: { ascending?: boolean }) => {
           call.order = { column, ascending: options?.ascending ?? true };
+          call.orders.push(call.order);
+          return query;
+        },
+        range: (from: number, to: number) => {
+          call.range = { from, to };
           return query;
         },
         limit: () => query,
         maybeSingle: async () => {
-          const error = options.tableErrors?.[table] ?? null;
+          const error = queryError();
           if (error) return { data: null, error };
-          const rows = tables[table].filter(matches);
+          const rows = resolveRows();
           return { data: rows[0] ?? null, error: null };
         },
         then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
-          const error = options.tableErrors?.[table] ?? null;
+          const error = queryError();
           if (error) return Promise.resolve({ data: null, error }).then(resolve, reject);
-          const rows = tables[table].filter(matches);
+          const rows = resolveRows();
           return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
         },
       };
@@ -339,8 +380,34 @@ function readClient(options: {
   };
 }
 
+function pagedTask(
+  index: number,
+  overrides: Partial<TaskRow> = {},
+): TaskRow {
+  const id = `paged-task-${String(index).padStart(5, "0")}`;
+  return {
+    ...task,
+    id,
+    title: `مهمة اختبار ${index}`,
+    goal_id: null,
+    parent_task_id: null,
+    created_at: now,
+    updated_at: now,
+    ...overrides,
+  };
+}
+
+function pagedAssignee(index: number, taskId: string): TaskAssigneeRow {
+  return {
+    ...assignee,
+    id: `paged-assignee-${String(index).padStart(5, "0")}`,
+    task_id: taskId,
+    created_at: now,
+  };
+}
+
 test("loadSnapshot maps each Promise result to the correct collection", async () => {
-  const { client, rpcCalls, tableCalls } = readClient();
+  const { client, rpcCalls, tableCalls, queryCalls } = readClient();
   const snapshot = await createSupabaseDataAdapter(client).loadSnapshot();
 
   assert.deepEqual(snapshot.departments.map((item) => item.id), [department.id]);
@@ -379,6 +446,173 @@ test("loadSnapshot maps each Promise result to the correct collection", async ()
     "system_settings",
   ]);
   assert.deepEqual(rpcCalls, ["app_current_date"]);
+  const taskQuery = queryCalls.find((call) => call.table === "tasks");
+  const assigneeQuery = queryCalls.find((call) => call.table === "task_assignees");
+  assert.deepEqual(taskQuery?.orders, [
+    { column: "created_at", ascending: true },
+    { column: "id", ascending: true },
+  ]);
+  assert.deepEqual(taskQuery?.range, { from: 0, to: 499 });
+  assert.deepEqual(assigneeQuery?.orders, [
+    { column: "created_at", ascending: true },
+    { column: "id", ascending: true },
+  ]);
+  assert.deepEqual(assigneeQuery?.range, { from: 0, to: 499 });
+});
+
+test("loadSnapshot reads task and assignee rows beyond the default 1000-row cap", async () => {
+  const additionalTasks = Array.from({ length: 1005 }, (_, index) =>
+    pagedTask(index + 1),
+  );
+  const additionalAssignees = additionalTasks.map((row, index) =>
+    pagedAssignee(index + 1, row.id),
+  );
+  const { client, queryCalls } = readClient({
+    additionalTasks,
+    additionalAssignees,
+    implicitMaxRows: 1000,
+  });
+
+  const snapshot = await createSupabaseDataAdapter(client).loadSnapshot();
+
+  assert.equal(snapshot.tasks.length, 1006);
+  assert.ok(snapshot.tasks.some((item) => item.id === additionalTasks.at(-1)?.id));
+  assert.deepEqual(
+    queryCalls.filter((call) => call.table === "tasks").map((call) => call.range),
+    [
+      { from: 0, to: 499 },
+      { from: 500, to: 999 },
+      { from: 1000, to: 1499 },
+    ],
+  );
+  assert.deepEqual(
+    queryCalls
+      .filter((call) => call.table === "task_assignees")
+      .map((call) => call.range),
+    [
+      { from: 0, to: 499 },
+      { from: 500, to: 999 },
+      { from: 1000, to: 1499 },
+    ],
+  );
+});
+
+test("loadSnapshot preserves normal, goal-linked, and detailed tasks across more than four pages", async () => {
+  const additionalTasks = Array.from({ length: 2103 }, (_, index) =>
+    pagedTask(index + 1),
+  );
+  const parent = additionalTasks.at(-3)!;
+  const normal = additionalTasks.at(-2)!;
+  const goalLinked = additionalTasks.at(-1)!;
+  const child = pagedTask(2104, {
+    parent_task_id: parent.id,
+    goal_id: null,
+  });
+  normal.goal_id = null;
+  goalLinked.goal_id = goal.id;
+  additionalTasks.push(child);
+  const additionalAssignees = additionalTasks.map((row, index) =>
+    pagedAssignee(index + 1, row.id),
+  );
+  const { client, queryCalls } = readClient({
+    additionalTasks,
+    additionalAssignees,
+    implicitMaxRows: 1000,
+  });
+
+  const snapshot = await createSupabaseDataAdapter(client).loadSnapshot();
+  const snapshotIds = snapshot.tasks.map((item) => item.id);
+
+  assert.equal(snapshot.tasks.length, 2105);
+  assert.equal(new Set(snapshotIds).size, snapshotIds.length);
+  assert.ok(snapshotIds.includes(normal.id));
+  assert.equal(
+    snapshot.tasks.find((item) => item.id === goalLinked.id)?.goalId,
+    goal.id,
+  );
+  assert.equal(
+    snapshot.tasks.find((item) => item.id === child.id)?.parentTaskId,
+    parent.id,
+  );
+  assert.deepEqual(
+    snapshot.tasks.find((item) => item.id === child.id)?.assigneeIds,
+    [profile.id],
+  );
+
+  const expectedRanges = [
+    { from: 0, to: 499 },
+    { from: 500, to: 999 },
+    { from: 1000, to: 1499 },
+    { from: 1500, to: 1999 },
+    { from: 2000, to: 2499 },
+  ];
+  const taskQueries = queryCalls.filter((call) => call.table === "tasks");
+  const assigneeQueries = queryCalls.filter(
+    (call) => call.table === "task_assignees",
+  );
+  assert.deepEqual(taskQueries.map((call) => call.range), expectedRanges);
+  assert.deepEqual(assigneeQueries.map((call) => call.range), expectedRanges);
+  for (const call of [...taskQueries, ...assigneeQueries]) {
+    assert.deepEqual(call.orders, [
+      { column: "created_at", ascending: true },
+      { column: "id", ascending: true },
+    ]);
+  }
+});
+
+test("loadSnapshot rejects instead of returning partial tasks when a later page fails", async () => {
+  const additionalTasks = Array.from({ length: 600 }, (_, index) =>
+    pagedTask(index + 1),
+  );
+  const { client } = readClient({
+    additionalTasks,
+    implicitMaxRows: 1000,
+    rangeErrors: {
+      tasks: {
+        500: {
+          code: "57014",
+          message: "canceling statement due to statement timeout",
+          details: null,
+          hint: null,
+        },
+      },
+    },
+  });
+
+  await assert.rejects(createSupabaseDataAdapter(client).loadSnapshot(), (error) => {
+    assert.equal((error as { operation?: string }).operation, "load-tasks");
+    assert.equal((error as { code?: string }).code, "57014");
+    return true;
+  });
+});
+
+test("loadSnapshot rejects instead of pairing complete tasks with partial assignees", async () => {
+  const additionalAssignees = Array.from({ length: 600 }, (_, index) =>
+    pagedAssignee(index + 1, task.id),
+  );
+  const { client } = readClient({
+    additionalAssignees,
+    implicitMaxRows: 1000,
+    rangeErrors: {
+      task_assignees: {
+        500: {
+          code: "57014",
+          message: "canceling statement due to statement timeout",
+          details: null,
+          hint: null,
+        },
+      },
+    },
+  });
+
+  await assert.rejects(createSupabaseDataAdapter(client).loadSnapshot(), (error) => {
+    assert.equal(
+      (error as { operation?: string }).operation,
+      "load-task-assignees",
+    );
+    assert.equal((error as { code?: string }).code, "57014");
+    return true;
+  });
 });
 
 test("Admin dashboard core loads only its five landing collections", async () => {
