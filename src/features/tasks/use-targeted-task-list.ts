@@ -42,7 +42,7 @@ function logTaskReadMetric(metric: {
   exactCount?: number;
   errorCode?: string;
 }): void {
-  console.info("[task-list-read]", metric);
+  console.info("[task-list-read]", JSON.stringify(metric));
 }
 
 export function useTargetedTaskList(query: TaskListQuery) {
