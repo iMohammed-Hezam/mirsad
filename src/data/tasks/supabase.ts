@@ -151,12 +151,32 @@ const SORT_COLUMNS: Record<TaskListSortField, keyof TaskRow> = {
   title: "title",
   plannedDate: "planned_date",
   dueDate: "due_date",
+  departmentId: "department_id",
   priority: "priority",
   status: "status",
   submittedAt: "submitted_at",
   createdAt: "created_at",
   updatedAt: "updated_at",
 };
+
+export interface TaskReadMetric {
+  operation: "task-list-page" | "task-list-assignees" | "task-list-total";
+  durationMs: number;
+  rowCount: number;
+  success: boolean;
+  exactCount?: number;
+  errorCode?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface SupabaseTaskReadRepositoryOptions {
+  onMetric?: (metric: TaskReadMetric) => void;
+}
+
+function elapsedMs(startedAt: number): number {
+  return Math.max(0, Date.now() - startedAt);
+}
 
 function readError(operation: string, error: PostgrestError): SupabaseAdapterError {
   const message = error.code === "42501"
@@ -261,16 +281,42 @@ function escapeIlike(value: string): string {
 }
 
 export class SupabaseTaskReadRepository implements TaskReadRepository {
-  constructor(private readonly client: MirsadSupabaseClient) {}
+  constructor(
+    private readonly client: MirsadSupabaseClient,
+    private readonly options: SupabaseTaskReadRepositoryOptions = {},
+  ) {}
+
+  private emitMetric(metric: TaskReadMetric): void {
+    this.options.onMetric?.(metric);
+  }
 
   private async loadAssignees(taskIds: readonly string[]): Promise<Map<string, string[]>> {
     const ids = [...new Set(taskIds)];
     if (ids.length === 0) return new Map();
-    const result = await this.client
-      .from("task_assignees")
-      .select("task_id,profile_id")
-      .in("task_id", ids);
-    return assigneesByTask(requireRows("load-targeted-task-assignees", result));
+    const startedAt = Date.now();
+    try {
+      const result = await this.client
+        .from("task_assignees")
+        .select("task_id,profile_id")
+        .in("task_id", ids);
+      const rows = requireRows("load-targeted-task-assignees", result);
+      this.emitMetric({
+        operation: "task-list-assignees",
+        durationMs: elapsedMs(startedAt),
+        rowCount: rows.length,
+        success: true,
+      });
+      return assigneesByTask(rows);
+    } catch (error) {
+      this.emitMetric({
+        operation: "task-list-assignees",
+        durationMs: elapsedMs(startedAt),
+        rowCount: 0,
+        success: false,
+        errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
+      });
+      throw error;
+    }
   }
 
   private async mapListPage(
@@ -287,7 +333,8 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
   }
 
   async listTasks(query: TaskListQuery): Promise<TaskListPage> {
-    const { from, to } = normalizeTaskReadPage(query);
+    const totalStartedAt = Date.now();
+    const { page, pageSize, from, to } = normalizeTaskReadPage(query);
     const assigneeId = query.assigneeId
       ? safeFilterId(query.assigneeId)
       : null;
@@ -335,12 +382,60 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
 
     const sortColumn = SORT_COLUMNS[query.sortField ?? "createdAt"];
     const ascending = (query.sortDirection ?? "asc") === "asc";
-    const result = await request
-      .order(sortColumn, { ascending })
-      .order("id", { ascending })
-      .range(from, to);
-    if (result.error) throw readError("load-task-list-page", result.error);
-    return this.mapListPage((result.data ?? []) as unknown as TaskListRow[], result.count ?? 0, query);
+    const pageStartedAt = Date.now();
+    let pageRequestCompleted = false;
+    try {
+      const result = await request
+        .order(sortColumn, { ascending })
+        .order("id", { ascending })
+        .range(from, to);
+      if (result.error) throw readError("load-task-list-page", result.error);
+      const rows = (result.data ?? []) as unknown as TaskListRow[];
+      const exactCount = result.count ?? 0;
+      this.emitMetric({
+        operation: "task-list-page",
+        durationMs: elapsedMs(pageStartedAt),
+        rowCount: rows.length,
+        success: true,
+        exactCount,
+        page,
+        pageSize,
+      });
+      pageRequestCompleted = true;
+      const taskPage = await this.mapListPage(rows, exactCount, query);
+      this.emitMetric({
+        operation: "task-list-total",
+        durationMs: elapsedMs(totalStartedAt),
+        rowCount: taskPage.items.length,
+        success: true,
+        exactCount: taskPage.total,
+        page: taskPage.page,
+        pageSize: taskPage.pageSize,
+      });
+      return taskPage;
+    } catch (error) {
+      if (!pageRequestCompleted) {
+        this.emitMetric({
+          operation: "task-list-page",
+          durationMs: elapsedMs(pageStartedAt),
+          rowCount: 0,
+          success: false,
+          errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
+          page,
+          pageSize,
+        });
+      }
+      this.emitMetric({
+        operation: "task-list-total",
+        durationMs: elapsedMs(totalStartedAt),
+        rowCount: 0,
+        success: false,
+        errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
+        page,
+        pageSize,
+      });
+      throw error;
+    }
   }
 
   private applyCollaborationFilter<Builder>(
@@ -538,6 +633,7 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
 
 export function createSupabaseTaskReadRepository(
   client: MirsadSupabaseClient,
+  options?: SupabaseTaskReadRepositoryOptions,
 ): SupabaseTaskReadRepository {
-  return new SupabaseTaskReadRepository(client);
+  return new SupabaseTaskReadRepository(client, options);
 }

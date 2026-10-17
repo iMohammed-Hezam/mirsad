@@ -13,8 +13,8 @@ import {
   getLatestTaskReminder,
   getTaskReminderCooldownRemainingMs,
   getTaskReminderRecipients,
+  type TaskReminderTarget,
 } from "@/lib/task-reminders";
-import type { Task } from "@/types";
 
 function cooldownLabel(milliseconds: number): string {
   const minutes = Math.max(1, Math.ceil(milliseconds / 60_000));
@@ -30,7 +30,7 @@ export function TaskReminderButton({
   task,
   compact = false,
 }: {
-  task: Task;
+  task: TaskReminderTarget;
   compact?: boolean;
 }) {
   const {

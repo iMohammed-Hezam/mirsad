@@ -16,6 +16,7 @@ export type TaskListSortField =
   | "title"
   | "plannedDate"
   | "dueDate"
+  | "departmentId"
   | "priority"
   | "status"
   | "submittedAt"

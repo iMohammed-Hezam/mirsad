@@ -180,7 +180,7 @@ test("جميع المهام تضيف Pending المرئية فقط وتحافظ 
   );
 });
 
-test("واجهة جميع المهام تعرض شارة الاعتماد وتفاصيل المهمة تستخدم allTasks", () => {
+test("واجهة جميع المهام تستخدم القراءة الموجهة وتفاصيل المهمة تبقى مؤقتًا على allTasks", () => {
   const source = readFileSync(
     new URL("../src/features/tasks/tasks-module.tsx", import.meta.url),
     "utf8",
@@ -194,7 +194,9 @@ test("واجهة جميع المهام تعرض شارة الاعتماد وتف
     source.indexOf("export function EditTaskPage"),
   );
 
-  assert.match(allTasksPage, /selectAllTasksPageEntries\(allTasks, tasks\)/);
+  assert.match(allTasksPage, /useTargetedTaskList\(query\)/);
+  assert.match(allTasksPage, /taskList\.data\?\.items/);
+  assert.doesNotMatch(allTasksPage, /selectAllTasksPageEntries\(allTasks, tasks\)/);
   assert.match(source, /approvalStatus === "pending" \? <TaskApprovalBadge/);
   assert.match(source, /const editable = canEditTask\(currentUser, task\)/);
   assert.match(taskDetailsPage, /const task = allTasks\.find/);

@@ -327,7 +327,21 @@ export function canViewTask(user: User | null | undefined, task: Task): boolean 
   return canAccessDepartment(user, task.departmentId);
 }
 
-export function canEditTask(user: User | null | undefined, task: Task): boolean {
+type TaskEditPermissionInput = Pick<
+  Task,
+  | "approvalStatus"
+  | "archivedAt"
+  | "completedAt"
+  | "deletedAt"
+  | "departmentId"
+  | "routingStatus"
+  | "status"
+>;
+
+export function canEditTask(
+  user: User | null | undefined,
+  task: TaskEditPermissionInput,
+): boolean {
   if (!user?.isActive || task.deletedAt !== null) return false;
   if (task.approvalStatus !== "approved") return false;
   if (user.role === "super_admin" && user.supportAccessActive) return true;
@@ -345,7 +359,7 @@ export function canEditTask(user: User | null | undefined, task: Task): boolean 
  */
 export function canDeletePendingTask(
   user: User | null | undefined,
-  task: Task,
+  task: TaskEditPermissionInput,
 ): boolean {
   if (
     !user?.isActive ||

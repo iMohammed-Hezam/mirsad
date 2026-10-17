@@ -145,7 +145,7 @@ test("P3A keeps a ready landing dashboard visible across background snapshot sta
   assert.match(providerSource, /refreshSnapshot\(\{ background: true, recordError: true \}\)/);
 });
 
-test("P3A legacy routes and unsupported roles retain the Full Snapshot gate", () => {
+test("P3A legacy routes retain Full Snapshot while /tasks uses its targeted core gate", () => {
   const adminLegacy = getDashboardContentGate({
     currentUser: user("admin"),
     pathname: "/admin/settings",
@@ -171,9 +171,9 @@ test("P3A legacy routes and unsupported roles retain the Full Snapshot gate", ()
     error: null,
   });
   assert.deepEqual(supervisorLegacy, {
-    source: "full-snapshot",
-    status: "error",
-    error: "snapshot failed",
+    source: "dashboard-core",
+    status: "ready",
+    error: null,
   });
   assert.match(providerSource, /if \(isDashboardCoreRole\(authUser\.role\)\) return/);
 });
@@ -304,7 +304,6 @@ test("P3B operational landings render from ready core before Full Snapshot", () 
 test("P3B operational legacy routes never treat partial Core as a Full Snapshot", () => {
   const cases = [
     ["management", "/reports"],
-    ["department_supervisor", "/tasks"],
     ["employee", "/my-tasks"],
   ] as const;
 
@@ -327,6 +326,23 @@ test("P3B operational legacy routes never treat partial Core as a Full Snapshot"
       error: null,
     });
   }
+
+  const supervisor = user("department_supervisor");
+  assert.deepEqual(getDashboardContentGate({
+    currentUser: supervisor,
+    pathname: "/tasks",
+    dashboardCore: coreState({
+      status: "ready",
+      userId: supervisor.id,
+      role: supervisor.role,
+    }),
+    fullSnapshotReady: false,
+    fullSnapshotError: "snapshot failed",
+  }), {
+    source: "dashboard-core",
+    status: "ready",
+    error: null,
+  });
 });
 
 test("P3B isolates operational Core and secondary failures without fake landing values", () => {

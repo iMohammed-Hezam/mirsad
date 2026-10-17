@@ -122,6 +122,7 @@ function sortValue(task: TaskListItem, field: TaskListSortField): string | numbe
   if (field === "submittedAt") return task.submittedAt ?? "";
   if (field === "plannedDate") return task.plannedDate;
   if (field === "dueDate") return task.dueDate;
+  if (field === "departmentId") return task.departmentId;
   if (field === "priority") return task.priority;
   if (field === "status") return task.status;
   return task.title;

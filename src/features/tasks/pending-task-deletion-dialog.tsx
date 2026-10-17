@@ -23,7 +23,7 @@ import {
 } from "@/types";
 
 interface PendingTaskDeletionDialogProps {
-  task: Task;
+  task: Pick<Task, "id" | "title">;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDeleted?: () => void;

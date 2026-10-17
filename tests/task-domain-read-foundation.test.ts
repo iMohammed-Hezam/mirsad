@@ -345,6 +345,30 @@ test("task list reads real server pages with a stable ID tie-breaker and exact c
   assert.deepEqual(source.logs[0].orders.map((order) => order.column), ["created_at", "id"]);
 });
 
+test("task list instrumentation records exact-count, enrichment and total timings without row data", async () => {
+  const source = fakeSupabaseClient({ tasks: rows, assignees: assignments });
+  const metrics: Array<{
+    operation: string;
+    rowCount: number;
+    success: boolean;
+    exactCount?: number;
+  }> = [];
+  const page = await createSupabaseTaskReadRepository(source.client, {
+    onMetric: (metric) => metrics.push(metric),
+  }).listTasks({ page: 2, pageSize: 10 });
+
+  assert.equal(page.items.length, 10);
+  assert.deepEqual(metrics.map((metric) => metric.operation), [
+    "task-list-page",
+    "task-list-assignees",
+    "task-list-total",
+  ]);
+  assert.equal(metrics[0].exactCount, 55);
+  assert.equal(metrics[0].rowCount, 10);
+  assert.equal(metrics.every((metric) => metric.success), true);
+  assert.equal(JSON.stringify(metrics).includes("مهمة"), false);
+});
+
 test("task list filtering and sorting are applied before the server range", async () => {
   const filteredRows = [
     taskRow(1, { title: "مطابقة", department_id: "dept-a", requesting_department_id: "dept-a", status: "completed", priority: "high", completion_delay_days: 2, planned_date: "2026-10-10", due_date: "2026-10-20" }),

@@ -73,6 +73,10 @@ export function isDashboardCoreLandingRoute(
   );
 }
 
+export function isTargetedDashboardCoreRoute(pathname: string): boolean {
+  return pathname === "/tasks";
+}
+
 export function getDashboardContentGate({
   currentUser,
   pathname,
@@ -87,7 +91,10 @@ export function getDashboardContentGate({
   fullSnapshotError: string | null;
 }): DashboardContentGate {
   const useDashboardCore =
-    dashboardCore.enabled && isDashboardCoreLandingRoute(currentUser, pathname);
+    dashboardCore.enabled && (
+      isDashboardCoreLandingRoute(currentUser, pathname) ||
+      isTargetedDashboardCoreRoute(pathname)
+    );
 
   if (!useDashboardCore) {
     return fullSnapshotReady

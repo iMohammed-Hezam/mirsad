@@ -1,5 +1,21 @@
 import type { Task, TaskActivityEvent, User } from "@/types";
 
+export type TaskReminderTarget = Pick<
+  Task,
+  | "approvalStatus"
+  | "archivedAt"
+  | "assigneeIds"
+  | "deletedAt"
+  | "departmentId"
+  | "executingDepartmentId"
+  | "id"
+  | "requestingDepartmentId"
+  | "responsibleSupervisorId"
+  | "routingStatus"
+  | "status"
+  | "title"
+>;
+
 export const TASK_REMINDER_COOLDOWN_MS = 2 * 60 * 60 * 1000;
 
 export const TASK_REMINDER_PRESETS = [
@@ -15,7 +31,7 @@ const TERMINAL_TASK_STATUSES = new Set<Task["status"]>([
 ]);
 
 export function getTaskReminderRecipients(
-  task: Task,
+  task: TaskReminderTarget,
   users: readonly User[],
 ): User[] {
   const assigneeIds = new Set(task.assigneeIds);
@@ -26,7 +42,7 @@ export function getTaskReminderRecipients(
 
 export function canSendTaskReminder(
   actor: User | null | undefined,
-  task: Task,
+  task: TaskReminderTarget,
   users: readonly User[],
 ): boolean {
   if (!actor?.isActive || actor.role !== "department_supervisor") return false;

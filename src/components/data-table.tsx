@@ -6,7 +6,9 @@ import {
   getCoreRowModel,
   getPaginationRowModel,
   getSortedRowModel,
+  type OnChangeFn,
   type SortingState,
+  type Updater,
   useReactTable,
 } from "@tanstack/react-table";
 import { ChevronLeft, ChevronRight, ChevronsUpDown } from "lucide-react";
@@ -19,6 +21,22 @@ interface DataTableProps<TData> {
   emptyMessage?: string;
   pageSize?: number;
   className?: string;
+  controlledPagination?: {
+    page: number;
+    pageCount: number;
+    total: number;
+    onPageChange: (page: number) => void;
+  };
+  controlledSorting?: {
+    state: SortingState;
+    onChange: (sorting: SortingState) => void;
+  };
+}
+
+function resolveUpdater<T>(updater: Updater<T>, current: T): T {
+  return typeof updater === "function"
+    ? (updater as (value: T) => T)(current)
+    : updater;
 }
 
 export function DataTable<TData>({
@@ -27,18 +45,33 @@ export function DataTable<TData>({
   emptyMessage = "لا توجد بيانات مطابقة للفلاتر الحالية",
   pageSize = 8,
   className,
+  controlledPagination,
+  controlledSorting,
 }: DataTableProps<TData>) {
-  const [sorting, setSorting] = useState<SortingState>([]);
+  const [localSorting, setLocalSorting] = useState<SortingState>([]);
+  const sorting = controlledSorting?.state ?? localSorting;
+  const onSortingChange: OnChangeFn<SortingState> = (updater) => {
+    const next = resolveUpdater(updater, sorting);
+    if (controlledSorting) controlledSorting.onChange(next);
+    else setLocalSorting(next);
+  };
   const table = useReactTable({
     data,
     columns,
     state: { sorting },
-    onSortingChange: setSorting,
+    onSortingChange,
+    manualSorting: Boolean(controlledSorting),
     getCoreRowModel: getCoreRowModel(),
     getSortedRowModel: getSortedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
+    getPaginationRowModel: controlledPagination ? undefined : getPaginationRowModel(),
     initialState: { pagination: { pageSize } },
   });
+
+  const showPagination = controlledPagination
+    ? controlledPagination.pageCount > 1
+    : data.length > pageSize;
+  const displayedPage = controlledPagination?.page ?? table.getState().pagination.pageIndex + 1;
+  const displayedPageCount = controlledPagination?.pageCount ?? table.getPageCount();
 
   return (
     <div className={cn("overflow-hidden rounded-2xl border border-slate-200 bg-white", className)}>
@@ -88,17 +121,26 @@ export function DataTable<TData>({
         </table>
       </div>
 
-      {data.length > pageSize ? (
+      {showPagination ? (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
           <span>
-            صفحة {table.getState().pagination.pageIndex + 1} من {table.getPageCount()}
+            صفحة {displayedPage} من {displayedPageCount}
+            {controlledPagination ? ` · ${controlledPagination.total} مهمة` : ""}
           </span>
           <div className="flex items-center gap-2" dir="ltr">
             <button
               aria-label="الصفحة السابقة"
               className="focus-ring rounded-lg border border-slate-200 p-2 text-slate-600 disabled:cursor-not-allowed disabled:opacity-35"
-              disabled={!table.getCanPreviousPage()}
-              onClick={() => table.previousPage()}
+              disabled={controlledPagination
+                ? controlledPagination.page <= 1
+                : !table.getCanPreviousPage()}
+              onClick={() => {
+                if (controlledPagination) {
+                  controlledPagination.onPageChange(controlledPagination.page - 1);
+                } else {
+                  table.previousPage();
+                }
+              }}
               type="button"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -106,8 +148,16 @@ export function DataTable<TData>({
             <button
               aria-label="الصفحة التالية"
               className="focus-ring rounded-lg border border-slate-200 p-2 text-slate-600 disabled:cursor-not-allowed disabled:opacity-35"
-              disabled={!table.getCanNextPage()}
-              onClick={() => table.nextPage()}
+              disabled={controlledPagination
+                ? controlledPagination.page >= controlledPagination.pageCount
+                : !table.getCanNextPage()}
+              onClick={() => {
+                if (controlledPagination) {
+                  controlledPagination.onPageChange(controlledPagination.page + 1);
+                } else {
+                  table.nextPage();
+                }
+              }}
               type="button"
             >
               <ChevronRight className="h-4 w-4" />
