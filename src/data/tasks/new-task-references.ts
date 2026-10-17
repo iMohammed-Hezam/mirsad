@@ -26,10 +26,15 @@ export type NewTaskAssigneeScope = "department" | "all-active";
 export interface NewTaskAssigneeQuery {
   departmentId: string;
   scope: NewTaskAssigneeScope;
+  preservedProfileIds?: readonly string[];
 }
 
 export interface NewTaskReferenceRepository {
-  listEligibleGoals(departmentId: string, preferredGoalId?: string): Promise<Goal[]>;
+  listEligibleGoals(
+    departmentId: string,
+    preferredGoalId?: string,
+    preservePreferredGoal?: boolean,
+  ): Promise<Goal[]>;
   listAssignableUsers(query: NewTaskAssigneeQuery): Promise<User[]>;
 }
 
@@ -94,7 +99,11 @@ export class SupabaseNewTaskReferenceRepository
 implements NewTaskReferenceRepository {
   constructor(private readonly client: MirsadSupabaseClient) {}
 
-  async listEligibleGoals(departmentId: string, preferredGoalId?: string): Promise<Goal[]> {
+  async listEligibleGoals(
+    departmentId: string,
+    preferredGoalId?: string,
+    preservePreferredGoal = false,
+  ): Promise<Goal[]> {
     const safeDepartmentId = validateFilterId(departmentId);
     const result = await this.client
       .from("goals")
@@ -112,16 +121,19 @@ implements NewTaskReferenceRepository {
     }
 
     const safePreferredGoalId = validateFilterId(preferredGoalId);
-    const preferredResult = await this.client
+    let preferredQuery = this.client
       .from("goals")
       .select("*")
-      .eq("id", safePreferredGoalId)
-      .eq("department_id", safeDepartmentId)
-      .eq("approval_status", "approved")
-      .is("deleted_at", null)
-      .is("archived_at", null)
-      .neq("status", "cancelled")
-      .maybeSingle();
+      .eq("id", safePreferredGoalId);
+    if (!preservePreferredGoal) {
+      preferredQuery = preferredQuery
+        .eq("department_id", safeDepartmentId)
+        .eq("approval_status", "approved")
+        .is("deleted_at", null)
+        .is("archived_at", null)
+        .neq("status", "cancelled");
+    }
+    const preferredResult = await preferredQuery.maybeSingle();
     if (preferredResult.error) {
       throw readError("load-new-task-preferred-goal", preferredResult.error);
     }
@@ -133,6 +145,9 @@ implements NewTaskReferenceRepository {
 
   async listAssignableUsers(query: NewTaskAssigneeQuery): Promise<User[]> {
     const safeDepartmentId = validateFilterId(query.departmentId);
+    const preservedProfileIds = [...new Set(query.preservedProfileIds ?? [])]
+      .map(validateFilterId)
+      .slice(0, MAX_NEW_TASK_ASSIGNEE_REFERENCES);
     let profileRows: ProfileRow[];
     let membershipRows: ProfileDepartmentRow[];
 
@@ -148,6 +163,22 @@ implements NewTaskReferenceRepository {
         "load-new-task-assignee-profiles",
         profilesResult,
       );
+      const missingPreservedIds = preservedProfileIds.filter(
+        (id) => !profileRows.some((row) => row.id === id),
+      );
+      if (missingPreservedIds.length > 0) {
+        const preservedProfilesResult = await this.client
+          .from("profiles")
+          .select("*")
+          .in("id", missingPreservedIds);
+        profileRows = [
+          ...profileRows,
+          ...requireRows<ProfileRow>(
+            "load-new-task-preserved-assignees",
+            preservedProfilesResult,
+          ),
+        ];
+      }
       const profileIds = profileRows.map((row) => row.id);
       if (profileIds.length === 0) return [];
       const membershipsResult = await this.client
@@ -160,11 +191,15 @@ implements NewTaskReferenceRepository {
         membershipsResult,
       );
     } else {
-      const membershipsResult = await this.client
+      let membershipsQuery = this.client
         .from("profile_departments")
-        .select("*")
-        .eq("department_id", safeDepartmentId)
-        .order("created_at");
+        .select("*");
+      membershipsQuery = preservedProfileIds.length > 0
+        ? membershipsQuery.or(
+            `department_id.eq.${safeDepartmentId},profile_id.in.(${preservedProfileIds.join(",")})`,
+          )
+        : membershipsQuery.eq("department_id", safeDepartmentId);
+      const membershipsResult = await membershipsQuery.order("created_at");
       membershipRows = requireRows<ProfileDepartmentRow>(
         "load-new-task-assignee-memberships",
         membershipsResult,
@@ -188,10 +223,26 @@ implements NewTaskReferenceRepository {
         "load-new-task-assignee-profiles",
         await profilesQuery,
       );
+      const missingPreservedIds = preservedProfileIds.filter(
+        (id) => !profileRows.some((row) => row.id === id),
+      );
+      if (missingPreservedIds.length > 0) {
+        const preservedProfilesResult = await this.client
+          .from("profiles")
+          .select("*")
+          .in("id", missingPreservedIds);
+        profileRows = [
+          ...profileRows,
+          ...requireRows<ProfileRow>(
+            "load-new-task-preserved-assignees",
+            preservedProfilesResult,
+          ),
+        ];
+      }
     }
 
     const memberships = membershipsByProfile(membershipRows);
-    return profileRows
+    return [...new Map(profileRows.map((row) => [row.id, row])).values()]
       .map((row) => mapProfileRow(row, memberships.get(row.id)))
       .sort((left, right) => compareArabic(left.fullName, right.fullName));
   }
@@ -201,8 +252,13 @@ export class MockNewTaskReferenceRepository
 implements NewTaskReferenceRepository {
   constructor(private readonly options: MockNewTaskReferenceRepositoryOptions) {}
 
-  async listEligibleGoals(departmentId: string, preferredGoalId?: string): Promise<Goal[]> {
-    const eligible = source(this.options.goals)
+  async listEligibleGoals(
+    departmentId: string,
+    preferredGoalId?: string,
+    preservePreferredGoal = false,
+  ): Promise<Goal[]> {
+    const goals = source(this.options.goals);
+    const eligible = goals
       .filter(
         (goal) =>
           goal.departmentId === departmentId &&
@@ -214,7 +270,7 @@ implements NewTaskReferenceRepository {
       .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
     const bounded = eligible.slice(0, MAX_NEW_TASK_GOAL_REFERENCES);
     const preferred = preferredGoalId
-      ? eligible.find((goal) => goal.id === preferredGoalId)
+      ? (preservePreferredGoal ? goals : eligible).find((goal) => goal.id === preferredGoalId)
       : undefined;
     return preferred && !bounded.some((goal) => goal.id === preferred.id)
       ? [preferred, ...bounded]
@@ -222,7 +278,9 @@ implements NewTaskReferenceRepository {
   }
 
   async listAssignableUsers(query: NewTaskAssigneeQuery): Promise<User[]> {
-    return source(this.options.users)
+    const preservedIds = new Set(query.preservedProfileIds ?? []);
+    const users = source(this.options.users);
+    const eligible = users
       .filter(
         (user) =>
           user.isActive &&
@@ -231,6 +289,9 @@ implements NewTaskReferenceRepository {
       )
       .sort((left, right) => compareArabic(left.fullName, right.fullName))
       .slice(0, MAX_NEW_TASK_ASSIGNEE_REFERENCES);
+    const preserved = users.filter((user) => preservedIds.has(user.id));
+    return [...new Map([...preserved, ...eligible].map((user) => [user.id, user])).values()]
+      .sort((left, right) => compareArabic(left.fullName, right.fullName));
   }
 }
 
@@ -277,14 +338,24 @@ implements NewTaskReferenceRepository {
     return request;
   }
 
-  listEligibleGoals(departmentId: string, preferredGoalId?: string): Promise<Goal[]> {
-    return this.run(`goals:${departmentId}:${preferredGoalId ?? "none"}`, () =>
-      this.sourceRepository.listEligibleGoals(departmentId, preferredGoalId),
+  listEligibleGoals(
+    departmentId: string,
+    preferredGoalId?: string,
+    preservePreferredGoal = false,
+  ): Promise<Goal[]> {
+    return this.run(
+      `goals:${departmentId}:${preferredGoalId ?? "none"}:${preservePreferredGoal ? "preserve" : "eligible"}`,
+      () => this.sourceRepository.listEligibleGoals(
+        departmentId,
+        preferredGoalId,
+        preservePreferredGoal,
+      ),
     );
   }
 
   listAssignableUsers(query: NewTaskAssigneeQuery): Promise<User[]> {
-    return this.run(`assignees:${query.scope}:${query.departmentId}`, () =>
+    const preservedProfileIds = [...new Set(query.preservedProfileIds ?? [])].sort();
+    return this.run(`assignees:${query.scope}:${query.departmentId}:${preservedProfileIds.join(",")}`, () =>
       this.sourceRepository.listAssignableUsers(query),
     );
   }

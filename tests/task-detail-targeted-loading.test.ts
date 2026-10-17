@@ -9,6 +9,7 @@ import {
 import {
   isDirectTargetedTaskDetailRoute,
   isTargetedNewTaskRoute,
+  isTargetedTaskEditRoute,
   shouldRunLegacySnapshot,
 } from "../src/data/providers/snapshot-route-policy";
 import type { Goal } from "../src/types";
@@ -79,9 +80,10 @@ test("only exact direct task IDs are classified as targeted detail routes", () =
   assert.equal(isDirectTargetedTaskDetailRoute("/tasks/new"), false);
   assert.equal(isTargetedNewTaskRoute("/tasks/new"), true);
   assert.equal(isDirectTargetedTaskDetailRoute("/tasks/task-a/edit"), false);
+  assert.equal(isTargetedTaskEditRoute("/tasks/task-a/edit"), true);
   for (const trigger of ["initial", "poll", "focus", "reminder"] as const) {
     assert.equal(shouldRunLegacySnapshot("/tasks/task-a", trigger), false);
-    assert.equal(shouldRunLegacySnapshot("/tasks/task-a/edit", trigger), true);
+    assert.equal(shouldRunLegacySnapshot("/tasks/task-a/edit", trigger), false);
     assert.equal(shouldRunLegacySnapshot("/tasks/new", trigger), false);
   }
 });
@@ -113,8 +115,8 @@ test("critical task and assignee reads stay exact and parallel", () => {
     taskRepositorySource.indexOf("async listTaskChildren"),
   );
   assert.match(detailCore, /Promise\.all/);
-  assert.match(detailCore, /\.from\("tasks"\)[\s\S]*?\.eq\("id", taskId\)/);
-  assert.match(detailCore, /\.from\("task_assignees"\)[\s\S]*?\.eq\("task_id", taskId\)/);
+  assert.match(detailCore, /\.from\("tasks"\)[\s\S]*?\.eq\("id", safeTaskId\)/);
+  assert.match(detailCore, /\.from\("task_assignees"\)[\s\S]*?\.eq\("task_id", safeTaskId\)/);
   assert.doesNotMatch(detailCore, /count:\s*"exact"|\.range\(/);
 });
 

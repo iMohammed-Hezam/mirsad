@@ -166,7 +166,10 @@ export interface TaskReadMetric {
     | "task-list-page"
     | "task-list-assignees"
     | "task-list-goals"
-    | "task-list-ready";
+    | "task-list-ready"
+    | "task-detail-task"
+    | "task-detail-assignees"
+    | "task-detail-ready";
   durationMs: number;
   rowCount: number;
   probeRowCount?: number;
@@ -558,24 +561,60 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
   }
 
   async getTaskDetailCore(taskId: string): Promise<TaskDetailCore> {
-    const [taskResult, assigneeResult] = await Promise.all([
-      this.client
+    const safeTaskId = safeFilterId(taskId);
+    const startedAt = Date.now();
+    const loadTask = async () => {
+      const operationStartedAt = Date.now();
+      const result = await this.client
         .from("tasks")
         .select(TASK_DETAIL_COLUMNS)
-        .eq("id", taskId)
+        .eq("id", safeTaskId)
         .is("deleted_at", null)
-        .maybeSingle(),
-      this.client.from("task_assignees").select("task_id,profile_id").eq("task_id", taskId),
+        .maybeSingle();
+      this.emitMetric({
+        operation: "task-detail-task",
+        durationMs: elapsedMs(operationStartedAt),
+        rowCount: result.data ? 1 : 0,
+        success: !result.error,
+        ...(result.error?.code ? { errorCode: result.error.code } : {}),
+      });
+      return result;
+    };
+    const loadAssignees = async () => {
+      const operationStartedAt = Date.now();
+      const result = await this.client
+        .from("task_assignees")
+        .select("task_id,profile_id")
+        .eq("task_id", safeTaskId);
+      this.emitMetric({
+        operation: "task-detail-assignees",
+        durationMs: elapsedMs(operationStartedAt),
+        rowCount: result.data?.length ?? 0,
+        success: !result.error,
+        ...(result.error?.code ? { errorCode: result.error.code } : {}),
+      });
+      return result;
+    };
+    const [taskResult, assigneeResult] = await Promise.all([
+      loadTask(),
+      loadAssignees(),
     ]);
     if (taskResult.error) throw readError("load-task-detail-core", taskResult.error);
     if (!taskResult.data) throw new SupabaseNotFoundError("load-task-detail-core", "المهمة");
     const assignees = requireRows("load-task-detail-assignees", assigneeResult);
-    return {
+    const detail = {
       task: mapTaskRow(
         taskResult.data as unknown as TaskRow,
         assignees.map((row) => row.profile_id),
       ),
     };
+    this.emitMetric({
+      operation: "task-detail-ready",
+      durationMs: elapsedMs(startedAt),
+      rowCount: 1 + assignees.length,
+      success: true,
+    });
+    return detail;
   }
 
   async listTaskChildren(query: TaskChildrenQuery): Promise<TaskChildrenPage> {

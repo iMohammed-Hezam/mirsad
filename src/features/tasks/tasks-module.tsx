@@ -1125,24 +1125,34 @@ function TaskDelegationPanel({
   );
 }
 
-export function TaskFormPage({ taskId }: { taskId?: string }) {
+export function TaskFormPage({
+  taskId,
+  targetedTask,
+}: {
+  taskId?: string;
+  targetedTask?: Task;
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const {
     currentUser,
-    users: workspaceUsers,
-    allTasks,
-    goals: workspaceGoals,
     departments: workspaceDepartments,
     settings,
-    getAssignableUsers,
     createTask,
     updateTask,
     submitCrossDepartmentTask,
     activateReturnedTask,
   } = useData();
-  const existing = taskId ? allTasks.find((task) => task.id === taskId) : undefined;
+  const existing = taskId ? targetedTask : undefined;
   const targetedNewTask = !taskId;
+  const targetedEditTask = Boolean(taskId && existing);
+  const canEditExistingTask = Boolean(
+    existing && (
+      canEditTask(currentUser, existing) ||
+      canActivateReturnedTask(currentUser, existing)
+    ),
+  );
+  const targetedTaskForm = targetedNewTask || (targetedEditTask && canEditExistingTask);
   const queryGoal = searchParams.get("goal") ?? "";
   const today = toISODate(new Date());
   const defaultDepartment = existing?.departmentId ?? currentUser?.departmentId ?? workspaceDepartments.find((item) => item.isActive)?.id ?? "";
@@ -1185,11 +1195,13 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       canSupervisorRouteDirectly(settings, currentUser, executingDepartmentId),
   );
   const targetedReferences = useTargetedNewTaskReferences({
-    enabled: targetedNewTask,
+    enabled: targetedTaskForm,
     departmentId,
     executingDepartmentId: directRoutingAllowed ? executingDepartmentId : undefined,
-    includeWorkspaceReferences: targetedNewTask,
-    preferredGoalId: targetedNewTask ? queryGoal || undefined : undefined,
+    includeWorkspaceReferences: targetedTaskForm,
+    preferredGoalId: existing?.goalId ?? (queryGoal || undefined),
+    preservePreferredGoal: targetedEditTask,
+    preservedAssigneeIds: existing?.assigneeIds,
   });
   const targetedFormStartedAtRef = useRef(
     typeof performance === "undefined" ? 0 : performance.now(),
@@ -1201,44 +1213,35 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
     currentUser?.role === "department_supervisor" && (!isEdit || returnedForInternalSetup),
   );
 
-  const departments = targetedNewTask
-    ? targetedReferences.departments.data ?? []
-    : workspaceDepartments;
-  const goals = targetedNewTask
-    ? targetedReferences.goals.data ?? []
-    : workspaceGoals;
+  const departments = targetedReferences.departments.data ?? workspaceDepartments;
+  const goals = targetedReferences.goals.data ?? [];
   const preservedAssigneeIds = useMemo(
-    () => existing?.departmentId === departmentId ? existing.assigneeIds : [],
-    [departmentId, existing],
+    () => existing?.assigneeIds ?? [],
+    [existing],
   );
   const assignableUsers = useMemo(
-    () => targetedNewTask
-      ? targetedReferences.assignees.data ?? []
-      : getAssignableUsers(departmentId, preservedAssigneeIds),
-    [
-      departmentId,
-      getAssignableUsers,
-      preservedAssigneeIds,
-      targetedNewTask,
-      targetedReferences.assignees.data,
-    ],
+    () => targetedReferences.assignees.data ?? [],
+    [targetedReferences.assignees.data],
+  );
+  const unresolvedCurrentAssigneeIds = preservedAssigneeIds.filter(
+    (id) => !assignableUsers.some((user) => user.id === id),
   );
   const departmentGoals = goals.filter((goal) =>
-    goal.departmentId === departmentId &&
-    goal.approvalStatus === "approved" &&
-    !goal.deletedAt &&
-    !goal.archivedAt &&
-    goal.status !== "cancelled"
+    goal.id === existing?.goalId || (
+      goal.departmentId === departmentId &&
+      goal.approvalStatus === "approved" &&
+      !goal.deletedAt &&
+      !goal.archivedAt &&
+      goal.status !== "cancelled"
+    )
   );
-  const users = targetedNewTask
-    ? Array.from(
-        new Map([
-          ...(targetedReferences.assignees.data ?? []),
-          ...(targetedReferences.targetDepartmentUsers.data ?? []),
-          ...(currentUser ? [currentUser] : []),
-        ].map((user) => [user.id, user])).values(),
-      )
-    : workspaceUsers;
+  const users = Array.from(
+    new Map([
+      ...(targetedReferences.assignees.data ?? []),
+      ...(targetedReferences.targetDepartmentUsers.data ?? []),
+      ...(currentUser ? [currentUser] : []),
+    ].map((user) => [user.id, user])).values(),
+  );
   const assignmentUsers = Array.from(
     new Map([...assignableUsers, ...users].map((user) => [user.id, user])).values(),
   );
@@ -1260,15 +1263,17 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       user.role === "department_supervisor" &&
       user.departmentIds.includes(executingDepartmentId ?? ""),
   );
-  const targetedDepartmentsPending = targetedNewTask &&
+  const targetedDepartmentsPending = targetedTaskForm &&
     targetedReferences.departments.status !== "loaded";
-  const targetedAssigneesPending = targetedNewTask &&
-    targetedReferences.assignees.status !== "loaded";
-  const targetedBootstrapError = targetedNewTask
-    ? targetedReferences.departments.error ?? targetedReferences.assignees.error
+  const targetedAssigneesPending = targetedTaskForm &&
+    !["loaded", "error"].includes(targetedReferences.assignees.status);
+  const targetedBootstrapError = targetedTaskForm
+    ? targetedReferences.departments.error ?? (
+        targetedNewTask ? targetedReferences.assignees.error : null
+      )
     : null;
   const targetDepartmentReferencesBlocking = Boolean(
-    targetedNewTask &&
+    targetedTaskForm &&
       guidedAssignment &&
       executionMode === "supervisor" &&
       directRoutingAllowed &&
@@ -1283,13 +1288,13 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   );
   useEffect(() => {
     if (
-      !targetedNewTask ||
+      !targetedTaskForm ||
       targetedFormReadyLoggedRef.current ||
       targetedSubmitBlocked
     ) return;
     targetedFormReadyLoggedRef.current = true;
-    console.info("[new-task-form]", JSON.stringify({
-      activeRoute: "/tasks/new",
+    console.info(targetedNewTask ? "[new-task-form]" : "[task-edit-form]", JSON.stringify({
+      activeRoute: targetedNewTask ? "/tasks/new" : "/tasks/:id/edit",
       operation: "form-ready",
       durationMs: Math.max(
         0,
@@ -1297,7 +1302,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       ),
       success: true,
     }));
-  }, [targetedNewTask, targetedSubmitBlocked]);
+  }, [targetedNewTask, targetedSubmitBlocked, targetedTaskForm]);
   useEffect(() => {
     if (!guidedAssignment || !currentUser) return;
     const nextAssignees = executionMode === "self"
@@ -1310,12 +1315,15 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
 
   useEffect(() => {
     if (guidedAssignment) return;
-    const availableIds = new Set(assignableUsers.map((user) => user.id));
+    const availableIds = new Set([
+      ...assignableUsers.map((user) => user.id),
+      ...preservedAssigneeIds,
+    ]);
     const next = assigneeIds.filter((id) => availableIds.has(id));
     if (next.length !== assigneeIds.length) {
       setValue("assigneeIds", next, { shouldDirty: true, shouldValidate: true });
     }
-  }, [assignableUsers, assigneeIds, guidedAssignment, setValue]);
+  }, [assignableUsers, assigneeIds, guidedAssignment, preservedAssigneeIds, setValue]);
 
   useEffect(() => {
     if ((!settings.taskTimerEnabled || !hasTimerEligibleAssignee) && timerEnabled) {
@@ -1324,11 +1332,9 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   }, [hasTimerEligibleAssignee, setValue, settings.taskTimerEnabled, timerEnabled]);
 
   if (taskId && !existing) return <MissingTask />;
-  if (
-    existing &&
-    !canEditTask(currentUser, existing) &&
-    !canActivateReturnedTask(currentUser, existing)
-  ) return <Card><CardContent className="py-16 text-center text-sm text-slate-500">ليس لديك صلاحية تعديل هذه المهمة.</CardContent></Card>;
+  if (existing && !canEditExistingTask) {
+    return <Card><CardContent className="py-16 text-center text-sm text-slate-500">ليس لديك صلاحية تعديل هذه المهمة.</CardContent></Card>;
+  }
 
   async function submit(values: TaskFormValues) {
     if (targetedSubmitBlocked) {
@@ -1382,11 +1388,11 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
           executionMode: values.executionMode === "self" ? "self" : "employee",
           timerEnabled: payload.timerEnabled,
           estimatedMinutes: payload.estimatedMinutes,
-        });
+        }, existing);
         toast.success("تم تجهيز المهمة للتنفيذ داخل القسم");
         router.push(`/tasks/${existing.id}`);
       } else if (existing) {
-        await updateTask(existing.id, payload);
+        await updateTask(existing.id, payload, existing);
         toast.success("تم تحديث المهمة بنجاح");
         router.push(`/tasks/${existing.id}`);
       } else if (guidedAssignment && values.executionMode === "supervisor") {
@@ -1422,7 +1428,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
     setValue("assigneeIds", next, { shouldValidate: true, shouldDirty: true });
   }
 
-  if (targetedNewTask && (targetedDepartmentsPending || targetedAssigneesPending)) {
+  if (targetedTaskForm && (targetedDepartmentsPending || targetedAssigneesPending)) {
     return (
       <Card>
         <CardContent className="py-16 text-center text-sm text-slate-500">
@@ -1487,15 +1493,18 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                 {currentUser?.role === "department_supervisor" ? <input type="hidden" {...register("departmentId")} /> : null}
               </FormField>
               <FormField label="الهدف المرتبط" hint="اختياري — يمكن إنشاء مهمة مستقلة.">
-                <Select {...register("goalId")} disabled={targetedNewTask && targetedReferences.goals.status !== "loaded"}>
+                <Select {...register("goalId")} disabled={targetedReferences.goals.status === "loading"}>
                   <option value="">
-                    {targetedNewTask && targetedReferences.goals.status === "loading"
+                    {targetedReferences.goals.status === "loading"
                       ? "جارٍ تحميل الأهداف..."
                       : "مهمة مستقلة"}
                   </option>
+                  {existing?.goalId && !departmentGoals.some((goal) => goal.id === existing.goalId) ? (
+                    <option value={existing.goalId}>الهدف الحالي — التفاصيل غير متاحة</option>
+                  ) : null}
                   {departmentGoals.map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
                 </Select>
-                {targetedNewTask && targetedReferences.goals.status === "error" ? (
+                {targetedReferences.goals.status === "error" ? (
                   <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
                     <span>تعذر تحميل الأهداف الاختيارية. يمكنك إنشاء مهمة مستقلة.</span>
                     <Button type="button" size="sm" variant="outline" onClick={targetedReferences.goals.reload}>إعادة المحاولة</Button>
@@ -1549,16 +1558,16 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                         </FormField>
                       ) : (
                         <div className={`rounded-xl border p-3 text-xs leading-6 ${directRoutingAllowed ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
-                          {targetedNewTask && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "loading"
+                          {targetedTaskForm && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "loading"
                             ? "جارٍ تحميل مشرفي القسم المنفذ..."
-                            : targetedNewTask && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "error"
+                            : targetedTaskForm && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "error"
                               ? "تعذر تحميل مشرفي القسم المنفذ. أعد المحاولة قبل الحفظ."
                           : directRoutingAllowed
                             ? targetSupervisors.length === 1
                               ? `ستصل المهمة مباشرة إلى ${targetSupervisors[0]?.fullName} وفق سياسة النظام.`
                               : "لا يوجد مشرف فعال في القسم المختار."
                             : "بعد الحفظ ستصل المهمة إلى الإدارة لتحديد جهة التنفيذ والمشرف المستلم."}
-                          {targetedNewTask && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "error" ? (
+                          {targetedTaskForm && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "error" ? (
                             <Button className="mt-2" type="button" size="sm" variant="outline" onClick={targetedReferences.targetDepartmentUsers.reload}>
                               إعادة تحميل المشرفين
                             </Button>
@@ -1610,6 +1619,14 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                     : "يعرض النظام الموظفين والمشرفين المنتمين إلى قسم المهمة فقط."
                   : "مدير النظام يستطيع الإسناد إلى أي موظف أو مشرف نشط."}
               >
+                {targetedReferences.assignees.status === "error" ? (
+                  <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <span>تعذر تحميل قائمة الإسناد. بقي المسؤولون الحاليون محفوظين، ويمكنك إعادة المحاولة.</span>
+                    <Button type="button" size="sm" variant="outline" onClick={targetedReferences.assignees.reload}>
+                      إعادة المحاولة
+                    </Button>
+                  </div>
+                ) : null}
                 <div className="grid max-h-72 gap-2 overflow-y-auto rounded-xl border border-slate-200 p-3 sm:grid-cols-2">
                   {assignableUsers.map((user) => {
                     const belongsToTaskDepartment = user.departmentIds.includes(departmentId);
@@ -1628,7 +1645,17 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                     />
                     );
                   })}
-                  {assignableUsers.length === 0 ? <p className="col-span-2 py-4 text-center text-xs text-slate-400">لا يوجد موظفون أو مشرفون نشطون ضمن نطاق الإسناد الحالي.</p> : null}
+                  {unresolvedCurrentAssigneeIds.map((userId, index) => (
+                    <Checkbox
+                      key={userId}
+                      checked={assigneeIds.includes(userId)}
+                      onChange={(event) => toggleAssignee(userId, event.target.checked)}
+                      label={`مسؤول حالي ${index + 1}`}
+                      description="تعذر تحميل بيانات الحساب؛ يبقى الإسناد محفوظًا ما لم تزله."
+                      className="border border-amber-100 bg-amber-50/60 p-2"
+                    />
+                  ))}
+                  {assignableUsers.length === 0 && unresolvedCurrentAssigneeIds.length === 0 ? <p className="col-span-2 py-4 text-center text-xs text-slate-400">لا يوجد موظفون أو مشرفون نشطون ضمن نطاق الإسناد الحالي.</p> : null}
                 </div>
               </FormField> : null}
             </CardContent>

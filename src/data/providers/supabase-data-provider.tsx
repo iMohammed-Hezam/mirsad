@@ -118,6 +118,7 @@ import {
   isExactTargetedTaskListRoute,
   isDirectTargetedTaskDetailRoute,
   isTargetedNewTaskRoute,
+  isTargetedTaskEditRoute,
   shouldRunLegacySnapshot,
   type LegacySnapshotTrigger,
 } from "./snapshot-route-policy";
@@ -988,8 +989,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const exactTargetedTaskListRoute = isExactTargetedTaskListRoute(pathname);
   const directTargetedTaskDetailRoute = isDirectTargetedTaskDetailRoute(pathname);
   const targetedNewTaskRoute = isTargetedNewTaskRoute(pathname);
+  const targetedTaskEditRoute = isTargetedTaskEditRoute(pathname);
   const suppressLegacyTaskSnapshot =
-    exactTargetedTaskListRoute || directTargetedTaskDetailRoute || targetedNewTaskRoute;
+    exactTargetedTaskListRoute ||
+    directTargetedTaskDetailRoute ||
+    targetedNewTaskRoute ||
+    targetedTaskEditRoute;
 
   useEffect(() => {
     const authUser = authUserRef.current;
@@ -1925,9 +1930,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }
 
-  async function updateTask(id: string, input: UpdateTaskInput) {
+  async function updateTask(id: string, input: UpdateTaskInput, targetedTask?: Task) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
+    const existing = resolveTaskActionTarget(id, allTasks, targetedTask);
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
     return mutateWithTargetedTaskActivity(
       id,
@@ -2195,13 +2200,20 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function resubmitEmployeeTask(id: string, input: SubmitEmployeeTaskInput) {
+  async function resubmitEmployeeTask(
+    id: string,
+    input: SubmitEmployeeTaskInput,
+    targetedTask?: Task,
+  ) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
+    const existing = resolveTaskActionTarget(id, allTasks, targetedTask);
     if (!existing || !canEditOwnTaskSubmission(actor, existing)) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().resubmitEmployeeTask(id, input));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().resubmitEmployeeTask(id, input),
+      reconcileTaskMutation,
+    );
   }
 
   async function reviewTaskApproval(id: string, input: ReviewTaskApprovalInput) {
@@ -2239,13 +2251,21 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function activateReturnedTask(id: string, input: ActivateReturnedTaskInput) {
+  async function activateReturnedTask(
+    id: string,
+    input: ActivateReturnedTaskInput,
+    targetedTask?: Task,
+  ) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
+    const existing = resolveTaskActionTarget(id, allTasks, targetedTask);
     if (!existing || !canActivateReturnedTask(actor, existing)) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().activateReturnedTask(id, input));
+    return mutateWithTargetedTaskActivity(
+      id,
+      () => requireAdapter().activateReturnedTask(id, input),
+      reconcileTaskMutation,
+    );
   }
 
   async function createUser(input: CreateUserInput) {

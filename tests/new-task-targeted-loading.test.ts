@@ -9,6 +9,7 @@ import {
 } from "../src/data/tasks";
 import {
   isTargetedNewTaskRoute,
+  isTargetedTaskEditRoute,
   shouldRunLegacySnapshot,
 } from "../src/data/providers/snapshot-route-policy";
 import type { Goal, User } from "../src/types";
@@ -96,21 +97,23 @@ function user(id: string, departmentIds: string[], isActive = true): User {
   };
 }
 
-test("only exact /tasks/new suppresses legacy Snapshot lifecycle", () => {
+test("exact new and edit routes suppress their legacy Snapshot lifecycle", () => {
   assert.equal(isTargetedNewTaskRoute("/tasks/new"), true);
   assert.equal(isTargetedNewTaskRoute("/tasks/task-a/edit"), false);
+  assert.equal(isTargetedTaskEditRoute("/tasks/task-a/edit"), true);
   for (const trigger of ["initial", "poll", "focus", "reminder"] as const) {
     assert.equal(shouldRunLegacySnapshot("/tasks/new", trigger), false, trigger);
-    assert.equal(shouldRunLegacySnapshot("/tasks/task-a/edit", trigger), true, trigger);
+    assert.equal(shouldRunLegacySnapshot("/tasks/task-a/edit", trigger), false, trigger);
   }
   assert.equal(shouldRunLegacySnapshot("/tasks/new", "mutation"), true);
 });
 
-test("provider suppression includes new task without changing edit", () => {
+test("provider suppression includes both new and exact edit routes", () => {
   assert.match(providerSource, /const targetedNewTaskRoute = isTargetedNewTaskRoute\(pathname\)/);
+  assert.match(providerSource, /const targetedTaskEditRoute = isTargetedTaskEditRoute\(pathname\)/);
   assert.match(
     providerSource,
-    /exactTargetedTaskListRoute \|\| directTargetedTaskDetailRoute \|\| targetedNewTaskRoute/,
+    /exactTargetedTaskListRoute \|\|[\s\S]*?directTargetedTaskDetailRoute \|\|[\s\S]*?targetedNewTaskRoute \|\|[\s\S]*?targetedTaskEditRoute/,
   );
   assert.match(providerSource, /window\.setInterval\(refreshInBackground, 30_000\)/);
 });
@@ -142,10 +145,12 @@ test("targeted form uses query-keyed sections and no polling or Snapshot refresh
 test("workspace and employee new-task forms consume targeted references", () => {
   assert.match(taskFormSource, /const targetedNewTask = !taskId/);
   assert.match(taskFormSource, /useTargetedNewTaskReferences\(\{/);
-  assert.match(taskFormSource, /const existing = taskId \? allTasks\.find/);
+  assert.match(taskFormSource, /const existing = taskId \? targetedTask : undefined/);
   assert.match(taskFormSource, /targetedReferences\.departments\.data/);
   assert.match(taskFormSource, /targetedReferences\.assignees\.data/);
-  assert.match(taskFormSource, /preferredGoalId: targetedNewTask \? queryGoal \|\| undefined/);
+  assert.match(taskFormSource, /preferredGoalId: existing\?\.goalId \?\? \(queryGoal \|\| undefined\)/);
+  assert.match(taskFormSource, /preservePreferredGoal: targetedEditTask/);
+  assert.match(taskFormSource, /preservedAssigneeIds: existing\?\.assigneeIds/);
   assert.match(taskFormSource, /targetedReferences\.goals\.status === "error"/);
   assert.match(taskFormSource, /await createTask\(payload\)/);
   assert.doesNotMatch(taskFormSource, /refreshSnapshot/);
@@ -155,6 +160,7 @@ test("workspace and employee new-task forms consume targeted references", () => 
     employeeFormSource.indexOf("function TaskRequestCard"),
   );
   assert.match(employeeFlow, /const targetedNewTask = !taskId/);
+  assert.match(employeeFlow, /const existing = taskId \? targetedTask : undefined/);
   assert.match(employeeFlow, /useTargetedNewTaskReferences\(\{/);
   assert.match(employeeFlow, /includeWorkspaceReferences: false/);
   assert.match(employeeFlow, /await submitEmployeeTask\(payload\)/);
