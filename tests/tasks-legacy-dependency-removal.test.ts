@@ -169,10 +169,10 @@ test("exact /tasks rendering and row actions no longer consume global Goals or T
   );
 });
 
-test("P2A-2D leaves legacy Full Snapshot execution unchanged", () => {
+test("P2A-2C keeps legacy Full Snapshot execution outside exact /tasks", () => {
   assert.match(
     providerSource,
-    /refreshSnapshot\(\{ background: true, recordError: true \}\)/,
+    /recordError:\s*true,[\s\S]*?trigger:\s*"initial"/,
   );
   assert.match(providerSource, /setInterval\(refreshInBackground, 30_000\)/);
   assert.match(providerSource, /window\.addEventListener\("focus", catchUpOnFocus\)/);

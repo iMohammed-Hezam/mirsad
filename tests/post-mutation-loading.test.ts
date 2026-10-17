@@ -80,7 +80,10 @@ test("generic mutate يطلب refreshSnapshot مرة واحدة للعمليات
 });
 
 test("التحديث الخلفي لا يشغل حالة التحميل العام", () => {
-  assert.match(backgroundFlow, /refreshSnapshot\(\{ background: true \}\)/);
+  assert.match(
+    backgroundFlow,
+    /refreshSnapshot\(\{ background: true, trigger: "poll" \}\)/,
+  );
   assert.doesNotMatch(backgroundFlow, /setSnapshotLoading/);
 });
 
@@ -117,7 +120,10 @@ test("التحديث الخلفي مع snapshot صالح لا يشغل الحا�
       isRefreshing: false,
     },
   );
-  assert.match(backgroundFlow, /refreshSnapshot\(\{ background: true \}\)/);
+  assert.match(
+    backgroundFlow,
+    /refreshSnapshot\(\{ background: true, trigger: "poll" \}\)/,
+  );
   assert.doesNotMatch(backgroundFlow, /setSnapshotLoading/);
 });
 

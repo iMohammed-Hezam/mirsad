@@ -102,7 +102,10 @@ test("polling يبقي Snapshot العام بينما التركيز يصالح 
     providerSource,
     /loadNotificationsForUser\(focusUserId, \{ background: true \}\)/,
   );
-  assert.match(providerSource, /void refreshSnapshot\(\)\.catch\(\(\) => undefined\)/);
+  assert.match(
+    providerSource,
+    /refreshSnapshot\(\{ background: true, trigger: "poll" \}\)/,
+  );
 });
 
 test("حدث الفتح المرتجع يضاف محليًا بصورة idempotent", () => {

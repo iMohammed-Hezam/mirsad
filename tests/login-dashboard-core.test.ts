@@ -142,7 +142,7 @@ test("P3A keeps a ready landing dashboard visible across background snapshot sta
   assert.equal(afterHydration.source, "dashboard-core");
   assert.match(providerSource, /const source: DataStore = currentSnapshot/);
   assert.match(providerSource, /: createCoreCompatibleStore\(/);
-  assert.match(providerSource, /refreshSnapshot\(\{ background: true, recordError: true \}\)/);
+  assert.match(providerSource, /recordError:\s*true,[\s\S]*?trigger:\s*"initial"/);
 });
 
 test("P3A legacy routes retain Full Snapshot while /tasks uses its targeted core gate", () => {
@@ -175,7 +175,10 @@ test("P3A legacy routes retain Full Snapshot while /tasks uses its targeted core
     status: "ready",
     error: null,
   });
-  assert.match(providerSource, /if \(isDashboardCoreRole\(authUser\.role\)\) return/);
+  assert.match(
+    providerSource,
+    /isDashboardCoreRole\(authUser\.role\) \|\|[\s\S]*?!shouldRunLegacySnapshot\(pathname, "initial"\)/,
+  );
 });
 
 test("P3A rejects previous-user core state before rendering data", () => {
@@ -239,7 +242,7 @@ test("P3A does not restart Core loading for same-user token refresh objects", ()
   );
   assert.match(
     providerSource,
-    /\}, \[authUserId, authUserRole, refreshSnapshot\]\);/,
+    /\}, \[authUserId, authUserRole, pathname, refreshSnapshot\]\);/,
   );
   assert.doesNotMatch(providerSource, /\}, \[auth\.user, loadDashboardCore\]\);/);
 });

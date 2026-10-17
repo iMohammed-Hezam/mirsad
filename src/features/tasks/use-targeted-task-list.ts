@@ -46,7 +46,10 @@ function logTaskReadMetric(metric: {
   hasNextPage?: boolean;
   errorCode?: string;
 }): void {
-  console.info("[task-list-read]", JSON.stringify(metric));
+  console.info("[task-list-read]", JSON.stringify({
+    activeRoute: typeof window === "undefined" ? "/tasks" : window.location.pathname,
+    ...metric,
+  }));
 }
 
 export function useTargetedTaskList(query: TaskListQuery) {

@@ -132,7 +132,7 @@ test("Core failure stays on preparation and retry targets Dashboard Core only", 
 test("notifications and Full Snapshot never participate in the fresh-login gate", () => {
   assert.doesNotMatch(loginSource, /notificationLoadStatus|notificationReady|fullSnapshotReady|isHydrated/);
   assert.match(providerSource, /void loadNotificationsForUser\(authUserId\)/);
-  assert.match(providerSource, /refreshSnapshot\(\{ background: true, recordError: true \}\)/);
+  assert.match(providerSource, /recordError:\s*true,[\s\S]*?trigger:\s*"initial"/);
   assert.match(appShellSource, /disabled=\{notificationPending\}/);
   assert.doesNotMatch(appShellSource, /disabled=\{!fullSnapshotReady\}/);
 });
