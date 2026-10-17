@@ -1862,12 +1862,19 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   async function archiveTask(id: string, targetedTask?: TaskListItem) {
     const actor = requireActor();
+    const usesTargetedTask = targetedTask?.id === id;
     const existing = resolveTaskActionTarget(
       id,
       allTasks,
       targetedTask,
     );
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    if (usesTargetedTask) {
+      return mutateWithLocalReconciliation(
+        () => requireAdapter().archiveTask(id),
+        reconcileTaskMutation,
+      );
+    }
     return mutate(() => requireAdapter().archiveTask(id));
   }
 

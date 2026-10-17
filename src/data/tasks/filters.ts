@@ -4,11 +4,20 @@ import type { Task } from "@/types";
 
 import type {
   TaskListItem,
+  TaskListPage,
   TaskListQuery,
   TaskListSortField,
   TaskPeriodFilter,
   TaskReadSortDirection,
 } from "./contracts";
+
+export function reconcileArchivedTaskListPage(
+  page: TaskListPage,
+  taskId: string,
+): TaskListPage {
+  const items = page.items.filter((task) => task.id !== taskId);
+  return items.length === page.items.length ? page : { ...page, items };
+}
 
 function isoDate(year: number, month: number, day: number): string {
   return new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);

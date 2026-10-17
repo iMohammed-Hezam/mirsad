@@ -394,9 +394,11 @@ function taskAccent(task: Task) {
 
 function TaskActions({
   task,
+  onArchived,
   onChanged,
 }: {
   task: TaskListItem;
+  onArchived?: (taskId: string) => void;
   onChanged?: () => void;
 }) {
   const { currentUser } = useData();
@@ -420,7 +422,31 @@ function TaskActions({
               {["completed", "not_completed"].includes(task.status) ? <RotateCcw className="h-4 w-4" /> : <Check className="h-4 w-4" />}
             </button>
             <Link aria-label="تعديل المهمة" className="focus-ring rounded-lg p-2 text-[#2F80ED] hover:bg-blue-50" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /></Link>
-            <button aria-label="أرشفة المهمة" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveTask(task); toast.success("تمت أرشفة المهمة"); onChanged?.(); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة"); } }} type="button"><Archive className="h-4 w-4" /></button>
+            <button
+              aria-label="أرشفة المهمة"
+              className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50"
+              onClick={async () => {
+                try {
+                  await archiveTask(task);
+                  if (onArchived) {
+                    try {
+                      onArchived(task.id);
+                    } catch {
+                      // The confirmed server archive remains successful even if
+                      // targeted list reconciliation cannot run locally.
+                    }
+                  } else {
+                    onChanged?.();
+                  }
+                  toast.success("تمت أرشفة المهمة");
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة");
+                }
+              }}
+              type="button"
+            >
+              <Archive className="h-4 w-4" />
+            </button>
           </>
         ) : null}
         {deletable ? (
@@ -441,7 +467,11 @@ function buildTaskColumns(
   departments: ReturnType<typeof useData>["departments"],
   users: ReturnType<typeof useData>["users"],
   goals: ReturnType<typeof useData>["goals"],
-  options: { serverManaged?: boolean; onChanged?: () => void } = {},
+  options: {
+    serverManaged?: boolean;
+    onArchived?: (taskId: string) => void;
+    onChanged?: () => void;
+  } = {},
 ): ColumnDef<TaskListItem, unknown>[] {
   return [
     {
@@ -473,7 +503,7 @@ function buildTaskColumns(
     { accessorKey: "priority", header: "الأولوية", cell: ({ row }) => <Badge variant={priorityVariant(row.original.priority)}>{TASK_PRIORITY_LABELS[row.original.priority]}</Badge> },
     { accessorKey: "status", header: "الحالة", cell: ({ row }) => row.original.approvalStatus === "pending" ? <TaskApprovalBadge status={row.original.approvalStatus} /> : <StatusBadge status={TASK_STATUS_LABELS[row.original.status]} /> },
     { accessorKey: "dueDate", header: "الاستحقاق", cell: ({ row }) => <div><p>{formatArabicDate(row.original.dueDate, "d MMM yyyy")}</p>{row.original.delayDays > 0 ? <p className="mt-1 text-[10px] font-bold text-[#D64545]">تأخير {row.original.delayDays} يوم</p> : null}</div> },
-    { id: "actions", header: "الإجراءات", enableSorting: false, cell: ({ row }) => <TaskActions task={row.original} onChanged={options.onChanged} /> },
+    { id: "actions", header: "الإجراءات", enableSorting: false, cell: ({ row }) => <TaskActions task={row.original} onArchived={options.onArchived} onChanged={options.onChanged} /> },
   ];
 }
 
@@ -704,9 +734,10 @@ export function AllTasksPage() {
   const columns = useMemo(
     () => buildTaskColumns(departments, users, [], {
       serverManaged: true,
+      onArchived: taskList.reconcileArchived,
       onChanged: taskList.reconcile,
     }),
-    [departments, taskList.reconcile, users],
+    [departments, taskList.reconcile, taskList.reconcileArchived, users],
   );
   const currentYear = new Date().getFullYear();
   const years = Array.from(

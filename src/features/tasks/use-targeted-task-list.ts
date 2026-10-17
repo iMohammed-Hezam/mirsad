@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createMockTaskReadRepository,
   createSupabaseTaskReadRepository,
+  reconcileArchivedTaskListPage,
   SessionIsolatedTaskReadRepository,
   type TaskListPage,
   type TaskListQuery,
@@ -136,7 +137,7 @@ export function useTargetedTaskList(query: TaskListQuery) {
             error: null,
             loading: current.data === null,
             refreshing: current.data !== null,
-            reconciliationRequested: false,
+            reconciliationRequested,
           });
     });
 
@@ -160,7 +161,7 @@ export function useTargetedTaskList(query: TaskListQuery) {
           error: errorMessage(error),
           loading: false,
           refreshing: false,
-          reconciliationRequested: false,
+          reconciliationRequested,
         }));
       });
   }, [identityKey, query, queryKey, reloadVersion, repository]);
@@ -173,6 +174,23 @@ export function useTargetedTaskList(query: TaskListQuery) {
     reconciliationRequestedRef.current = true;
     setReloadVersion((current) => current + 1);
   }, []);
+  const reconcileArchived = useCallback((taskId: string) => {
+    sequenceRef.current += 1;
+    reconciliationRequestedRef.current = true;
+    repository?.invalidateList(query);
+    setState((current) => {
+      if (current.queryKey !== queryKey || !current.data) return current;
+      return {
+        ...current,
+        data: reconcileArchivedTaskListPage(current.data, taskId),
+        error: null,
+        loading: false,
+        refreshing: true,
+        reconciliationRequested: true,
+      };
+    });
+    setReloadVersion((current) => current + 1);
+  }, [query, queryKey, repository]);
 
   const visibleState = state.queryKey === queryKey
     ? state
@@ -181,6 +199,7 @@ export function useTargetedTaskList(query: TaskListQuery) {
   return {
     ...visibleState,
     reconcile,
+    reconcileArchived,
     reload,
   };
 }
