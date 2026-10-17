@@ -6,6 +6,7 @@ import { toast } from "sonner";
 
 import { Badge, Button, Modal, Textarea } from "@/components/ui";
 import { useData } from "@/data/providers/data-provider";
+import { useTaskListActions } from "@/data/providers/task-list-actions";
 import { formatArabicDate } from "@/lib/date-utils";
 import {
   TASK_REMINDER_PRESETS,
@@ -13,8 +14,8 @@ import {
   getLatestTaskReminder,
   getTaskReminderCooldownRemainingMs,
   getTaskReminderRecipients,
+  type TaskReminderTarget,
 } from "@/lib/task-reminders";
-import type { Task } from "@/types";
 
 function cooldownLabel(milliseconds: number): string {
   const minutes = Math.max(1, Math.ceil(milliseconds / 60_000));
@@ -30,7 +31,7 @@ export function TaskReminderButton({
   task,
   compact = false,
 }: {
-  task: Task;
+  task: TaskReminderTarget;
   compact?: boolean;
 }) {
   const {
@@ -38,11 +39,12 @@ export function TaskReminderButton({
     users,
     taskActivityEvents,
     loadRecentTaskReminderEvents,
-    sendTaskReminder,
   } = useData();
+  const { sendTaskReminder } = useTaskListActions();
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState<string>(TASK_REMINDER_PRESETS[0]);
   const [sending, setSending] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [activityLoadResult, setActivityLoadResult] = useState<{
     taskId: string;
     status: "loaded" | "error";
@@ -58,7 +60,9 @@ export function TaskReminderButton({
     ? "loaded"
     : activityLoadResult?.taskId === task.id
       ? activityLoadResult.status
-      : "loading";
+      : compact
+        ? "loaded"
+        : "loading";
   const latestReminder = getLatestTaskReminder(task.id, taskActivityEvents);
   const cooldownRemaining = getTaskReminderCooldownRemainingMs(
     task.id,
@@ -71,7 +75,7 @@ export function TaskReminderButton({
   }, [loadRecentTaskReminderEvents]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || compact) return;
     let active = true;
     void Promise.resolve(reminderLoaderRef.current([task.id]))
       .then(() => {
@@ -83,7 +87,7 @@ export function TaskReminderButton({
     return () => {
       active = false;
     };
-  }, [task.id, visible]);
+  }, [compact, task.id, visible]);
 
   useEffect(() => {
     if (!cooldownRemaining) return;
@@ -93,10 +97,33 @@ export function TaskReminderButton({
 
   if (!visible) return null;
 
+  async function prepareAndOpen() {
+    if (!compact) {
+      setOpen(true);
+      return;
+    }
+    setPreparing(true);
+    try {
+      const events = await Promise.resolve(reminderLoaderRef.current([task.id]));
+      setActivityLoadResult({ taskId: task.id, status: "loaded" });
+      if (getTaskReminderCooldownRemainingMs(task.id, events, new Date()) > 0) {
+        setNow(new Date());
+        return;
+      }
+    } catch {
+      // The reminder RPC remains authoritative for cooldown and permission.
+      // A local history-read failure must not block an otherwise-valid action.
+      setActivityLoadResult({ taskId: task.id, status: "error" });
+    } finally {
+      setPreparing(false);
+    }
+    setOpen(true);
+  }
+
   async function submit() {
     setSending(true);
     try {
-      await sendTaskReminder(task.id, message);
+      await sendTaskReminder(task, message);
       setActivityLoadResult({ taskId: task.id, status: "loaded" });
       toast.success(
         recipients.length === 1
@@ -123,13 +150,13 @@ export function TaskReminderButton({
     <>
       {compact ? (
         <button
-          aria-label={buttonTitle}
+          aria-label={preparing ? "جارٍ التحقق من آخر تنبيه..." : buttonTitle}
           className={`focus-ring rounded-lg p-2 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-45 ${
             activityState === "error" ? "text-[#D64545]" : "text-[#D99A1E]"
           }`}
-          disabled={activityState === "loading" || cooldownRemaining > 0}
-          onClick={() => setOpen(true)}
-          title={buttonTitle}
+          disabled={preparing || cooldownRemaining > 0}
+          onClick={() => void prepareAndOpen()}
+          title={preparing ? "جارٍ التحقق من آخر تنبيه..." : buttonTitle}
           type="button"
         >
           <BellRing className="h-4 w-4" />

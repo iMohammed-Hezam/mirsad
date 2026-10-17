@@ -51,6 +51,11 @@ export class SessionIsolatedTaskReadRepository implements TaskReadRepository {
     return this.inFlight.size;
   }
 
+  invalidateList(query: TaskListQuery): void {
+    if (!this.identity) return;
+    this.inFlight.delete(taskReadQueryKeys.list(this.identity, query));
+  }
+
   private requireIdentity(): TaskReadIdentity {
     if (!this.identity) throw new TaskReadSessionRequiredError();
     return this.identity;

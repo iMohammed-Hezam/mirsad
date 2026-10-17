@@ -142,10 +142,10 @@ test("P3A keeps a ready landing dashboard visible across background snapshot sta
   assert.equal(afterHydration.source, "dashboard-core");
   assert.match(providerSource, /const source: DataStore = currentSnapshot/);
   assert.match(providerSource, /: createCoreCompatibleStore\(/);
-  assert.match(providerSource, /refreshSnapshot\(\{ background: true, recordError: true \}\)/);
+  assert.match(providerSource, /recordError:\s*true,[\s\S]*?trigger:\s*"initial"/);
 });
 
-test("P3A legacy routes and unsupported roles retain the Full Snapshot gate", () => {
+test("P3A legacy routes retain Full Snapshot while /tasks uses its targeted core gate", () => {
   const adminLegacy = getDashboardContentGate({
     currentUser: user("admin"),
     pathname: "/admin/settings",
@@ -171,11 +171,14 @@ test("P3A legacy routes and unsupported roles retain the Full Snapshot gate", ()
     error: null,
   });
   assert.deepEqual(supervisorLegacy, {
-    source: "full-snapshot",
-    status: "error",
-    error: "snapshot failed",
+    source: "dashboard-core",
+    status: "ready",
+    error: null,
   });
-  assert.match(providerSource, /if \(isDashboardCoreRole\(authUser\.role\)\) return/);
+  assert.match(
+    providerSource,
+    /isDashboardCoreRole\(authUser\.role\) \|\|[\s\S]*?!shouldRunLegacySnapshot\(pathname, "initial"\)/,
+  );
 });
 
 test("P3A rejects previous-user core state before rendering data", () => {
@@ -239,7 +242,7 @@ test("P3A does not restart Core loading for same-user token refresh objects", ()
   );
   assert.match(
     providerSource,
-    /\}, \[authUserId, authUserRole, refreshSnapshot\]\);/,
+    /\}, \[authUserId, authUserRole, pathname, refreshSnapshot\]\);/,
   );
   assert.doesNotMatch(providerSource, /\}, \[auth\.user, loadDashboardCore\]\);/);
 });
@@ -304,7 +307,6 @@ test("P3B operational landings render from ready core before Full Snapshot", () 
 test("P3B operational legacy routes never treat partial Core as a Full Snapshot", () => {
   const cases = [
     ["management", "/reports"],
-    ["department_supervisor", "/tasks"],
     ["employee", "/my-tasks"],
   ] as const;
 
@@ -327,6 +329,23 @@ test("P3B operational legacy routes never treat partial Core as a Full Snapshot"
       error: null,
     });
   }
+
+  const supervisor = user("department_supervisor");
+  assert.deepEqual(getDashboardContentGate({
+    currentUser: supervisor,
+    pathname: "/tasks",
+    dashboardCore: coreState({
+      status: "ready",
+      userId: supervisor.id,
+      role: supervisor.role,
+    }),
+    fullSnapshotReady: false,
+    fullSnapshotError: "snapshot failed",
+  }), {
+    source: "dashboard-core",
+    status: "ready",
+    error: null,
+  });
 });
 
 test("P3B isolates operational Core and secondary failures without fake landing values", () => {

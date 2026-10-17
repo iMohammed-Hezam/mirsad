@@ -131,6 +131,10 @@ import { listMockDeletionAuditLogs } from "../mock/deletion-audit";
 import { DataContext } from "./context";
 import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
 import { applyGoalFilters, applyTaskFilters } from "./filters";
+import {
+  TaskListActionsProvider,
+  type TaskListActions,
+} from "./task-list-actions";
 import type { DataContextValue, DataFilters, DataProviderProps } from "./types";
 
 export const DEFAULT_DATA_STORAGE_KEY = "mirsad:demo-data:v1";
@@ -3419,7 +3423,21 @@ export function DataProvider({
     updateSettings,
   };
 
-  return <DataContext.Provider value={value}>{children}</DataContext.Provider>;
+  const taskListActions: TaskListActions = {
+    deletePendingTask: async (input) => {
+      deletePendingTask(input);
+    },
+    archiveTask: async (task) => archiveTask(task.id),
+    toggleTaskCompletion: async (task) => toggleTaskCompletion(task.id),
+    sendTaskReminder: async (task, message) =>
+      sendTaskReminder(task.id, message),
+  };
+
+  return (
+    <TaskListActionsProvider value={taskListActions}>
+      <DataContext.Provider value={value}>{children}</DataContext.Provider>
+    </TaskListActionsProvider>
+  );
 }
 
 export { DataContext, useData } from "./context";

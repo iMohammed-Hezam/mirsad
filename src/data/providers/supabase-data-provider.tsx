@@ -1,5 +1,6 @@
 "use client";
 
+import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -39,6 +40,7 @@ import {
   filterAccessibleUsers,
 } from "@/lib/permissions";
 import { getAssignableTaskUsers } from "@/lib/task-assignees";
+import type { TaskListItem } from "@/data/tasks";
 import {
   canTaskExecutorUpdateStatus,
   getTaskRelatedUserIds,
@@ -50,6 +52,7 @@ import {
   canSendTaskReminder,
   getTaskReminderCooldownRemainingMs,
   validateTaskReminderMessage,
+  type TaskReminderTarget,
 } from "@/lib/task-reminders";
 import type {
   CreateDepartmentInput,
@@ -109,6 +112,12 @@ import {
 } from "./dashboard-core-state";
 import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
 import { applyGoalFilters, applyTaskFilters } from "./filters";
+import { TaskListActionsProvider } from "./task-list-actions";
+import {
+  isExactTargetedTaskListRoute,
+  shouldRunLegacySnapshot,
+  type LegacySnapshotTrigger,
+} from "./snapshot-route-policy";
 import type {
   DataContextValue,
   DataFilters,
@@ -118,6 +127,25 @@ import type {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "حدث خطأ غير متوقع";
+}
+
+function safeErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
+function logLegacySnapshotMetric(metric: {
+  event: "start" | "finish";
+  snapshotId: number;
+  trigger: LegacySnapshotTrigger;
+  activeRoute: string;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  success?: boolean;
+  errorCode?: string;
+}): void {
+  console.info("[legacy-snapshot]", JSON.stringify(metric));
 }
 
 function periodKey(
@@ -391,6 +419,24 @@ export function applyRealtimeNotificationInsert(
   };
 }
 
+/**
+ * The targeted list row is an authenticated/RLS-filtered precheck source for
+ * list actions. Legacy callers keep using the workspace collection, while the
+ * mutation endpoint remains the final authorization authority in both cases.
+ */
+export function resolveTaskActionTarget<
+  WorkspaceTask extends { id: string },
+  TargetedTask extends { id: string },
+>(
+  taskId: string,
+  workspaceTasks: readonly WorkspaceTask[],
+  targetedTask?: TargetedTask,
+): WorkspaceTask | TargetedTask | undefined {
+  return targetedTask?.id === taskId
+    ? targetedTask
+    : workspaceTasks.find((task) => task.id === taskId);
+}
+
 export function applyReadNotificationLoadReconciliation(
   state: NotificationLoadState,
   userId: string,
@@ -587,6 +633,9 @@ export function replaceRecentTaskReminderEventsForTasks<
  * حالتها محليًا، وتبقى دورات Snapshot الدورية مسؤولة عن الاتساق اللاحق.
  */
 export function SupabaseDataProvider({ children }: DataProviderProps) {
+  const pathname = usePathname();
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
   const fallbackSettings = useMemo<SystemSettings>(() => createSeedData().settings, []);
   const auth = useSupabaseAuth();
   const authUserRef = useRef(auth.user);
@@ -607,6 +656,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const dashboardCoreSequence = useRef(0);
   const notificationLoadSequence = useRef(0);
   const notificationRealtimeGeneration = useRef(0);
+  const legacySnapshotMetricSequence = useRef(0);
 
   useEffect(() => {
     authUserRef.current = auth.user;
@@ -712,7 +762,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [adapter, adapterResult.error, updateNotificationLoad]);
 
   const refreshSnapshot = useCallback(async (
-    options: { background?: boolean; recordError?: boolean } = {},
+    options: {
+      background?: boolean;
+      recordError?: boolean;
+      trigger?: LegacySnapshotTrigger;
+    } = {},
   ): Promise<SupabaseDataSnapshot> => {
     if (!adapter) {
       throw new DataProviderError(
@@ -721,6 +775,20 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
 
     const sequence = ++loadSequence.current;
+    const snapshotId = ++legacySnapshotMetricSequence.current;
+    const trigger = options.trigger ?? "mutation";
+    const activeRoute = pathnameRef.current;
+    const startedAtMs = Date.now();
+    const startedAt = new Date(startedAtMs).toISOString();
+    let success = false;
+    let errorCode: string | undefined;
+    logLegacySnapshotMetric({
+      event: "start",
+      snapshotId,
+      trigger,
+      activeRoute,
+      startedAt,
+    });
     if (!options.background) setSnapshotLoading(true);
     try {
       const next = await adapter.loadSnapshot();
@@ -757,8 +825,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         setLoadedUserId(next.currentUser.id);
         setOperationError(null);
       }
+      success = true;
       return next;
     } catch (error) {
+      errorCode = safeErrorCode(error);
       if (sequence === loadSequence.current) {
         setLoadedUserId(auth.user?.id ?? null);
         if (!options.background || options.recordError) {
@@ -768,6 +838,18 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       throw error;
     } finally {
       if (sequence === loadSequence.current && !options.background) setSnapshotLoading(false);
+      const finishedAtMs = Date.now();
+      logLegacySnapshotMetric({
+        event: "finish",
+        snapshotId,
+        trigger,
+        activeRoute,
+        startedAt,
+        finishedAt: new Date(finishedAtMs).toISOString(),
+        durationMs: Math.max(0, finishedAtMs - startedAtMs),
+        success,
+        ...(errorCode ? { errorCode } : {}),
+      });
     }
   }, [adapter, adapterResult.error, auth.user?.id, updateNotificationLoad]);
 
@@ -866,9 +948,6 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       if (user.role === "management" || user.role === "department_supervisor") {
         void loadDashboardSecondary(next, sequence);
       }
-      void refreshSnapshot({ background: true, recordError: true }).catch(
-        () => undefined,
-      );
     } catch (error) {
       if (sequence !== dashboardCoreSequence.current) return;
       setDashboardCore(null);
@@ -881,7 +960,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         secondaryError: null,
       });
     }
-  }, [adapter, adapterResult.error, loadDashboardSecondary, refreshSnapshot]);
+  }, [adapter, adapterResult.error, loadDashboardSecondary]);
 
   useEffect(() => {
     const authUser = authUserRef.current;
@@ -902,6 +981,35 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       dashboardCoreSequence.current += 1;
     };
   }, [authUserId, authUserRole, loadDashboardCore]);
+
+  const exactTargetedTaskListRoute = isExactTargetedTaskListRoute(pathname);
+
+  useEffect(() => {
+    const authUser = authUserRef.current;
+    if (
+      !authUser ||
+      !isDashboardCoreRole(authUser.role) ||
+      dashboardCoreLoad.status !== "ready" ||
+      dashboardCoreLoad.userId !== authUser.id ||
+      exactTargetedTaskListRoute
+    ) return;
+
+    const timer = window.setTimeout(() => {
+      void refreshSnapshot({
+        background: true,
+        recordError: true,
+        trigger: "initial",
+      }).catch(() => undefined);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUserId,
+    authUserRole,
+    dashboardCoreLoad.status,
+    dashboardCoreLoad.userId,
+    exactTargetedTaskListRoute,
+    refreshSnapshot,
+  ]);
 
   useEffect(() => {
     if (!authUserId) {
@@ -998,13 +1106,16 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       return;
     }
 
-    if (isDashboardCoreRole(authUser.role)) return;
+    if (
+      isDashboardCoreRole(authUser.role) ||
+      !shouldRunLegacySnapshot(pathname, "initial")
+    ) return;
 
     const timer = window.setTimeout(() => {
-      void refreshSnapshot().catch(() => undefined);
+      void refreshSnapshot({ trigger: "initial" }).catch(() => undefined);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [authUserId, authUserRole, refreshSnapshot]);
+  }, [authUserId, authUserRole, pathname, refreshSnapshot]);
 
   const currentSnapshot = useMemo(
     () => auth.user && snapshot?.currentUser.id === auth.user.id ? snapshot : null,
@@ -1039,26 +1150,44 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (
       !auth.user ||
       !currentUser ||
-      loadedUserId !== auth.user.id
+      loadedUserId !== auth.user.id ||
+      exactTargetedTaskListRoute
     ) return;
-    const focusUserId = auth.user.id;
 
     const refreshInBackground = () => {
       if (document.visibilityState !== "visible") return;
-      void refreshSnapshot({ background: true }).catch(() => undefined);
+      void refreshSnapshot({ background: true, trigger: "poll" }).catch(() => undefined);
     };
-    const catchUpOnFocus = () => {
+    const refreshSnapshotOnFocus = () => {
       if (document.visibilityState !== "visible") return;
-      refreshInBackground();
-      void loadNotificationsForUser(focusUserId, { background: true });
+      void refreshSnapshot({ background: true, trigger: "focus" }).catch(() => undefined);
     };
     const interval = window.setInterval(refreshInBackground, 30_000);
-    window.addEventListener("focus", catchUpOnFocus);
+    window.addEventListener("focus", refreshSnapshotOnFocus);
     return () => {
       window.clearInterval(interval);
+      window.removeEventListener("focus", refreshSnapshotOnFocus);
+    };
+  }, [
+    auth.user,
+    currentUser,
+    exactTargetedTaskListRoute,
+    loadedUserId,
+    refreshSnapshot,
+  ]);
+
+  useEffect(() => {
+    if (!auth.user || !currentUser) return;
+    const focusUserId = auth.user.id;
+    const catchUpOnFocus = () => {
+      if (document.visibilityState !== "visible") return;
+      void loadNotificationsForUser(focusUserId, { background: true });
+    };
+    window.addEventListener("focus", catchUpOnFocus);
+    return () => {
       window.removeEventListener("focus", catchUpOnFocus);
     };
-  }, [auth.user, currentUser, loadNotificationsForUser, loadedUserId, refreshSnapshot]);
+  }, [auth.user, currentUser, loadNotificationsForUser]);
 
   const source: DataStore = currentSnapshot
     ? currentDashboardCore?.taskActivityEvents.length
@@ -1426,6 +1555,16 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       scopedTaskIds,
       since,
     );
+    setDashboardCore((current) =>
+      current
+        ? replaceRecentTaskReminderEventsForTasks(
+            current,
+            scopedTaskIds,
+            since,
+            events,
+          )
+        : current,
+    );
     setSnapshot((current) =>
       current
         ? replaceRecentTaskReminderEventsForTasks(
@@ -1790,9 +1929,16 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function deletePendingTask(input: DeletePendingTaskInput): Promise<void> {
+  async function deletePendingTask(
+    input: DeletePendingTaskInput,
+    targetedTask?: TaskListItem,
+  ): Promise<void> {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === input.taskId);
+    const existing = resolveTaskActionTarget(
+      input.taskId,
+      allTasks,
+      targetedTask,
+    );
     if (!existing || !canDeletePendingTask(actor, existing)) {
       throw new AuthorizationError("ليس لديك صلاحية حذف هذه المهمة.");
     }
@@ -1822,10 +1968,21 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }
 
-  async function archiveTask(id: string) {
+  async function archiveTask(id: string, targetedTask?: TaskListItem) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
+    const usesTargetedTask = targetedTask?.id === id;
+    const existing = resolveTaskActionTarget(
+      id,
+      allTasks,
+      targetedTask,
+    );
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
+    if (usesTargetedTask) {
+      return mutateWithLocalReconciliation(
+        () => requireAdapter().archiveTask(id),
+        reconcileTaskMutation,
+      );
+    }
     return mutate(() => requireAdapter().archiveTask(id));
   }
 
@@ -1866,9 +2023,13 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function toggleTaskCompletion(id: string) {
+  async function toggleTaskCompletion(id: string, targetedTask?: TaskListItem) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
+    const existing = resolveTaskActionTarget(
+      id,
+      allTasks,
+      targetedTask,
+    );
     if (!existing || !canEditTask(actor, existing)) throw new AuthorizationError();
     return mutateWithTargetedTaskActivity(id, () =>
       requireAdapter().toggleTaskCompletion(id),
@@ -1961,10 +2122,18 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }
 
-  async function sendTaskReminder(taskId: string, rawMessage: string) {
+  async function sendTaskReminder(
+    taskId: string,
+    rawMessage: string,
+    targetedTask?: TaskReminderTarget,
+  ) {
     try {
       const actor = requireActor();
-      const task = allTasks.find((candidate) => candidate.id === taskId);
+      const task = resolveTaskActionTarget(
+        taskId,
+        allTasks,
+        targetedTask,
+      );
       if (!task || !canSendTaskReminder(actor, task, allUsers)) {
         throw new AuthorizationError();
       }
@@ -1974,6 +2143,15 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       const message = validateTaskReminderMessage(rawMessage);
       setOperationError(null);
       const events = await requireAdapter().sendTaskReminder(taskId, message);
+      setDashboardCore((current) => current ? {
+        ...current,
+        taskActivityEvents: [
+          ...current.taskActivityEvents.filter(
+            (event) => !events.some((created) => created.id === event.id),
+          ),
+          ...events,
+        ],
+      } : current);
       setSnapshot((current) => current ? {
         ...current,
         taskActivityEvents: [
@@ -1983,7 +2161,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
           ...events,
         ],
       } : current);
-      void refreshSnapshot({ background: true }).catch(() => undefined);
+      if (shouldRunLegacySnapshot(pathnameRef.current, "reminder")) {
+        void refreshSnapshot({ background: true, trigger: "reminder" }).catch(
+          () => undefined,
+        );
+      }
       return events;
     } catch (error) {
       setOperationError(errorMessage(error));
@@ -2289,9 +2471,23 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     updateSettings,
   };
 
+  const taskListActions = {
+    deletePendingTask: (
+      input: DeletePendingTaskInput,
+      task: Task | TaskListItem,
+    ) => deletePendingTask(input, task),
+    archiveTask: (task: TaskListItem) => archiveTask(task.id, task),
+    toggleTaskCompletion: (task: TaskListItem) =>
+      toggleTaskCompletion(task.id, task),
+    sendTaskReminder: (task: TaskReminderTarget, message: string) =>
+      sendTaskReminder(task.id, message, task),
+  };
+
   return (
     <DashboardCoreStateProvider value={dashboardCoreState}>
-      <DataContext.Provider value={value}>{children}</DataContext.Provider>
+      <TaskListActionsProvider value={taskListActions}>
+        <DataContext.Provider value={value}>{children}</DataContext.Provider>
+      </TaskListActionsProvider>
     </DashboardCoreStateProvider>
   );
 }

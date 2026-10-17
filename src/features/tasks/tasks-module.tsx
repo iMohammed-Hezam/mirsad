@@ -1,7 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
-import type { ColumnDef } from "@tanstack/react-table";
+import type { ColumnDef, SortingState } from "@tanstack/react-table";
 import {
   Archive,
   BellRing,
@@ -35,13 +35,19 @@ import {
   UsersRound,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
-import { eachDayOfInterval, getMonth, getYear, parseISO } from "date-fns";
+import { eachDayOfInterval, parseISO } from "date-fns";
+import {
+  taskListGoalLabel,
+  type TaskListItem,
+  type TaskListSortField,
+} from "@/data/tasks";
 import { useData } from "@/data/providers/data-provider";
+import { useTaskListActions } from "@/data/providers/task-list-actions";
 import { DataTable } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
 import {
@@ -77,13 +83,24 @@ import { TaskConversation } from "@/features/tasks/task-conversation";
 import { TaskReminderButton } from "@/features/tasks/task-reminder";
 import { PendingTaskDeletionDialog } from "@/features/tasks/pending-task-deletion-dialog";
 import {
+  isTaskListSortField,
+  parseTaskListRouteState,
+  previousPageAfterEmptyTaskListReconciliation,
+  TASK_LIST_SEARCH_DEBOUNCE_MS,
+  taskListRouteStateToQuery,
+  type TaskListFilters,
+  type TaskListRouteState,
+  writeTaskListRouteState,
+} from "@/features/tasks/task-list-route-state";
+import { useTargetedTaskList } from "@/features/tasks/use-targeted-task-list";
+import {
   formatTrackedDuration,
 } from "@/lib/task-timer";
 import { getTaskExecutionSnapshot, type TaskExecutionState } from "@/lib/task-execution";
-import { canSupervisorRouteDirectly, isSharedTask, matchesTaskCollaborationFilter } from "@/lib/task-collaboration";
-import { selectAllTasksPageEntries } from "@/lib/task-approval";
+import { canSupervisorRouteDirectly, isSharedTask } from "@/lib/task-collaboration";
 import {
   TASK_PRIORITY_LABELS,
+  TASK_APPROVAL_STATUS_LABELS,
   TASK_ACTIVITY_EVENT_LABELS,
   TASK_APPROVAL_EVENT_LABELS,
   TASK_ROUTING_EVENT_LABELS,
@@ -92,6 +109,7 @@ import {
   WEEK_DAY_LABELS,
   type Task,
   type TaskActivityEvent,
+  type TaskApprovalStatus,
   type TaskPriority,
   type TaskStatus,
 } from "@/types";
@@ -374,8 +392,17 @@ function taskAccent(task: Task) {
   return "border-r-[#2F80ED]";
 }
 
-function TaskActions({ task }: { task: Task }) {
-  const { currentUser, toggleTaskCompletion, archiveTask } = useData();
+function TaskActions({
+  task,
+  onArchived,
+  onChanged,
+}: {
+  task: TaskListItem;
+  onArchived?: (taskId: string) => void;
+  onChanged?: () => void;
+}) {
+  const { currentUser } = useData();
+  const { toggleTaskCompletion, archiveTask } = useTaskListActions();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const editable = canEditTask(currentUser, task);
   const deletable = canDeletePendingTask(currentUser, task);
@@ -389,13 +416,37 @@ function TaskActions({ task }: { task: Task }) {
             <button
               aria-label={["completed", "not_completed"].includes(task.status) ? "إعادة المهمة لقيد التنفيذ" : "إكمال المهمة"}
               className={`focus-ring rounded-lg p-2 ${["completed", "not_completed"].includes(task.status) ? "text-[#D99A1E] hover:bg-amber-50" : "text-[#2E8B57] hover:bg-emerald-50"}`}
-              onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success(["completed", "not_completed"].includes(task.status) ? "أعيدت المهمة إلى قيد التنفيذ" : "تم إكمال المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}
+              onClick={async () => { try { await toggleTaskCompletion(task); toast.success(["completed", "not_completed"].includes(task.status) ? "أعيدت المهمة إلى قيد التنفيذ" : "تم إكمال المهمة"); onChanged?.(); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}
               type="button"
             >
               {["completed", "not_completed"].includes(task.status) ? <RotateCcw className="h-4 w-4" /> : <Check className="h-4 w-4" />}
             </button>
             <Link aria-label="تعديل المهمة" className="focus-ring rounded-lg p-2 text-[#2F80ED] hover:bg-blue-50" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /></Link>
-            <button aria-label="أرشفة المهمة" className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50" onClick={async () => { try { await archiveTask(task.id); toast.success("تمت أرشفة المهمة"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة"); } }} type="button"><Archive className="h-4 w-4" /></button>
+            <button
+              aria-label="أرشفة المهمة"
+              className="focus-ring rounded-lg p-2 text-[#D99A1E] hover:bg-amber-50"
+              onClick={async () => {
+                try {
+                  await archiveTask(task);
+                  if (onArchived) {
+                    try {
+                      onArchived(task.id);
+                    } catch {
+                      // The confirmed server archive remains successful even if
+                      // targeted list reconciliation cannot run locally.
+                    }
+                  } else {
+                    onChanged?.();
+                  }
+                  toast.success("تمت أرشفة المهمة");
+                } catch (error) {
+                  toast.error(error instanceof Error ? error.message : "تعذرت أرشفة المهمة");
+                }
+              }}
+              type="button"
+            >
+              <Archive className="h-4 w-4" />
+            </button>
           </>
         ) : null}
         {deletable ? (
@@ -406,6 +457,7 @@ function TaskActions({ task }: { task: Task }) {
         task={task}
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
+        onDeleted={onChanged}
       />
     </>
   );
@@ -415,7 +467,12 @@ function buildTaskColumns(
   departments: ReturnType<typeof useData>["departments"],
   users: ReturnType<typeof useData>["users"],
   goals: ReturnType<typeof useData>["goals"],
-): ColumnDef<Task, unknown>[] {
+  options: {
+    serverManaged?: boolean;
+    onArchived?: (taskId: string) => void;
+    onChanged?: () => void;
+  } = {},
+): ColumnDef<TaskListItem, unknown>[] {
   return [
     {
       accessorKey: "title",
@@ -426,7 +483,11 @@ function buildTaskColumns(
             <Link className="font-black text-[#123F5D] hover:text-[#2F80ED]" href={`/tasks/${row.original.id}`}>{row.original.title}</Link>
             {isSharedTask(row.original) ? <Badge variant="purple">مشتركة بين الأقسام</Badge> : null}
           </div>
-          <p className="mt-1 line-clamp-1 text-[10px] text-slate-400">{goals.find((goal) => goal.id === row.original.goalId)?.title ?? "مهمة مستقلة"}</p>
+          <p className="mt-1 line-clamp-1 text-[10px] text-slate-400">
+            {options.serverManaged
+              ? taskListGoalLabel(row.original)
+              : goals.find((goal) => goal.id === row.original.goalId)?.title ?? "مهمة مستقلة"}
+          </p>
         </div>
       ),
     },
@@ -438,11 +499,11 @@ function buildTaskColumns(
         ? <div className="text-xs"><p className="font-bold text-[#123F5D]">{requesting} ← {executing}</p><p className="mt-1 text-[10px] text-slate-400">طالب ← منفذ</p></div>
         : requesting;
     } },
-    { accessorKey: "assigneeIds", header: "المسؤولون", cell: ({ row }) => <div className="max-w-48 text-xs">{row.original.assigneeIds.map((id) => users.find((user) => user.id === id)?.fullName).filter(Boolean).join("، ") || "غير مسندة"}</div> },
+    { accessorKey: "assigneeIds", header: "المسؤولون", enableSorting: !options.serverManaged, cell: ({ row }) => <div className="max-w-48 text-xs">{row.original.assigneeIds.map((id) => users.find((user) => user.id === id)?.fullName).filter(Boolean).join("، ") || "غير مسندة"}</div> },
     { accessorKey: "priority", header: "الأولوية", cell: ({ row }) => <Badge variant={priorityVariant(row.original.priority)}>{TASK_PRIORITY_LABELS[row.original.priority]}</Badge> },
     { accessorKey: "status", header: "الحالة", cell: ({ row }) => row.original.approvalStatus === "pending" ? <TaskApprovalBadge status={row.original.approvalStatus} /> : <StatusBadge status={TASK_STATUS_LABELS[row.original.status]} /> },
     { accessorKey: "dueDate", header: "الاستحقاق", cell: ({ row }) => <div><p>{formatArabicDate(row.original.dueDate, "d MMM yyyy")}</p>{row.original.delayDays > 0 ? <p className="mt-1 text-[10px] font-bold text-[#D64545]">تأخير {row.original.delayDays} يوم</p> : null}</div> },
-    { id: "actions", header: "الإجراءات", enableSorting: false, cell: ({ row }) => <TaskActions task={row.original} /> },
+    { id: "actions", header: "الإجراءات", enableSorting: false, cell: ({ row }) => <TaskActions task={row.original} onArchived={options.onArchived} onChanged={options.onChanged} /> },
   ];
 }
 
@@ -576,77 +637,113 @@ export function WeeklyTasksPage() {
   );
 }
 
-type TaskListFilters = {
-  department: string;
-  status: string;
-  priority: string;
-  assignee: string;
-  year: string;
-  quarter: string;
-  month: string;
-  week: string;
-  dateFrom: string;
-  dateTo: string;
-  timing: string;
-  scope: string;
-  collaboration: string;
-};
+function DebouncedTaskSearch({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (value: string) => void;
+}) {
+  const [input, setInput] = useState(value);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onCommitRef = useRef(onCommit);
 
-function taskFiltersFromSearchParams(searchParams: Pick<URLSearchParams, "get">): TaskListFilters {
-  return {
-    department: searchParams.get("department") || "all",
-    status: searchParams.get("status") || "all",
-    priority: searchParams.get("priority") || "all",
-    assignee: searchParams.get("assignee") || "all",
-    year: searchParams.get("year") || "all",
-    quarter: searchParams.get("quarter") || "all",
-    month: searchParams.get("month") || "all",
-    week: searchParams.get("week") || "all",
-    dateFrom: searchParams.get("dateFrom") || "",
-    dateTo: searchParams.get("dateTo") || "",
-    timing: searchParams.get("timing") || "all",
-    scope: searchParams.get("scope") || "all",
-    collaboration: searchParams.get("collaboration") || "all",
-  };
+  useEffect(() => {
+    onCommitRef.current = onCommit;
+  }, [onCommit]);
+
+  useEffect(() => () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+  }, []);
+
+  return (
+    <Input
+      aria-label="البحث في المهام"
+      placeholder="ابحث باسم المهمة"
+      value={input}
+      onChange={(event) => {
+        const next = event.target.value;
+        setInput(next);
+        if (timerRef.current) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(
+          () => onCommitRef.current(next),
+          TASK_LIST_SEARCH_DEBOUNCE_MS,
+        );
+      }}
+    />
+  );
 }
 
 export function AllTasksPage() {
-  const { currentUser, tasks, allTasks, departments, users, goals } = useData();
+  const { currentUser, departments, users } = useData();
+  const pathname = usePathname();
+  const router = useRouter();
   const searchParams = useSearchParams();
-  const [filters, setFilters] = useState<TaskListFilters>(() => taskFiltersFromSearchParams(searchParams));
-  const canCreate = hasPermission(currentUser, "tasks:create");
-  const listedTasks = useMemo(
-    () => selectAllTasksPageEntries(allTasks, tasks),
-    [allTasks, tasks],
+  const searchParamsKey = searchParams.toString();
+  const routeState = useMemo(
+    () => parseTaskListRouteState(new URLSearchParams(searchParamsKey)),
+    [searchParamsKey],
   );
-  const visible = useMemo(() => listedTasks.filter((task) => {
-    if (task.deletedAt || task.archivedAt) return false;
-    const plannedDate = parseISO(task.plannedDate);
-    const weekPeriod = getMonthWeekPeriod(task.plannedDate);
-    if (filters.scope === "active" && task.status === "cancelled") return false;
-    if (
-      filters.department !== "all" &&
-      ![task.departmentId, task.requestingDepartmentId, task.executingDepartmentId].includes(filters.department)
-    ) return false;
-    if (filters.status !== "all" && task.status !== filters.status) return false;
-    if (filters.priority !== "all" && task.priority !== filters.priority) return false;
-    if (filters.assignee !== "all" && !task.assigneeIds.includes(filters.assignee)) return false;
-    if (filters.year !== "all" && getYear(plannedDate) !== Number(filters.year)) return false;
-    if (filters.quarter !== "all" && Math.ceil((getMonth(plannedDate) + 1) / 3) !== Number(filters.quarter)) return false;
-    if (filters.month !== "all" && getMonth(plannedDate) + 1 !== Number(filters.month)) return false;
-    if (filters.week !== "all" && weekPeriod.weekNumber !== Number(filters.week)) return false;
-    if (filters.dateFrom && task.plannedDate < filters.dateFrom) return false;
-    if (filters.dateTo && task.plannedDate > filters.dateTo) return false;
-    if (filters.timing === "on_time" && (task.status !== "completed" || task.delayDays !== 0)) return false;
-    if (filters.timing === "late" && (task.status !== "completed" || task.delayDays <= 0)) return false;
-    const userDepartmentIds = filters.department !== "all"
-      ? [filters.department]
-      : currentUser?.departmentIds ?? [];
-    if (!matchesTaskCollaborationFilter(task, filters.collaboration, userDepartmentIds)) return false;
-    return true;
-  }), [currentUser?.departmentIds, filters, listedTasks]);
-  const columns = useMemo(() => buildTaskColumns(departments, users, goals), [departments, goals, users]);
-  const years = Array.from(new Set(listedTasks.map((task) => getYear(parseISO(task.plannedDate))))).sort((a, b) => b - a);
+  const filters = routeState.filters;
+  const departmentIdsKey = (currentUser?.departmentIds ?? []).join(",");
+  const query = useMemo(
+    () => taskListRouteStateToQuery(
+      routeState,
+      departmentIdsKey ? departmentIdsKey.split(",") : [],
+    ),
+    [departmentIdsKey, routeState],
+  );
+  const taskList = useTargetedTaskList(query);
+  const canCreate = hasPermission(currentUser, "tasks:create");
+
+  const replaceRouteState = useCallback((next: TaskListRouteState) => {
+    const params = writeTaskListRouteState(
+      new URLSearchParams(searchParamsKey),
+      next,
+    );
+    const queryString = params.toString();
+    router.replace(queryString ? `${pathname}?${queryString}` : pathname, { scroll: false });
+  }, [pathname, router, searchParamsKey]);
+
+  function setFilters(
+    updater: TaskListFilters | ((current: TaskListFilters) => TaskListFilters),
+  ) {
+    const nextFilters = typeof updater === "function"
+      ? updater(routeState.filters)
+      : updater;
+    replaceRouteState({ ...routeState, page: 1, filters: nextFilters });
+  }
+
+  useEffect(() => {
+    if (!taskList.data) return;
+    const previousPage = previousPageAfterEmptyTaskListReconciliation({
+      page: routeState.page,
+      itemCount: taskList.data.items.length,
+      reconciliationRequested: taskList.reconciliationRequested,
+    });
+    if (previousPage !== null) {
+      replaceRouteState({ ...routeState, page: previousPage });
+    }
+  }, [
+    replaceRouteState,
+    routeState,
+    taskList.data,
+    taskList.reconciliationRequested,
+  ]);
+
+  const columns = useMemo(
+    () => buildTaskColumns(departments, users, [], {
+      serverManaged: true,
+      onArchived: taskList.reconcileArchived,
+      onChanged: taskList.reconcile,
+    }),
+    [departments, taskList.reconcile, taskList.reconcileArchived, users],
+  );
+  const currentYear = new Date().getFullYear();
+  const years = Array.from(
+    { length: currentYear + 5 - 2020 + 1 },
+    (_, index) => currentYear + 5 - index,
+  );
   const allowedMonths = filters.quarter === "all"
     ? ARABIC_MONTHS.map((label, index) => ({ label, value: String(index + 1) }))
     : ARABIC_MONTHS
@@ -655,6 +752,24 @@ export function AllTasksPage() {
   const monthWeeks = filters.year !== "all" && filters.month !== "all"
     ? getMonthWeeks(Number(filters.year), Number(filters.month))
     : [];
+  const controlledSorting: SortingState = routeState.sortField === "createdAt" && routeState.sortDirection === "asc"
+    ? []
+    : [{ id: routeState.sortField, desc: routeState.sortDirection === "desc" }];
+  const pageItems = taskList.data?.items ?? [];
+
+  function updateSorting(next: SortingState) {
+    const first = next[0];
+    const sortField: TaskListSortField = first && isTaskListSortField(first.id)
+      ? first.id
+      : "createdAt";
+    replaceRouteState({
+      ...routeState,
+      page: 1,
+      sortField,
+      sortDirection: first?.desc ? "desc" : "asc",
+    });
+  }
+
   return (
     <div>
       <PageHeader eyebrow="سجل المهام" title="جميع المهام" description="استعرض مهام الفترات المختلفة وصفّها حسب القسم والحالة والأولوية والمسؤول." icon={ListChecks} actions={canCreate ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-black text-white" href="/tasks/new"><Plus className="h-4 w-4" /> إضافة مهمة</Link> : <Badge variant="outline">عرض فقط</Badge>} />
@@ -669,11 +784,19 @@ export function AllTasksPage() {
             ) : null}
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+            <DebouncedTaskSearch
+              key={filters.search}
+              value={filters.search}
+              onCommit={(value) => setFilters((current) => ({ ...current, search: value }))}
+            />
             <Select aria-label="القسم" value={filters.department} onChange={(event) => setFilters((current) => ({ ...current, department: event.target.value, assignee: "all" }))}>
               <option value="all">كل الأقسام</option>{departments.map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
             </Select>
             <Select aria-label="الحالة" value={filters.status} onChange={(event) => setFilters((current) => ({ ...current, status: event.target.value, scope: "all" }))}>
               <option value="all">كل الحالات</option>{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <option key={status} value={status}>{TASK_STATUS_LABELS[status]}</option>)}
+            </Select>
+            <Select aria-label="حالة الاعتماد" value={filters.approval} onChange={(event) => setFilters((current) => ({ ...current, approval: event.target.value }))}>
+              <option value="all">كل حالات الاعتماد</option>{(Object.keys(TASK_APPROVAL_STATUS_LABELS) as TaskApprovalStatus[]).map((status) => <option key={status} value={status}>{TASK_APPROVAL_STATUS_LABELS[status]}</option>)}
             </Select>
             <Select aria-label="الأولوية" value={filters.priority} onChange={(event) => setFilters((current) => ({ ...current, priority: event.target.value }))}>
               <option value="all">كل الأولويات</option>{(Object.keys(TASK_PRIORITY_LABELS) as TaskPriority[]).map((priority) => <option key={priority} value={priority}>{TASK_PRIORITY_LABELS[priority]}</option>)}
@@ -681,17 +804,17 @@ export function AllTasksPage() {
             <Select aria-label="المسؤول" value={filters.assignee} onChange={(event) => setFilters((current) => ({ ...current, assignee: event.target.value }))}>
               <option value="all">كل المسؤولين</option>{users.filter((user) => filters.department === "all" || user.departmentIds.includes(filters.department)).map((user) => <option key={user.id} value={user.id}>{user.fullName}</option>)}
             </Select>
-            <Select aria-label="السنة" value={filters.year} onChange={(event) => setFilters((current) => ({ ...current, year: event.target.value, week: "all" }))}>
+            <Select aria-label="السنة" value={filters.year} onChange={(event) => setFilters((current) => ({ ...current, year: event.target.value, quarter: event.target.value === "all" ? "all" : current.quarter, month: event.target.value === "all" ? "all" : current.month, week: "all" }))}>
               <option value="all">كل السنوات</option>{years.map((year) => <option key={year} value={year}>{year}</option>)}
             </Select>
-            <Select aria-label="الربع" value={filters.quarter} onChange={(event) => setFilters((current) => {
+            <Select aria-label="الربع" value={filters.quarter} disabled={filters.year === "all"} onChange={(event) => setFilters((current) => {
               const quarter = event.target.value;
               const monthMatches = current.month === "all" || quarter === "all" || Math.ceil(Number(current.month) / 3) === Number(quarter);
               return { ...current, quarter, month: monthMatches ? current.month : "all", week: monthMatches ? current.week : "all" };
             })}>
               <option value="all">كل الأرباع</option>{[1, 2, 3, 4].map((quarter) => <option key={quarter} value={quarter}>الربع {quarter}</option>)}
             </Select>
-            <Select aria-label="الشهر" value={filters.month} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value, week: "all" }))}>
+            <Select aria-label="الشهر" value={filters.month} disabled={filters.year === "all"} onChange={(event) => setFilters((current) => ({ ...current, month: event.target.value, week: "all" }))}>
               <option value="all">كل الأشهر</option>{allowedMonths.map((month) => <option key={month.value} value={month.value}>{month.label}</option>)}
             </Select>
             <Select aria-label="الأسبوع" value={filters.week} onChange={(event) => setFilters((current) => ({ ...current, week: event.target.value }))} disabled={filters.year === "all" || filters.month === "all"}>
@@ -714,8 +837,45 @@ export function AllTasksPage() {
           </div>
         </CardContent>
       </Card>
-      <div className="mb-4 flex flex-wrap gap-2">{(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => <Badge key={status} variant={status === "completed" ? "green" : status === "overdue" || status === "not_completed" ? "red" : status === "on_hold" ? "amber" : "blue"}>{TASK_STATUS_LABELS[status]}: {visible.filter((task) => task.status === status).length}</Badge>)}</div>
-      <DataTable columns={columns} data={visible} emptyMessage="لا توجد مهام مطابقة للفلاتر الحالية." pageSize={10} />
+      {taskList.data ? (
+        <div className="mb-4 flex flex-wrap gap-2">
+          <Badge variant="outline">المهام في الصفحة: {pageItems.length}</Badge>
+          {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => (
+            <Badge key={status} variant={status === "completed" ? "green" : status === "overdue" || status === "not_completed" ? "red" : status === "on_hold" ? "amber" : "blue"}>
+              {TASK_STATUS_LABELS[status]} في الصفحة: {pageItems.filter((task) => task.status === status).length}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+      {taskList.error ? (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-100 bg-red-50/60 px-4 py-3 text-xs text-red-700">
+          <span>{taskList.error}</span>
+          <Button variant="outline" size="sm" onClick={taskList.reload}>إعادة المحاولة</Button>
+        </div>
+      ) : null}
+      {taskList.loading && !taskList.data ? (
+        <div aria-label="جارٍ تحميل قائمة المهام" className="animate-pulse overflow-hidden rounded-2xl border border-slate-200 bg-white">
+          <div className="h-12 border-b border-slate-100 bg-slate-50" />
+          {Array.from({ length: 6 }, (_, index) => <div className="h-14 border-b border-slate-100" key={index} />)}
+        </div>
+      ) : taskList.data ? (
+        <div className="relative">
+          {taskList.refreshing ? <p className="mb-2 text-[10px] font-bold text-slate-400">جارٍ تحديث الصفحة الحالية...</p> : null}
+          <DataTable
+            columns={columns}
+            data={pageItems}
+            emptyMessage="لا توجد مهام مطابقة للفلاتر الحالية."
+            pageSize={taskList.data.pageSize}
+            controlledPagination={{
+              page: routeState.page,
+              hasPreviousPage: taskList.data.hasPreviousPage,
+              hasNextPage: taskList.data.hasNextPage,
+              onPageChange: (page) => replaceRouteState({ ...routeState, page }),
+            }}
+            controlledSorting={{ state: controlledSorting, onChange: updateSorting }}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -8,6 +8,7 @@ import {
 } from "@/data/supabase/adapter";
 import type {
   Database,
+  GoalRow,
   TaskAssigneeRow,
   TaskRow,
   TaskStatusRow,
@@ -18,6 +19,7 @@ import {
 } from "@/data/supabase/mappers";
 
 import {
+  createTaskListPage,
   createTaskReadPage,
   normalizeTaskReadPage,
   type GoalTaskPage,
@@ -151,12 +153,37 @@ const SORT_COLUMNS: Record<TaskListSortField, keyof TaskRow> = {
   title: "title",
   plannedDate: "planned_date",
   dueDate: "due_date",
+  departmentId: "department_id",
   priority: "priority",
   status: "status",
   submittedAt: "submitted_at",
   createdAt: "created_at",
   updatedAt: "updated_at",
 };
+
+export interface TaskReadMetric {
+  operation:
+    | "task-list-page"
+    | "task-list-assignees"
+    | "task-list-goals"
+    | "task-list-ready";
+  durationMs: number;
+  rowCount: number;
+  probeRowCount?: number;
+  success: boolean;
+  hasNextPage?: boolean;
+  errorCode?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+export interface SupabaseTaskReadRepositoryOptions {
+  onMetric?: (metric: TaskReadMetric) => void;
+}
+
+function elapsedMs(startedAt: number): number {
+  return Math.max(0, Date.now() - startedAt);
+}
 
 function readError(operation: string, error: PostgrestError): SupabaseAdapterError {
   const message = error.code === "42501"
@@ -205,6 +232,7 @@ function databaseStatuses(statuses: readonly TaskListItem["status"][]): TaskStat
 function mapTaskListRow(
   row: TaskListRow,
   assigneeIds: readonly string[] = [],
+  goalTitle: string | null = null,
 ): TaskListItem {
   return {
     id: row.id,
@@ -225,6 +253,7 @@ function mapTaskListRow(
     detailTaskCount: row.detail_task_count ?? 0,
     completedDetailTaskCount: row.completed_detail_task_count ?? 0,
     goalId: row.goal_id,
+    goalTitle,
     assigneeIds: [...new Set(assigneeIds)],
     priority: row.priority,
     status: mapDatabaseTaskStatus(row.status),
@@ -261,19 +290,97 @@ function escapeIlike(value: string): string {
 }
 
 export class SupabaseTaskReadRepository implements TaskReadRepository {
-  constructor(private readonly client: MirsadSupabaseClient) {}
+  constructor(
+    private readonly client: MirsadSupabaseClient,
+    private readonly options: SupabaseTaskReadRepositoryOptions = {},
+  ) {}
+
+  private emitMetric(metric: TaskReadMetric): void {
+    this.options.onMetric?.(metric);
+  }
 
   private async loadAssignees(taskIds: readonly string[]): Promise<Map<string, string[]>> {
     const ids = [...new Set(taskIds)];
     if (ids.length === 0) return new Map();
-    const result = await this.client
-      .from("task_assignees")
-      .select("task_id,profile_id")
-      .in("task_id", ids);
-    return assigneesByTask(requireRows("load-targeted-task-assignees", result));
+    const startedAt = Date.now();
+    try {
+      const result = await this.client
+        .from("task_assignees")
+        .select("task_id,profile_id")
+        .in("task_id", ids);
+      const rows = requireRows("load-targeted-task-assignees", result);
+      this.emitMetric({
+        operation: "task-list-assignees",
+        durationMs: elapsedMs(startedAt),
+        rowCount: rows.length,
+        success: true,
+      });
+      return assigneesByTask(rows);
+    } catch (error) {
+      this.emitMetric({
+        operation: "task-list-assignees",
+        durationMs: elapsedMs(startedAt),
+        rowCount: 0,
+        success: false,
+        errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
+      });
+      throw error;
+    }
   }
 
-  private async mapListPage(
+  private async loadGoalTitles(goalIds: readonly (string | null)[]): Promise<Map<string, string>> {
+    const ids = [...new Set(goalIds.filter((id): id is string => Boolean(id)))];
+    if (ids.length === 0) return new Map();
+    const startedAt = Date.now();
+    try {
+      const result = await this.client
+        .from("goals")
+        .select("id,title")
+        .in("id", ids);
+      if (result.error) throw readError("load-targeted-task-goals", result.error);
+      const rows = (result.data ?? []) as Pick<GoalRow, "id" | "title">[];
+      this.emitMetric({
+        operation: "task-list-goals",
+        durationMs: elapsedMs(startedAt),
+        rowCount: rows.length,
+        success: true,
+      });
+      return new Map(rows.map((row) => [row.id, row.title]));
+    } catch (error) {
+      this.emitMetric({
+        operation: "task-list-goals",
+        durationMs: elapsedMs(startedAt),
+        rowCount: 0,
+        success: false,
+        errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
+      });
+      // Goal titles are auxiliary. RLS denial or a transient Goal lookup
+      // failure must not make an otherwise-readable Task page unavailable.
+      return new Map();
+    }
+  }
+
+  private async mapTaskListPage(
+    rows: readonly TaskListRow[],
+    hasNextPage: boolean,
+    query: TaskReadPageQuery,
+  ): Promise<TaskListPage> {
+    const [assignees, goalTitles] = await Promise.all([
+      this.loadAssignees(rows.map((row) => row.id)),
+      this.loadGoalTitles(rows.map((row) => row.goal_id)),
+    ]);
+    return createTaskListPage(
+      rows.map((row) => mapTaskListRow(
+        row,
+        assignees.get(row.id) ?? [],
+        row.goal_id ? goalTitles.get(row.goal_id) ?? null : null,
+      )),
+      hasNextPage,
+      query,
+    );
+  }
+
+  private async mapCountedListPage(
     rows: readonly TaskListRow[],
     total: number,
     query: TaskReadPageQuery,
@@ -287,7 +394,8 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
   }
 
   async listTasks(query: TaskListQuery): Promise<TaskListPage> {
-    const { from, to } = normalizeTaskReadPage(query);
+    const listStartedAt = Date.now();
+    const { page, pageSize, from, to } = normalizeTaskReadPage(query);
     const assigneeId = query.assigneeId
       ? safeFilterId(query.assigneeId)
       : null;
@@ -297,7 +405,7 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
 
     let request = this.client
       .from("tasks")
-      .select(columns, { count: "exact" })
+      .select(columns)
       .is("deleted_at", null)
       .is("archived_at", null);
 
@@ -335,12 +443,62 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
 
     const sortColumn = SORT_COLUMNS[query.sortField ?? "createdAt"];
     const ascending = (query.sortDirection ?? "asc") === "asc";
-    const result = await request
-      .order(sortColumn, { ascending })
-      .order("id", { ascending })
-      .range(from, to);
-    if (result.error) throw readError("load-task-list-page", result.error);
-    return this.mapListPage((result.data ?? []) as unknown as TaskListRow[], result.count ?? 0, query);
+    const pageStartedAt = Date.now();
+    let pageRequestCompleted = false;
+    try {
+      const result = await request
+        .order(sortColumn, { ascending })
+        .order("id", { ascending })
+        .range(from, to + 1);
+      if (result.error) throw readError("load-task-list-page", result.error);
+      const rows = (result.data ?? []) as unknown as TaskListRow[];
+      const pageRows = rows.slice(0, pageSize);
+      const hasNextPage = rows.length > pageSize;
+      this.emitMetric({
+        operation: "task-list-page",
+        durationMs: elapsedMs(pageStartedAt),
+        rowCount: pageRows.length,
+        probeRowCount: rows.length,
+        success: true,
+        hasNextPage,
+        page,
+        pageSize,
+      });
+      pageRequestCompleted = true;
+      const taskPage = await this.mapTaskListPage(pageRows, hasNextPage, query);
+      this.emitMetric({
+        operation: "task-list-ready",
+        durationMs: elapsedMs(listStartedAt),
+        rowCount: taskPage.items.length,
+        success: true,
+        hasNextPage: taskPage.hasNextPage,
+        page: taskPage.page,
+        pageSize: taskPage.pageSize,
+      });
+      return taskPage;
+    } catch (error) {
+      if (!pageRequestCompleted) {
+        this.emitMetric({
+          operation: "task-list-page",
+          durationMs: elapsedMs(pageStartedAt),
+          rowCount: 0,
+          success: false,
+          errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
+          page,
+          pageSize,
+        });
+      }
+      this.emitMetric({
+        operation: "task-list-ready",
+        durationMs: elapsedMs(listStartedAt),
+        rowCount: 0,
+        success: false,
+        errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
+        page,
+        pageSize,
+      });
+      throw error;
+    }
   }
 
   private applyCollaborationFilter<Builder>(
@@ -435,7 +593,11 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
       .order("id", { ascending })
       .range(from, to);
     if (result.error) throw readError("load-task-children", result.error);
-    return this.mapListPage((result.data ?? []) as unknown as TaskListRow[], result.count ?? 0, query);
+    return this.mapCountedListPage(
+      (result.data ?? []) as unknown as TaskListRow[],
+      result.count ?? 0,
+      query,
+    );
   }
 
   async listGoalTasks(query: GoalTaskPageQuery): Promise<GoalTaskPage> {
@@ -453,7 +615,11 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
       .order("id", { ascending })
       .range(from, to);
     if (result.error) throw readError("load-goal-task-page", result.error);
-    return this.mapListPage((result.data ?? []) as unknown as TaskListRow[], result.count ?? 0, query);
+    return this.mapCountedListPage(
+      (result.data ?? []) as unknown as TaskListRow[],
+      result.count ?? 0,
+      query,
+    );
   }
 
   async listTaskApprovals(query: TaskApprovalQueueQuery): Promise<TaskApprovalQueuePage> {
@@ -538,6 +704,7 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
 
 export function createSupabaseTaskReadRepository(
   client: MirsadSupabaseClient,
+  options?: SupabaseTaskReadRepositoryOptions,
 ): SupabaseTaskReadRepository {
-  return new SupabaseTaskReadRepository(client);
+  return new SupabaseTaskReadRepository(client, options);
 }

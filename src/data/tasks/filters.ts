@@ -4,11 +4,20 @@ import type { Task } from "@/types";
 
 import type {
   TaskListItem,
+  TaskListPage,
   TaskListQuery,
   TaskListSortField,
   TaskPeriodFilter,
   TaskReadSortDirection,
 } from "./contracts";
+
+export function reconcileArchivedTaskListPage(
+  page: TaskListPage,
+  taskId: string,
+): TaskListPage {
+  const items = page.items.filter((task) => task.id !== taskId);
+  return items.length === page.items.length ? page : { ...page, items };
+}
 
 function isoDate(year: number, month: number, day: number): string {
   return new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
@@ -101,6 +110,7 @@ export function toTaskListItem(task: Task): TaskListItem {
     detailTaskCount: task.detailTaskCount,
     completedDetailTaskCount: task.completedDetailTaskCount,
     goalId: task.goalId,
+    goalTitle: null,
     assigneeIds: [...task.assigneeIds],
     priority: task.priority,
     status: task.status,
@@ -116,12 +126,18 @@ export function toTaskListItem(task: Task): TaskListItem {
   };
 }
 
+export function taskListGoalLabel(task: Pick<TaskListItem, "goalId" | "goalTitle">): string {
+  if (!task.goalId) return "مهمة مستقلة";
+  return task.goalTitle ?? "هدف غير متاح";
+}
+
 function sortValue(task: TaskListItem, field: TaskListSortField): string | number {
   if (field === "createdAt") return task.createdAt;
   if (field === "updatedAt") return task.updatedAt;
   if (field === "submittedAt") return task.submittedAt ?? "";
   if (field === "plannedDate") return task.plannedDate;
   if (field === "dueDate") return task.dueDate;
+  if (field === "departmentId") return task.departmentId;
   if (field === "priority") return task.priority;
   if (field === "status") return task.status;
   return task.title;

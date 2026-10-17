@@ -4,6 +4,7 @@ import { createContext, useContext } from "react";
 
 import type { DashboardCoreRole } from "../supabase/dashboard-core";
 import type { User } from "../../types";
+import { isExactTargetedTaskListRoute } from "./snapshot-route-policy";
 
 export type DashboardCoreStatus = "idle" | "pending" | "ready" | "error";
 
@@ -73,6 +74,10 @@ export function isDashboardCoreLandingRoute(
   );
 }
 
+export function isTargetedDashboardCoreRoute(pathname: string): boolean {
+  return isExactTargetedTaskListRoute(pathname);
+}
+
 export function getDashboardContentGate({
   currentUser,
   pathname,
@@ -87,7 +92,10 @@ export function getDashboardContentGate({
   fullSnapshotError: string | null;
 }): DashboardContentGate {
   const useDashboardCore =
-    dashboardCore.enabled && isDashboardCoreLandingRoute(currentUser, pathname);
+    dashboardCore.enabled && (
+      isDashboardCoreLandingRoute(currentUser, pathname) ||
+      isTargetedDashboardCoreRoute(pathname)
+    );
 
   if (!useDashboardCore) {
     return fullSnapshotReady

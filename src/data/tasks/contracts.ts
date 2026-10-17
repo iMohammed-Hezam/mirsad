@@ -16,6 +16,7 @@ export type TaskListSortField =
   | "title"
   | "plannedDate"
   | "dueDate"
+  | "departmentId"
   | "priority"
   | "status"
   | "submittedAt"
@@ -87,7 +88,14 @@ export type TaskListItem = Pick<
   | "createdBy"
   | "createdAt"
   | "updatedAt"
->;
+> & {
+  /**
+   * Enriched only for the displayed targeted list page. Null means the Goal
+   * is unavailable under the current RLS scope (or the auxiliary lookup
+   * failed); it never implies that a non-null goalId is a standalone task.
+   */
+  goalTitle?: string | null;
+};
 
 export interface TaskReadPage<T> {
   items: T[];
@@ -97,7 +105,13 @@ export interface TaskReadPage<T> {
   total: number;
 }
 
-export type TaskListPage = TaskReadPage<TaskListItem>;
+export interface TaskListPage {
+  items: TaskListItem[];
+  page: number;
+  pageSize: number;
+  hasPreviousPage: boolean;
+  hasNextPage: boolean;
+}
 
 export interface TaskDetailCore {
   task: Task;
@@ -186,5 +200,20 @@ export function createTaskReadPage<T>(
     pageSize,
     pageCount: total === 0 ? 0 : Math.ceil(total / pageSize),
     total,
+  };
+}
+
+export function createTaskListPage(
+  items: TaskListItem[],
+  hasNextPage: boolean,
+  query: TaskReadPageQuery,
+): TaskListPage {
+  const { page, pageSize } = normalizeTaskReadPage(query);
+  return {
+    items,
+    page,
+    pageSize,
+    hasPreviousPage: page > 1,
+    hasNextPage,
   };
 }

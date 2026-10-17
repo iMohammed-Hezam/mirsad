@@ -11,7 +11,8 @@ import {
   Select,
   Textarea,
 } from "@/components/ui";
-import { useData } from "@/data/providers/data-provider";
+import { useTaskListActions } from "@/data/providers/task-list-actions";
+import type { TaskListItem } from "@/data/tasks";
 import {
   getPendingTaskDeletionReasonError,
   isTaskDeletionReasonCode,
@@ -23,7 +24,7 @@ import {
 } from "@/types";
 
 interface PendingTaskDeletionDialogProps {
-  task: Task;
+  task: Task | TaskListItem;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onDeleted?: () => void;
@@ -35,7 +36,7 @@ export function PendingTaskDeletionDialog({
   onOpenChange,
   onDeleted,
 }: PendingTaskDeletionDialogProps) {
-  const { deletePendingTask } = useData();
+  const { deletePendingTask } = useTaskListActions();
   const [reasonCode, setReasonCode] = useState("");
   const [reasonDetails, setReasonDetails] = useState("");
   const [reasonError, setReasonError] = useState<string | null>(null);
@@ -69,11 +70,14 @@ export function PendingTaskDeletionDialog({
     setIsDeleting(true);
     setReasonError(null);
     try {
-      await deletePendingTask({
-        taskId: task.id,
-        reasonCode,
-        ...(reasonCode === "other" ? { reasonDetails } : {}),
-      });
+      await deletePendingTask(
+        {
+          taskId: task.id,
+          reasonCode,
+          ...(reasonCode === "other" ? { reasonDetails } : {}),
+        },
+        task,
+      );
       toast.success("تم حذف المهمة وتسجيل العملية بنجاح.");
       resetForm();
       onOpenChange(false);

@@ -41,6 +41,7 @@ test("بطاقات اللوحتين وصفحتا القوائم تدعم الا�
   const department = readFileSync(new URL("../src/features/dashboard/department-dashboard.tsx", import.meta.url), "utf8");
   const goals = readFileSync(new URL("../src/features/goals/goals-module.tsx", import.meta.url), "utf8");
   const tasks = readFileSync(new URL("../src/features/tasks/tasks-module.tsx", import.meta.url), "utf8");
+  const taskRouteState = readFileSync(new URL("../src/features/tasks/task-list-route-state.ts", import.meta.url), "utf8");
 
   assert.match(statCard, /href\?: string/);
   assert.match(statCard, /عرض تفاصيل/);
@@ -48,6 +49,7 @@ test("بطاقات اللوحتين وصفحتا القوائم تدعم الا�
   assert.match(management, /taskListHref/);
   assert.match(department, /dateFrom: weekStart, dateTo: weekEnd/);
   assert.match(goals, /goalFiltersFromSearchParams/);
-  assert.match(tasks, /taskFiltersFromSearchParams/);
-  assert.match(tasks, /timing === "on_time"/);
+  assert.match(tasks, /parseTaskListRouteState/);
+  assert.match(taskRouteState, /filters\.timing === "on_time"/);
+  assert.match(tasks, /router\.replace/);
 });

@@ -1,7 +1,8 @@
 import { canReviewTaskApproval, canReviewTaskRouting } from "@/lib/permissions";
-import type { Task } from "@/types";
+import type { Goal, Task } from "@/types";
 
 import {
+  createTaskListPage,
   createTaskReadPage,
   normalizeTaskReadPage,
   TaskReadNotFoundError,
@@ -26,6 +27,7 @@ import {
 
 export interface MockTaskReadRepositoryOptions {
   tasks: readonly Task[] | (() => readonly Task[]);
+  goals?: readonly Pick<Goal, "id" | "title">[] | (() => readonly Pick<Goal, "id" | "title">[]);
   canReadTask?: (task: Task) => boolean;
 }
 
@@ -33,9 +35,19 @@ function sourceTasks(source: MockTaskReadRepositoryOptions["tasks"]): readonly T
   return typeof source === "function" ? source() : source;
 }
 
+function sourceGoals(source: MockTaskReadRepositoryOptions["goals"]): readonly Pick<Goal, "id" | "title">[] {
+  if (!source) return [];
+  return typeof source === "function" ? source() : source;
+}
+
 function pageItems<T>(items: readonly T[], page: number, pageSize: number): T[] {
   const from = (page - 1) * pageSize;
   return items.slice(from, from + pageSize);
+}
+
+function probePageItems<T>(items: readonly T[], page: number, pageSize: number): T[] {
+  const from = (page - 1) * pageSize;
+  return items.slice(from, from + pageSize + 1);
 }
 
 export class MockTaskReadRepository implements TaskReadRepository {
@@ -48,9 +60,13 @@ export class MockTaskReadRepository implements TaskReadRepository {
 
   async listTasks(query: TaskListQuery): Promise<TaskListPage> {
     const { page, pageSize } = normalizeTaskReadPage(query);
+    const goalTitles = new Map(sourceGoals(this.options.goals).map((goal) => [goal.id, goal.title]));
     const items = this.readableTasks()
       .filter((task) => matchesTaskListQuery(task, query))
-      .map(toTaskListItem)
+      .map((task) => ({
+        ...toTaskListItem(task),
+        goalTitle: task.goalId ? goalTitles.get(task.goalId) ?? null : null,
+      }))
       .sort((left, right) =>
         compareTaskListItems(
           left,
@@ -59,7 +75,12 @@ export class MockTaskReadRepository implements TaskReadRepository {
           query.sortDirection ?? "asc",
         ),
       );
-    return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
+    const probedItems = probePageItems(items, page, pageSize);
+    return createTaskListPage(
+      probedItems.slice(0, pageSize),
+      probedItems.length > pageSize,
+      query,
+    );
   }
 
   async getTaskDetailCore(taskId: string): Promise<TaskDetailCore> {
