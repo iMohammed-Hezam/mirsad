@@ -180,7 +180,7 @@ test("جميع المهام تضيف Pending المرئية فقط وتحافظ 
   );
 });
 
-test("واجهة جميع المهام تستخدم القراءة الموجهة وتفاصيل المهمة تبقى مؤقتًا على allTasks", () => {
+test("واجهتا جميع المهام وتفاصيل المهمة تستخدمان القراءة الموجهة", () => {
   const source = readFileSync(
     new URL("../src/features/tasks/tasks-module.tsx", import.meta.url),
     "utf8",
@@ -199,7 +199,9 @@ test("واجهة جميع المهام تستخدم القراءة الموجه�
   assert.doesNotMatch(allTasksPage, /selectAllTasksPageEntries\(allTasks, tasks\)/);
   assert.match(source, /approvalStatus === "pending" \? <TaskApprovalBadge/);
   assert.match(source, /const editable = canEditTask\(currentUser, task\)/);
-  assert.match(taskDetailsPage, /const task = allTasks\.find/);
+  assert.match(taskDetailsPage, /useTargetedTaskDetail\(taskId\)/);
+  assert.match(taskDetailsPage, /const task = detail\.task/);
+  assert.doesNotMatch(taskDetailsPage, /const task = allTasks\.find/);
   assert.match(taskDetailsPage, /task\.approvalStatus === "approved"/);
   assert.doesNotMatch(taskDetailsPage, /reviewTaskApproval/);
 });

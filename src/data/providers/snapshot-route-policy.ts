@@ -16,12 +16,24 @@ export function isExactTargetedTaskListRoute(pathname: string): boolean {
   return pathname === "/tasks";
 }
 
+export function isDirectTargetedTaskDetailRoute(pathname: string): boolean {
+  const match = /^\/tasks\/([^/]+)$/.exec(pathname);
+  return Boolean(match && match[1] !== "new");
+}
+
+export function isTargetedTaskSnapshotSuppressedRoute(pathname: string): boolean {
+  return (
+    isExactTargetedTaskListRoute(pathname) ||
+    isDirectTargetedTaskDetailRoute(pathname)
+  );
+}
+
 export function shouldRunLegacySnapshot(
   pathname: string,
   trigger: LegacySnapshotTrigger,
 ): boolean {
   return !(
-    isExactTargetedTaskListRoute(pathname) &&
+    isTargetedTaskSnapshotSuppressedRoute(pathname) &&
     TARGETED_TASK_LIST_SUPPRESSED_TRIGGERS.has(trigger)
   );
 }

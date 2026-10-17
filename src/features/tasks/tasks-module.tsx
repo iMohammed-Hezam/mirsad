@@ -48,6 +48,10 @@ import {
 } from "@/data/tasks";
 import { useData } from "@/data/providers/data-provider";
 import { useTaskListActions } from "@/data/providers/task-list-actions";
+import {
+  useTaskDetailActions,
+  type TaskDetailActions,
+} from "@/data/providers/task-detail-actions";
 import { DataTable } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
 import {
@@ -94,6 +98,10 @@ import {
 } from "@/features/tasks/task-list-route-state";
 import { useTargetedTaskList } from "@/features/tasks/use-targeted-task-list";
 import {
+  useTargetedTaskDetail,
+  type TaskDetailSectionStatus,
+} from "@/features/tasks/use-targeted-task-detail";
+import {
   formatTrackedDuration,
 } from "@/lib/task-timer";
 import { getTaskExecutionSnapshot, type TaskExecutionState } from "@/lib/task-execution";
@@ -107,11 +115,14 @@ import {
   TASK_ROUTING_STATUS_LABELS,
   TASK_STATUS_LABELS,
   WEEK_DAY_LABELS,
+  type CreateTaskInput,
   type Task,
   type TaskActivityEvent,
+  type TaskPauseEntry,
   type TaskApprovalStatus,
   type TaskPriority,
   type TaskStatus,
+  type TaskTimeEntry,
 } from "@/types";
 
 function priorityVariant(priority: TaskPriority) {
@@ -246,12 +257,16 @@ function TaskExecutionSummary({
   task,
   events,
   loadState,
+  timeEntries,
+  timePauses,
 }: {
   task: Task;
   events: TaskActivityEvent[];
   loadState: TaskActivityLoadState;
+  timeEntries: TaskTimeEntry[];
+  timePauses: TaskPauseEntry[];
 }) {
-  const { users, timeEntries, timePauses } = useData();
+  const { users } = useData();
   const [now, setNow] = useState(() => new Date());
   const taskEntries = timeEntries.filter((entry) => entry.taskId === task.id);
   const taskPauses = timePauses.filter((pause) => pause.taskId === task.id);
@@ -935,8 +950,18 @@ const detailTaskSchema = z
     path: ["dueDate"],
   });
 
-function TaskDelegationPanel({ task, detailTasks }: { task: Task; detailTasks: Task[] }) {
-  const { currentUser, users, settings, createTask } = useData();
+function TaskDelegationPanel({
+  task,
+  detailTasks,
+  createDetailTask,
+  onCreated,
+}: {
+  task: Task;
+  detailTasks: TaskListItem[];
+  createDetailTask?: TaskDetailActions["createDetailTask"];
+  onCreated?: () => void;
+}) {
+  const { currentUser, users, settings, createTask: createWorkspaceTask } = useData();
   const [open, setOpen] = useState(false);
   const team = users.filter(
     (user) =>
@@ -972,7 +997,7 @@ function TaskDelegationPanel({ task, detailTasks }: { task: Task; detailTasks: T
 
   async function submit(values: z.infer<typeof detailTaskSchema>) {
     try {
-      await createTask({
+      const input: CreateTaskInput = {
         title: values.title,
         notes: values.notes ?? "",
         plannedDate: values.plannedDate,
@@ -992,7 +1017,10 @@ function TaskDelegationPanel({ task, detailTasks }: { task: Task; detailTasks: T
           values.timerEnabled && values.estimatedMinutes
             ? Number(values.estimatedMinutes)
             : null,
-      });
+      };
+      if (createDetailTask) await createDetailTask(task, input);
+      else await createWorkspaceTask(input);
+      onCreated?.();
       toast.success("تمت إضافة المهمة التفصيلية وتحديث تقدم المهمة الرئيسية");
       setOpen(false);
       form.reset({
@@ -1493,20 +1521,13 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const router = useRouter();
   const {
     currentUser,
-    allTasks,
-    goals,
     departments,
     users,
-    nonCompletionReports,
     taskActivityEvents,
-    taskApprovalEvents,
-    taskRoutingEvents,
     loadTaskActivityEvents,
-    recordTaskFirstView,
-    setTaskStatus,
-    toggleTaskCompletion,
-    archiveTask,
   } = useData();
+  const detail = useTargetedTaskDetail(taskId);
+  const detailActions = useTaskDetailActions();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [activityLoadResult, setActivityLoadResult] = useState<{
     key: string;
@@ -1520,13 +1541,13 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
       : "loading";
   const activityLoaderRef = useRef(loadTaskActivityEvents);
   const firstViewAttemptRef = useRef<string | null>(null);
-  const task = allTasks.find((item) => item.id === taskId);
-  const parentTask = task?.parentTaskId
-    ? allTasks.find((item) => item.id === task.parentTaskId)
-    : undefined;
-  const childTasks = allTasks
-    .filter((item) => item.parentTaskId === taskId && !item.deletedAt && !item.archivedAt)
-    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  const task = detail.task;
+  const parentTask = detail.parent.data;
+  const childTasks = detail.children.data?.items ?? [];
+  const execution = detail.execution.data ?? {
+    timeEntries: [],
+    timePauses: [],
+  };
   const canRecordFirstView = Boolean(
     task &&
       isTaskExecutor(currentUser) &&
@@ -1550,6 +1571,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   }, [loadTaskActivityEvents]);
 
   useEffect(() => {
+    if (!task) return;
     let active = true;
     const requestKey = activityRequestKey;
     void Promise.resolve(activityLoaderRef.current(taskId))
@@ -1562,7 +1584,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
     return () => {
       active = false;
     };
-  }, [activityRequestKey, taskId]);
+  }, [activityRequestKey, task, taskId]);
 
   useEffect(() => {
     if (
@@ -1574,8 +1596,10 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
     const attemptKey = `${taskId}:${currentUser.id}`;
     if (firstViewAttemptRef.current === attemptKey) return;
     firstViewAttemptRef.current = attemptKey;
+    const targetedTask = task;
+    if (!targetedTask) return;
 
-    void Promise.resolve(recordTaskFirstView(taskId)).catch(() => {
+    void Promise.resolve(detailActions.recordTaskFirstView(targetedTask)).catch(() => {
       firstViewAttemptRef.current = null;
     });
   }, [
@@ -1583,13 +1607,17 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
     canRecordFirstView,
     currentUser,
     hasRecordedFirstView,
-    recordTaskFirstView,
+    detailActions,
+    task,
     taskId,
   ]);
 
-  if (!task) return <MissingTask />;
+  if (detail.core.status === "loading" || detail.core.status === "idle") {
+    return <TaskDetailSkeleton />;
+  }
+  if (detail.core.status === "error" || !task) return <MissingTask />;
   const department = departments.find((item) => item.id === task.departmentId);
-  const goal = goals.find((item) => item.id === task.goalId);
+  const goal = detail.goal.data;
   const assignees = task.assigneeIds.map((id) => users.find((user) => user.id === id)).filter(Boolean);
   const creator = users.find((user) => user.id === task.createdBy);
   const editable = task.approvalStatus === "approved" && canEditTask(currentUser, task);
@@ -1606,16 +1634,16 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         currentUser.departmentId === task.requestingDepartmentId),
   );
   const executorHomeHref = currentUser?.role === "department_supervisor" ? "/department" : "/employee";
-  const taskReports = nonCompletionReports
-    .filter((report) => report.taskId === task.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const approvalEvents = taskApprovalEvents
-    .filter((event) => event.taskId === task.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const taskReports = detail.reports.data ?? [];
+  const approvalEvents = detail.approval.data ?? [];
   const awaitingApproval = task.approvalStatus !== "approved";
-  const routingEvents = taskRoutingEvents
-    .filter((event) => event.taskId === task.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const routingEvents = detail.routing.data ?? [];
+  const executionLoadState: TaskActivityLoadState =
+    detail.execution.status === "error" || activityLoadState === "error"
+      ? "error"
+      : detail.execution.status !== "loaded" || activityLoadState === "loading"
+        ? "loading"
+        : "loaded";
   const canEditReturnedSubmission = Boolean(
     currentUser?.role === "employee" &&
       task.createdBy === currentUser.id &&
@@ -1623,8 +1651,12 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   );
 
   async function changeStatus(status: TaskStatus) {
+    if (!task) return;
     try {
-      await setTaskStatus(taskId, status);
+      await detailActions.setTaskStatus(task, status);
+      detail.core.reload();
+      detail.execution.reload();
+      setActivityReloadKey((value) => value + 1);
       toast.success(`تم تحديث الحالة إلى ${TASK_STATUS_LABELS[status]}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر تحديث الحالة");
@@ -1639,7 +1671,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         title={task.title}
         description={task.notes || "لا توجد ملاحظات إضافية لهذه المهمة."}
         icon={ListChecks}
-        actions={<><TaskReminderButton task={task} />{canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "super_admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await archiveTask(task.id); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button></> : deletable ? <><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف المهمة</Button>{task.approvalStatus === "pending" ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href={`/task-approvals?taskId=${encodeURIComponent(task.id)}`}>مراجعة الطلب</Link> : null}</> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "super_admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}</>}
+        actions={<><TaskReminderButton task={task} />{canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "super_admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await detailActions.archiveTask(task); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button></> : deletable ? <><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف المهمة</Button>{task.approvalStatus === "pending" ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href={`/task-approvals?taskId=${encodeURIComponent(task.id)}`}>مراجعة الطلب</Link> : null}</> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "super_admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}</>}
       />
 
       {awaitingApproval ? (
@@ -1648,6 +1680,11 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
           <CardContent>
             {task.approvalNote ? <p className="rounded-xl bg-white p-4 text-sm leading-7 text-amber-900"><strong>ملاحظة المشرف:</strong> {task.approvalNote}</p> : null}
             <div className="mt-4 space-y-3">
+              <TaskDetailSectionNotice
+                status={detail.approval.status}
+                label="سجل الاعتماد"
+                onRetry={detail.approval.reload}
+              />
               {approvalEvents.map((event) => {
                 const actor = users.find((user) => user.id === event.actorId);
                 return <div key={event.id} className="border-r-2 border-amber-200 pr-3"><p className="text-xs font-black text-[#123F5D]">{TASK_APPROVAL_EVENT_LABELS[event.eventType]}</p><p className="mt-1 text-[10px] text-slate-400">{actor?.fullName ?? "النظام"} • {formatArabicDate(event.createdAt, "d MMM yyyy، HH:mm")}</p>{event.note ? <p className="mt-1 text-xs text-slate-600">{event.note}</p> : null}</div>;
@@ -1666,6 +1703,11 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
           <CardContent>
             {task.routingNote ? <p className="mb-4 rounded-xl bg-white p-4 text-sm leading-7 text-amber-900"><strong>سبب/ملاحظة الإدارة:</strong> {task.routingNote}</p> : null}
             <div className="space-y-3">
+              <TaskDetailSectionNotice
+                status={detail.routing.status}
+                label="سجل التوجيه"
+                onRetry={detail.routing.reload}
+              />
               {routingEvents.map((event) => {
                 const actor = users.find((user) => user.id === event.actorId);
                 const requested = departments.find((item) => item.id === event.requestedDepartmentId);
@@ -1683,6 +1725,13 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
           <span>هذه مهمة تفصيلية ضمن: {parentTask.title}</span>
           <ArrowLeft className="mr-auto h-4 w-4" />
         </Link>
+      ) : task.parentTaskId ? (
+        <TaskDetailSectionNotice
+          className="mb-5"
+          status={detail.parent.status}
+          label="المهمة الرئيسية"
+          onRetry={detail.parent.reload}
+        />
       ) : null}
 
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
@@ -1691,7 +1740,16 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
             <CardHeader className="flex-row items-center justify-between"><div><CardTitle>حالة المهمة</CardTitle><p className="mt-1 text-xs text-slate-500">لا تحتاج المهمة إلى اعتماد بعد الإنجاز.</p></div><StatusBadge status={TASK_STATUS_LABELS[task.status]} /></CardHeader>
             <CardContent>
               {canExecuteDirectly ? (
-                <EmployeeTaskStatusActions task={task} />
+                <EmployeeTaskStatusActions
+                  task={task}
+                  targetedExecution={execution}
+                  targetedActions={detailActions}
+                  onChanged={() => {
+                    detail.core.reload();
+                    detail.execution.reload();
+                    setActivityReloadKey((value) => value + 1);
+                  }}
+                />
               ) : isAssignedExecutor && task.detailTaskCount > 0 ? (
                 <div className="rounded-xl border border-blue-100 bg-blue-50/40 p-4 text-xs leading-6 text-[#1B64B8]">
                   حالة هذه المهمة الرئيسية تُحدّث تلقائيًا من إنجاز مهام الفريق التفصيلية ({task.completedDetailTaskCount} من {task.detailTaskCount}).
@@ -1703,19 +1761,49 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
                   ))}
                 </div>
               ) : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
-              {["completed", "not_completed"].includes(task.status) && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await toggleTaskCompletion(task.id); toast.success("أعيدت المهمة إلى قيد التنفيذ وبقي سجل الإغلاق محفوظًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
+              {["completed", "not_completed"].includes(task.status) && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await detailActions.toggleTaskCompletion(task); detail.core.reload(); detail.execution.reload(); setActivityReloadKey((value) => value + 1); toast.success("أعيدت المهمة إلى قيد التنفيذ وبقي سجل الإغلاق محفوظًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
             </CardContent>
           </Card> : null}
 
-          {canExecuteDirectly ? <TaskTimerPanel task={task} /> : null}
+          {canExecuteDirectly ? (
+            detail.execution.status === "loaded" ? (
+              <TaskTimerPanel task={task} targetedExecution={execution} />
+            ) : (
+              <TaskDetailSectionNotice
+                status={detail.execution.status}
+                label="بيانات المؤقت"
+                onRetry={detail.execution.reload}
+              />
+            )
+          ) : null}
           {!awaitingApproval && !awaitingRouting && canViewExecutionSummary ? (
             <TaskExecutionSummary
               task={task}
               events={taskEvents}
-              loadState={activityLoadState}
+              loadState={executionLoadState}
+              timeEntries={execution.timeEntries}
+              timePauses={execution.timePauses}
             />
           ) : null}
-          {!awaitingApproval && !awaitingRouting && task.parentTaskId === null ? <TaskDelegationPanel task={task} detailTasks={childTasks} /> : null}
+          {!awaitingApproval && !awaitingRouting && task.parentTaskId === null ? (
+            detail.children.status === "loaded" ? (
+              <TaskDelegationPanel
+                task={task}
+                detailTasks={childTasks}
+                createDetailTask={detailActions.createDetailTask}
+                onCreated={() => {
+                  detail.core.reload();
+                  detail.children.reload();
+                }}
+              />
+            ) : (
+              <TaskDetailSectionNotice
+                status={detail.children.status}
+                label="المهام التفصيلية"
+                onRetry={detail.children.reload}
+              />
+            )
+          ) : null}
           {!awaitingApproval && !awaitingRouting ? (
             <TaskActivityTimeline
               task={task}
@@ -1724,9 +1812,33 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
               onRetry={() => setActivityReloadKey((value) => value + 1)}
             />
           ) : null}
-          {!awaitingApproval && !awaitingRouting ? <TaskConversation task={task} childTasks={childTasks} /> : null}
+          {!awaitingApproval && !awaitingRouting ? (
+            <TaskConversation
+              task={task}
+              childTasks={childTasks}
+              messages={detail.conversation.data?.messages ?? []}
+              threadReads={detail.conversation.data?.threadReads ?? []}
+              loadState={detail.conversation.status}
+              onMessageCreated={() => detail.conversation.reload()}
+              onRetry={detail.conversation.reload}
+            />
+          ) : null}
 
-          {taskReports.length ? (
+          {detail.reports.status === "error" ? (
+            <TaskDetailSectionNotice
+              status="error"
+              label="أسباب عدم الإنجاز"
+              onRetry={detail.reports.reload}
+            />
+          ) : null}
+
+          {detail.reports.status === "loading" || detail.reports.status === "idle" ? (
+            <TaskDetailSectionNotice
+              status={detail.reports.status}
+              label="أسباب عدم الإنجاز"
+              onRetry={detail.reports.reload}
+            />
+          ) : taskReports.length ? (
             <Card className={task.status === "not_completed" ? "border-red-200 bg-red-50/30" : ""}>
               <CardHeader className="flex-row items-center justify-between">
                 <div><CardTitle>أسباب عدم الإنجاز</CardTitle><p className="mt-1 text-xs text-slate-500">سجل محفوظ حتى عند إعادة فتح المهمة.</p></div>
@@ -1757,7 +1869,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
             </CardContent>
           </Card>
 
-          {goal ? <Card><CardHeader><CardTitle>الهدف المرتبط</CardTitle></CardHeader><CardContent><Link className="flex items-center gap-3 rounded-xl border border-slate-100 p-4 transition hover:border-blue-200" href={`/goals/${goal.id}`}><span className="grid h-10 w-10 place-items-center rounded-lg bg-[#EAF3FF] text-[#2F80ED]"><GoalIcon className="h-5 w-5" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-black text-[#123F5D]">{goal.title}</p><p className="mt-1 text-xs text-slate-400">تقدم الهدف {goal.progress}٪ • {goal.completedTaskCount} من {goal.taskCount} مهام</p></div><ArrowLeft className="h-4 w-4 text-slate-400" /></Link></CardContent></Card> : null}
+          {goal ? <Card><CardHeader><CardTitle>الهدف المرتبط</CardTitle></CardHeader><CardContent><Link className="flex items-center gap-3 rounded-xl border border-slate-100 p-4 transition hover:border-blue-200" href={`/goals/${goal.id}`}><span className="grid h-10 w-10 place-items-center rounded-lg bg-[#EAF3FF] text-[#2F80ED]"><GoalIcon className="h-5 w-5" /></span><div className="min-w-0 flex-1"><p className="truncate text-sm font-black text-[#123F5D]">{goal.title}</p><p className="mt-1 text-xs text-slate-400">تقدم الهدف {goal.progress}٪ • {goal.completedTaskCount} من {goal.taskCount} مهام</p></div><ArrowLeft className="h-4 w-4 text-slate-400" /></Link></CardContent></Card> : task.goalId ? <TaskDetailSectionNotice status={detail.goal.status} label="الهدف المرتبط" onRetry={detail.goal.reload} /> : null}
         </div>
 
         <div className="space-y-5">
@@ -1786,6 +1898,49 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         onOpenChange={setConfirmDelete}
         onDeleted={() => router.replace("/tasks")}
       />
+    </div>
+  );
+}
+
+function TaskDetailSectionNotice({
+  status,
+  label,
+  onRetry,
+  className = "",
+}: {
+  status: TaskDetailSectionStatus;
+  label: string;
+  onRetry: () => void;
+  className?: string;
+}) {
+  if (status === "loaded") return null;
+  if (status === "error") {
+    return (
+      <div className={`rounded-xl border border-red-100 bg-red-50/50 px-4 py-4 text-center ${className}`}>
+        <p className="text-xs font-bold text-[#D64545]">تعذر تحميل {label}.</p>
+        <Button className="mt-3" size="sm" variant="outline" onClick={onRetry}>
+          إعادة المحاولة
+        </Button>
+      </div>
+    );
+  }
+  return (
+    <div className={`space-y-2 rounded-xl border border-slate-100 bg-white p-4 ${className}`} aria-live="polite">
+      <div className="h-4 animate-pulse rounded bg-slate-100" />
+      <p className="text-center text-[10px] text-slate-400">جارٍ تحميل {label}...</p>
+    </div>
+  );
+}
+
+function TaskDetailSkeleton() {
+  return (
+    <div className="space-y-5" aria-live="polite">
+      <div className="h-24 animate-pulse rounded-2xl bg-slate-100" />
+      <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
+        <div className="h-96 animate-pulse rounded-2xl bg-white" />
+        <div className="h-72 animate-pulse rounded-2xl bg-white" />
+      </div>
+      <p className="text-center text-xs text-slate-400">جارٍ تحميل تفاصيل المهمة...</p>
     </div>
   );
 }

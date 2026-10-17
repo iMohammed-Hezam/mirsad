@@ -6,12 +6,20 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Textarea } from "@/components/ui";
 import { useData } from "@/data/providers/data-provider";
+import { useTaskDetailActions } from "@/data/providers/task-detail-actions";
+import type { TaskListItem } from "@/data/tasks";
 import { formatArabicDate } from "@/lib/date-utils";
 import {
   canAccessTaskConversation,
   getTaskParticipantIds,
 } from "@/lib/task-collaboration";
-import { ROLE_LABELS, type Task, type TaskMessage } from "@/types";
+import {
+  ROLE_LABELS,
+  type Task,
+  type TaskMessage,
+  type TaskThreadRead,
+} from "@/types";
+import type { TaskDetailSectionStatus } from "./use-targeted-task-detail";
 
 const URL_PATTERN = /(https?:\/\/[^\s]+)/g;
 
@@ -35,20 +43,32 @@ function MessageBody({ body }: { body: string }) {
   );
 }
 
-type DisplayMessage = TaskMessage & { sourceTask: Task };
+type ConversationTask = Task | TaskListItem;
+type DisplayMessage = TaskMessage & { sourceTask: ConversationTask };
 
-export function TaskConversation({ task, childTasks }: { task: Task; childTasks: Task[] }) {
-  const {
-    currentUser,
-    users,
-    taskMessages,
-    taskThreadReads,
-    createTaskMessage,
-    markTaskThreadRead,
-  } = useData();
+export function TaskConversation({
+  task,
+  childTasks,
+  messages: scopedMessages,
+  threadReads,
+  loadState,
+  onMessageCreated,
+  onRetry,
+}: {
+  task: Task;
+  childTasks: TaskListItem[];
+  messages: TaskMessage[];
+  threadReads: TaskThreadRead[];
+  loadState: TaskDetailSectionStatus;
+  onMessageCreated: (message: TaskMessage) => void;
+  onRetry: () => void;
+}) {
+  const { currentUser, users } = useData();
+  const { createTaskMessage, markTaskThreadRead } = useTaskDetailActions();
   const [body, setBody] = useState("");
   const [mentionedUserIds, setMentionedUserIds] = useState<string[]>([]);
   const [sending, setSending] = useState(false);
+  const [localThreadReadUpdates, setLocalThreadReadUpdates] = useState<TaskThreadRead[]>([]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const markedReadKeyRef = useRef("");
   const threadTasks = useMemo(
@@ -57,14 +77,14 @@ export function TaskConversation({ task, childTasks }: { task: Task; childTasks:
   );
   const threadTaskIds = useMemo(() => threadTasks.map((item) => item.id), [threadTasks]);
   const messages = useMemo<DisplayMessage[]>(
-    () => taskMessages
+    () => scopedMessages
       .filter((message) => threadTaskIds.includes(message.taskId))
       .map((message) => ({
         ...message,
-        sourceTask: threadTasks.find((item) => item.id === message.taskId) as Task,
+        sourceTask: threadTasks.find((item) => item.id === message.taskId) as ConversationTask,
       }))
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
-    [taskMessages, threadTaskIds, threadTasks],
+    [scopedMessages, threadTaskIds, threadTasks],
   );
   const canParticipate = canAccessTaskConversation(currentUser, task);
   const participantIds = useMemo(() => {
@@ -83,10 +103,21 @@ export function TaskConversation({ task, childTasks }: { task: Task; childTasks:
         participantIds.has(user.id) &&
         user.fullName.toLocaleLowerCase("ar").includes(mentionQuery),
       ).slice(0, 6);
+  const effectiveThreadReads = useMemo(() => {
+    const merged = [...threadReads];
+    for (const update of localThreadReadUpdates) {
+      const existingIndex = merged.findIndex(
+        (item) => item.taskId === update.taskId && item.profileId === update.profileId,
+      );
+      if (existingIndex === -1) merged.push(update);
+      else merged[existingIndex] = update;
+    }
+    return merged;
+  }, [localThreadReadUpdates, threadReads]);
   const unreadCount = currentUser
     ? messages.filter((message) => {
         if (message.authorId === currentUser.id) return false;
-        const readAt = taskThreadReads.find(
+        const readAt = effectiveThreadReads.find(
           (read) => read.taskId === message.taskId && read.profileId === currentUser.id,
         )?.lastReadAt;
         return !readAt || message.createdAt > readAt;
@@ -101,7 +132,16 @@ export function TaskConversation({ task, childTasks }: { task: Task; childTasks:
     if (markedReadKeyRef.current === readKey) return;
     markedReadKeyRef.current = readKey;
     for (const taskId of threadTaskIds) {
-      void Promise.resolve(markTaskThreadRead(taskId)).catch(() => undefined);
+      void Promise.resolve(markTaskThreadRead(taskId))
+        .then((read) => {
+          setLocalThreadReadUpdates((current) => [
+            ...current.filter(
+              (item) => !(item.taskId === read.taskId && item.profileId === read.profileId),
+            ),
+            read,
+          ]);
+        })
+        .catch(() => undefined);
     }
   }, [canParticipate, currentUser?.id, markTaskThreadRead, messages, threadKey, threadTaskIds]);
 
@@ -131,6 +171,7 @@ export function TaskConversation({ task, childTasks }: { task: Task; childTasks:
         return user ? body.includes(`@${user.fullName}`) : false;
       });
       const message = await createTaskMessage(task.id, body, activeMentions);
+      onMessageCreated(message);
       markedReadKeyRef.current = `${currentUser?.id ?? "anonymous"}:${threadKey}:${message.id}`;
       setBody("");
       setMentionedUserIds([]);
@@ -163,7 +204,23 @@ export function TaskConversation({ task, childTasks }: { task: Task; childTasks:
       </CardHeader>
       <CardContent className="p-0">
         <div ref={scrollRef} className="max-h-[430px] min-h-52 space-y-3 overflow-y-auto bg-[#F8FAFC] p-4">
-          {messages.length ? messages.map((message) => {
+          {loadState === "loading" || loadState === "idle" ? (
+            <div className="space-y-3" aria-live="polite">
+              {[0, 1, 2].map((item) => (
+                <div key={item} className="h-16 animate-pulse rounded-xl bg-white" />
+              ))}
+              <p className="text-center text-xs text-slate-400">جارٍ تحميل محادثة المهمة...</p>
+            </div>
+          ) : loadState === "error" ? (
+            <div className="grid min-h-44 place-items-center text-center">
+              <div>
+                <p className="text-xs font-bold text-[#D64545]">تعذر تحميل محادثة المهمة.</p>
+                <Button className="mt-3" size="sm" variant="outline" onClick={onRetry}>
+                  إعادة المحاولة
+                </Button>
+              </div>
+            </div>
+          ) : messages.length ? messages.map((message) => {
             const author = users.find((user) => user.id === message.authorId);
             const mine = message.authorId === currentUser?.id;
             const fromChild = message.sourceTask.id !== task.id;

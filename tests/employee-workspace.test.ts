@@ -271,7 +271,8 @@ test("تفاصيل المهمة تعرض الخط الزمني وتسجل أول
   );
 
   assert.match(tasksModule, /الخط الزمني للمهمة/);
-  assert.match(tasksModule, /recordTaskFirstView\(taskId\)/);
+  assert.match(tasksModule, /detailActions\.recordTaskFirstView\(targetedTask\)/);
+  assert.match(tasksModule, /activityLoaderRef\.current\(taskId\)/);
   assert.match(tasksModule, /event\.eventType === "first_viewed"/);
   assert.match(tasksModule, /يعرض إسنادك وإجراءاتك الشخصية فقط/);
 });

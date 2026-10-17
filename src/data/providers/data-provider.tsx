@@ -135,6 +135,10 @@ import {
   TaskListActionsProvider,
   type TaskListActions,
 } from "./task-list-actions";
+import {
+  TaskDetailActionsProvider,
+  type TaskDetailActions,
+} from "./task-detail-actions";
 import type { DataContextValue, DataFilters, DataProviderProps } from "./types";
 
 export const DEFAULT_DATA_STORAGE_KEY = "mirsad:demo-data:v1";
@@ -3433,9 +3437,29 @@ export function DataProvider({
       sendTaskReminder(task.id, message),
   };
 
+  const taskDetailActions: TaskDetailActions = {
+    archiveTask: async (task) => archiveTask(task.id),
+    createDetailTask: async (_parent, input) => createTask(input),
+    createTaskMessage: async (taskId, body, mentionedUserIds) =>
+      createTaskMessage(taskId, body, mentionedUserIds),
+    deletePendingTask: async (input) => {
+      deletePendingTask(input);
+    },
+    markTaskNotCompleted: async (task, reason) =>
+      markTaskNotCompleted(task.id, reason),
+    markTaskThreadRead: async (taskId) => markTaskThreadRead(taskId),
+    pauseTaskTimer: async (task) => pauseTaskTimer(task.id),
+    recordTaskFirstView: async (task) => recordTaskFirstView(task.id),
+    setTaskStatus: async (task, status) => setTaskStatus(task.id, status),
+    startTaskTimer: async (task) => startTaskTimer(task.id),
+    toggleTaskCompletion: async (task) => toggleTaskCompletion(task.id),
+  };
+
   return (
     <TaskListActionsProvider value={taskListActions}>
-      <DataContext.Provider value={value}>{children}</DataContext.Provider>
+      <TaskDetailActionsProvider value={taskDetailActions}>
+        <DataContext.Provider value={value}>{children}</DataContext.Provider>
+      </TaskDetailActionsProvider>
     </TaskListActionsProvider>
   );
 }
