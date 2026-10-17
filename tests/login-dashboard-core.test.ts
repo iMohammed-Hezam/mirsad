@@ -226,7 +226,16 @@ test("P3A does not present fake landing data and delegates notification readines
 test("P3A preserves the workspace Snapshot contract while notifications load independently", () => {
   assert.match(providerSource, /isHydrated: loadingState\.fullSnapshotReady/);
   assert.match(providerSource, /const next = await adapter\.loadSnapshot\(\)/);
-  assert.match(snapshotSource, /client\.from\("tasks"\)\.select\("\*"\)/);
+  assert.match(snapshotSource, /readAllSnapshotPages<TaskRow>\(\{/);
+  assert.match(
+    snapshotSource,
+    /\.from\("tasks"\)[\s\S]*?\.order\("created_at", \{ ascending: true \}\)[\s\S]*?\.order\("id", \{ ascending: true \}\)[\s\S]*?\.range\(from, to\)/,
+  );
+  assert.match(snapshotSource, /readAllSnapshotPages<TaskAssigneeRow>\(\{/);
+  assert.match(
+    snapshotSource,
+    /\.from\("task_assignees"\)[\s\S]*?\.order\("created_at", \{ ascending: true \}\)[\s\S]*?\.order\("id", \{ ascending: true \}\)[\s\S]*?\.range\(from, to\)/,
+  );
   assert.doesNotMatch(snapshotSource, /client\.from\("notifications"\)/);
   assert.match(snapshotSource, /notifications: \[\]/);
   assert.match(snapshotSource, /client\.from\("support_access_sessions"\)/);

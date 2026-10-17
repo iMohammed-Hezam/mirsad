@@ -11,6 +11,8 @@ import type {
   Database,
   ProfileDepartmentRow,
   SupportAccessSessionRow,
+  TaskAssigneeRow,
+  TaskRow,
 } from "./database";
 import {
   mapDepartmentRow,
@@ -37,6 +39,49 @@ type QueryResult<T> = {
   data: T | null;
   error: PostgrestError | null;
 };
+
+const SNAPSHOT_PAGE_SIZE = 500;
+
+interface SnapshotPageReaderInput<T extends { id: string }> {
+  operation: string;
+  fetchPage: (
+    from: number,
+    to: number,
+  ) => PromiseLike<QueryResult<T[]>>;
+  requireData: <TData>(operation: string, response: QueryResult<TData>) => TData;
+  pageSize?: number;
+}
+
+async function readAllSnapshotPages<T extends { id: string }>({
+  operation,
+  fetchPage,
+  requireData,
+  pageSize = SNAPSHOT_PAGE_SIZE,
+}: SnapshotPageReaderInput<T>): Promise<T[]> {
+  if (!Number.isInteger(pageSize) || pageSize < 1) {
+    throw new Error(`${operation}: invalid snapshot page size`);
+  }
+
+  const rows: T[] = [];
+  const rowIds = new Set<string>();
+
+  for (let from = 0; ; from += pageSize) {
+    const page = requireData(
+      operation,
+      await fetchPage(from, from + pageSize - 1),
+    );
+
+    for (const row of page) {
+      if (rowIds.has(row.id)) {
+        throw new Error(`${operation}: duplicate row ${row.id}`);
+      }
+      rowIds.add(row.id);
+      rows.push(row);
+    }
+
+    if (page.length < pageSize) return rows;
+  }
+}
 
 export interface SupabaseSnapshotDependencies {
   client: SupabaseClient<Database>;
@@ -72,7 +117,6 @@ export async function loadSupabaseSnapshot({
     currentUser.role === "hr" || currentUser.role === "super_admin"
       ? client.rpc("get_hr_performance_summary")
       : Promise.resolve({ data: [], error: null });
-
   const [
     departmentsResult,
     profilesResult,
@@ -80,8 +124,8 @@ export async function loadSupabaseSnapshot({
     goalsResult,
     goalApprovalEventsResult,
     goalApproversResult,
-    tasksResult,
-    assigneesResult,
+    taskRows,
+    assigneeRows,
     timeEntriesResult,
     timePausesResult,
     nonCompletionReportsResult,
@@ -101,8 +145,28 @@ export async function loadSupabaseSnapshot({
     client.from("goals").select("*").order("created_at"),
     client.from("goal_approval_events").select("*").order("created_at"),
     client.from("goal_approvers").select("*").order("created_at"),
-    client.from("tasks").select("*").order("created_at"),
-    client.from("task_assignees").select("*").order("created_at"),
+    readAllSnapshotPages<TaskRow>({
+      operation: "load-tasks",
+      requireData,
+      fetchPage: (from, to) =>
+        client
+          .from("tasks")
+          .select("*")
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to),
+    }),
+    readAllSnapshotPages<TaskAssigneeRow>({
+      operation: "load-task-assignees",
+      requireData,
+      fetchPage: (from, to) =>
+        client
+          .from("task_assignees")
+          .select("*")
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, to),
+    }),
     client.from("task_time_entries").select("*").order("created_at"),
     client.from("task_time_pauses").select("*").order("created_at"),
     client.from("task_non_completion_reports").select("*").order("created_at"),
@@ -134,8 +198,6 @@ export async function loadSupabaseSnapshot({
     goalApprovalEventsResult,
   );
   const goalApproverRows = requireData("load-goal-approvers", goalApproversResult);
-  const taskRows = requireData("load-tasks", tasksResult);
-  const assigneeRows = requireData("load-task-assignees", assigneesResult);
   const timeEntryRows = requireData("load-task-time-entries", timeEntriesResult);
   const timePauseRows = requireData("load-task-time-pauses", timePausesResult);
   const nonCompletionReportRows = requireData(
