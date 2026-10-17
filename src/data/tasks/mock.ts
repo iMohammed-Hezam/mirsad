@@ -1,0 +1,149 @@
+import { canReviewTaskApproval, canReviewTaskRouting } from "@/lib/permissions";
+import type { Task } from "@/types";
+
+import {
+  createTaskReadPage,
+  normalizeTaskReadPage,
+  TaskReadNotFoundError,
+  type GoalTaskPage,
+  type GoalTaskPageQuery,
+  type TaskApprovalQueuePage,
+  type TaskApprovalQueueQuery,
+  type TaskChildrenPage,
+  type TaskChildrenQuery,
+  type TaskDetailCore,
+  type TaskListPage,
+  type TaskListQuery,
+  type TaskReadRepository,
+  type TaskRoutingQueuePage,
+  type TaskRoutingQueueQuery,
+} from "./contracts";
+import {
+  compareTaskListItems,
+  matchesTaskListQuery,
+  toTaskListItem,
+} from "./filters";
+
+export interface MockTaskReadRepositoryOptions {
+  tasks: readonly Task[] | (() => readonly Task[]);
+  canReadTask?: (task: Task) => boolean;
+}
+
+function sourceTasks(source: MockTaskReadRepositoryOptions["tasks"]): readonly Task[] {
+  return typeof source === "function" ? source() : source;
+}
+
+function pageItems<T>(items: readonly T[], page: number, pageSize: number): T[] {
+  const from = (page - 1) * pageSize;
+  return items.slice(from, from + pageSize);
+}
+
+export class MockTaskReadRepository implements TaskReadRepository {
+  constructor(private readonly options: MockTaskReadRepositoryOptions) {}
+
+  private readableTasks(): Task[] {
+    const canRead = this.options.canReadTask ?? ((task: Task) => task.deletedAt === null);
+    return sourceTasks(this.options.tasks).filter(canRead);
+  }
+
+  async listTasks(query: TaskListQuery): Promise<TaskListPage> {
+    const { page, pageSize } = normalizeTaskReadPage(query);
+    const items = this.readableTasks()
+      .filter((task) => matchesTaskListQuery(task, query))
+      .map(toTaskListItem)
+      .sort((left, right) =>
+        compareTaskListItems(
+          left,
+          right,
+          query.sortField ?? "createdAt",
+          query.sortDirection ?? "asc",
+        ),
+      );
+    return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
+  }
+
+  async getTaskDetailCore(taskId: string): Promise<TaskDetailCore> {
+    const task = this.readableTasks().find((item) => item.id === taskId);
+    if (!task) throw new TaskReadNotFoundError();
+    return { task: { ...task, assigneeIds: [...task.assigneeIds] } };
+  }
+
+  async listTaskChildren(query: TaskChildrenQuery): Promise<TaskChildrenPage> {
+    const { page, pageSize } = normalizeTaskReadPage(query);
+    const items = this.readableTasks()
+      .filter(
+        (task) =>
+          task.archivedAt === null &&
+          task.parentTaskId === query.parentTaskId &&
+          (!query.statuses?.length || query.statuses.includes(task.status)),
+      )
+      .map(toTaskListItem)
+      .sort((left, right) =>
+        compareTaskListItems(
+          left,
+          right,
+          query.sortField ?? "createdAt",
+          query.sortDirection ?? "asc",
+        ),
+      );
+    return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
+  }
+
+  async listGoalTasks(query: GoalTaskPageQuery): Promise<GoalTaskPage> {
+    const { page, pageSize } = normalizeTaskReadPage(query);
+    const items = this.readableTasks()
+      .filter(
+        (task) =>
+          task.archivedAt === null &&
+          task.goalId === query.goalId &&
+          (!query.statuses?.length || query.statuses.includes(task.status)),
+      )
+      .map(toTaskListItem)
+      .sort((left, right) =>
+        compareTaskListItems(
+          left,
+          right,
+          query.sortField ?? "createdAt",
+          query.sortDirection ?? "asc",
+        ),
+      );
+    return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
+  }
+
+  async listTaskApprovals(query: TaskApprovalQueueQuery): Promise<TaskApprovalQueuePage> {
+    const { page, pageSize } = normalizeTaskReadPage(query);
+    const items = this.readableTasks()
+      .filter(
+        (task) =>
+          task.approvalStatus === "pending" &&
+          canReviewTaskApproval(query.reviewer, task) &&
+          (!query.departmentId || task.departmentId === query.departmentId),
+      )
+      .sort((left, right) => {
+        const leftDate = left.submittedAt ?? left.createdAt;
+        const rightDate = right.submittedAt ?? right.createdAt;
+        return rightDate.localeCompare(leftDate) || right.id.localeCompare(left.id);
+      })
+      .map((task) => ({ ...task, assigneeIds: [...task.assigneeIds] }));
+    return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
+  }
+
+  async listTaskRouting(query: TaskRoutingQueueQuery): Promise<TaskRoutingQueuePage> {
+    const { page, pageSize } = normalizeTaskReadPage(query);
+    const items = this.readableTasks()
+      .filter((task) => canReviewTaskRouting(query.reviewer, task))
+      .sort((left, right) => {
+        const leftDate = left.routingSubmittedAt ?? left.createdAt;
+        const rightDate = right.routingSubmittedAt ?? right.createdAt;
+        return rightDate.localeCompare(leftDate) || right.id.localeCompare(left.id);
+      })
+      .map((task) => ({ ...task, assigneeIds: [...task.assigneeIds] }));
+    return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
+  }
+}
+
+export function createMockTaskReadRepository(
+  options: MockTaskReadRepositoryOptions,
+): MockTaskReadRepository {
+  return new MockTaskReadRepository(options);
+}
