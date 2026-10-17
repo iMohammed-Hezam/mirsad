@@ -288,10 +288,13 @@ export function taskListRouteStateToQuery(
   };
 }
 
-export function normalizeTaskListRoutePage(
-  requestedPage: number,
-  pageCount: number,
-): number {
-  if (pageCount <= 0) return 1;
-  return Math.min(Math.max(1, requestedPage), pageCount);
+export function previousPageAfterEmptyTaskListReconciliation(input: {
+  page: number;
+  itemCount: number;
+  reconciliationRequested: boolean;
+}): number | null {
+  if (!input.reconciliationRequested || input.itemCount > 0 || input.page <= 1) {
+    return null;
+  }
+  return input.page - 1;
 }

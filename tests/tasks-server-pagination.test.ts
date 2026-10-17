@@ -4,8 +4,8 @@ import test from "node:test";
 
 import { getDashboardContentGate } from "../src/data/providers/dashboard-core-state";
 import {
-  normalizeTaskListRoutePage,
   parseTaskListRouteState,
+  previousPageAfterEmptyTaskListReconciliation,
   TASK_LIST_PAGE_SIZE,
   TASK_LIST_SEARCH_DEBOUNCE_MS,
   taskListRouteStateToQuery,
@@ -28,6 +28,14 @@ const taskHookSource = readFileSync(
 const dataTableSource = readFileSync(
   new URL("../src/components/data-table.tsx", import.meta.url),
   "utf8",
+);
+const supabaseTaskSource = readFileSync(
+  new URL("../src/data/tasks/supabase.ts", import.meta.url),
+  "utf8",
+);
+const taskListReadSource = supabaseTaskSource.slice(
+  supabaseTaskSource.indexOf("async listTasks"),
+  supabaseTaskSource.indexOf("private applyCollaborationFilter"),
 );
 
 function supervisor(): User {
@@ -100,11 +108,28 @@ test("P2A-2: internal list changes use replace-compatible URL state and reset on
   assert.match(taskPageSource, /page:\s*1,\s*filters:/);
 });
 
-test("P2A-2: page normalization is bounded and cannot loop on an empty result", () => {
-  assert.equal(normalizeTaskListRoutePage(3, 7), 3);
-  assert.equal(normalizeTaskListRoutePage(99, 7), 7);
-  assert.equal(normalizeTaskListRoutePage(-4, 7), 1);
-  assert.equal(normalizeTaskListRoutePage(4, 0), 1);
+test("P2A-2B: only an explicit empty-page reconciliation steps back once", () => {
+  assert.equal(previousPageAfterEmptyTaskListReconciliation({
+    page: 3,
+    itemCount: 0,
+    reconciliationRequested: true,
+  }), 2);
+  assert.equal(previousPageAfterEmptyTaskListReconciliation({
+    page: 99,
+    itemCount: 0,
+    reconciliationRequested: false,
+  }), null);
+  assert.equal(previousPageAfterEmptyTaskListReconciliation({
+    page: 3,
+    itemCount: 1,
+    reconciliationRequested: true,
+  }), null);
+  assert.equal(previousPageAfterEmptyTaskListReconciliation({
+    page: 1,
+    itemCount: 0,
+    reconciliationRequested: true,
+  }), null);
+  assert.match(taskPageSource, /onChanged:\s*taskList\.reconcile/);
 });
 
 test("P2A-2: /tasks renders targeted rows and never derives membership from snapshot arrays", () => {
@@ -148,8 +173,22 @@ test("P2A-2: DataTable manual controls remain opt-in and legacy consumers stay i
   assert.match(dataTableSource, /controlledSorting\?/);
   assert.match(dataTableSource, /controlledPagination \? undefined : getPaginationRowModel\(\)/);
   assert.match(taskPageSource, /controlledPagination=/);
+  assert.match(taskPageSource, /hasPreviousPage:\s*taskList\.data\.hasPreviousPage/);
+  assert.match(taskPageSource, /hasNextPage:\s*taskList\.data\.hasNextPage/);
   assert.match(taskPageSource, /controlledSorting=/);
   assert.doesNotMatch(taskPageSource, /autoResetPageIndex/);
+  assert.match(dataTableSource, /`صفحة \$\{displayedPage\}`/);
+  assert.doesNotMatch(taskPageSource, /إجمالي النتائج/);
+});
+
+test("P2A-2B: /tasks requests one probe row and never requests a count", () => {
+  assert.match(taskListReadSource, /\.select\(columns\)/);
+  assert.match(taskListReadSource, /\.range\(from, to \+ 1\)/);
+  assert.match(taskListReadSource, /rows\.slice\(0, pageSize\)/);
+  assert.match(taskListReadSource, /rows\.length > pageSize/);
+  assert.doesNotMatch(taskListReadSource, /count:\s*"(?:exact|planned|estimated)"/);
+  assert.doesNotMatch(taskListReadSource, /task-list-total/);
+  assert.match(taskPageSource, /taskList\.reconciliationRequested/);
 });
 
 test("P2A-2: server search is debounced and all membership inputs feed TaskListQuery", () => {

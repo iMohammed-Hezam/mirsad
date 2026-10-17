@@ -2,6 +2,7 @@ import { canReviewTaskApproval, canReviewTaskRouting } from "@/lib/permissions";
 import type { Task } from "@/types";
 
 import {
+  createTaskListPage,
   createTaskReadPage,
   normalizeTaskReadPage,
   TaskReadNotFoundError,
@@ -38,6 +39,11 @@ function pageItems<T>(items: readonly T[], page: number, pageSize: number): T[] 
   return items.slice(from, from + pageSize);
 }
 
+function probePageItems<T>(items: readonly T[], page: number, pageSize: number): T[] {
+  const from = (page - 1) * pageSize;
+  return items.slice(from, from + pageSize + 1);
+}
+
 export class MockTaskReadRepository implements TaskReadRepository {
   constructor(private readonly options: MockTaskReadRepositoryOptions) {}
 
@@ -59,7 +65,12 @@ export class MockTaskReadRepository implements TaskReadRepository {
           query.sortDirection ?? "asc",
         ),
       );
-    return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
+    const probedItems = probePageItems(items, page, pageSize);
+    return createTaskListPage(
+      probedItems.slice(0, pageSize),
+      probedItems.length > pageSize,
+      query,
+    );
   }
 
   async getTaskDetailCore(taskId: string): Promise<TaskDetailCore> {

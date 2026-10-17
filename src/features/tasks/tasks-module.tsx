@@ -79,8 +79,8 @@ import { TaskReminderButton } from "@/features/tasks/task-reminder";
 import { PendingTaskDeletionDialog } from "@/features/tasks/pending-task-deletion-dialog";
 import {
   isTaskListSortField,
-  normalizeTaskListRoutePage,
   parseTaskListRouteState,
+  previousPageAfterEmptyTaskListReconciliation,
   TASK_LIST_SEARCH_DEBOUNCE_MS,
   taskListRouteStateToQuery,
   type TaskListFilters,
@@ -676,21 +676,27 @@ export function AllTasksPage() {
 
   useEffect(() => {
     if (!taskList.data) return;
-    const normalizedPage = normalizeTaskListRoutePage(
-      routeState.page,
-      taskList.data.pageCount,
-    );
-    if (normalizedPage !== routeState.page) {
-      replaceRouteState({ ...routeState, page: normalizedPage });
+    const previousPage = previousPageAfterEmptyTaskListReconciliation({
+      page: routeState.page,
+      itemCount: taskList.data.items.length,
+      reconciliationRequested: taskList.reconciliationRequested,
+    });
+    if (previousPage !== null) {
+      replaceRouteState({ ...routeState, page: previousPage });
     }
-  }, [replaceRouteState, routeState, taskList.data]);
+  }, [
+    replaceRouteState,
+    routeState,
+    taskList.data,
+    taskList.reconciliationRequested,
+  ]);
 
   const columns = useMemo(
     () => buildTaskColumns(departments, users, goals, {
       serverManaged: true,
-      onChanged: taskList.reload,
+      onChanged: taskList.reconcile,
     }),
-    [departments, goals, taskList.reload, users],
+    [departments, goals, taskList.reconcile, users],
   );
   const currentYear = new Date().getFullYear();
   const years = Array.from(
@@ -792,7 +798,7 @@ export function AllTasksPage() {
       </Card>
       {taskList.data ? (
         <div className="mb-4 flex flex-wrap gap-2">
-          <Badge variant="outline">إجمالي النتائج: {taskList.data.total}</Badge>
+          <Badge variant="outline">المهام في الصفحة: {pageItems.length}</Badge>
           {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).map((status) => (
             <Badge key={status} variant={status === "completed" ? "green" : status === "overdue" || status === "not_completed" ? "red" : status === "on_hold" ? "amber" : "blue"}>
               {TASK_STATUS_LABELS[status]} في الصفحة: {pageItems.filter((task) => task.status === status).length}
@@ -821,8 +827,8 @@ export function AllTasksPage() {
             pageSize={taskList.data.pageSize}
             controlledPagination={{
               page: routeState.page,
-              pageCount: taskList.data.pageCount,
-              total: taskList.data.total,
+              hasPreviousPage: taskList.data.hasPreviousPage,
+              hasNextPage: taskList.data.hasNextPage,
               onPageChange: (page) => replaceRouteState({ ...routeState, page }),
             }}
             controlledSorting={{ state: controlledSorting, onChange: updateSorting }}

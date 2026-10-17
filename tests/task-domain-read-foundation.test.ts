@@ -118,6 +118,7 @@ type Filter =
 interface QueryLog {
   table: TableName;
   columns: string;
+  count: "exact" | "planned" | "estimated" | null;
   filters: Filter[];
   range: [number, number] | null;
   orders: Array<{ column: string; ascending: boolean; nullsFirst?: boolean }>;
@@ -164,6 +165,7 @@ function fakeSupabaseClient(input: {
       const log: QueryLog = {
         table,
         columns: "*",
+        count: null,
         filters: [],
         range: null,
         orders: [],
@@ -216,8 +218,12 @@ function fakeSupabaseClient(input: {
       };
 
       const query = {
-        select(columns = "*") {
+        select(
+          columns = "*",
+          options?: { count?: "exact" | "planned" | "estimated" },
+        ) {
           log.columns = columns;
+          log.count = options?.count ?? null;
           return query;
         },
         eq(column: string, value: unknown) {
@@ -322,13 +328,13 @@ test("task pagination keeps its default, bounds and empty-page semantics", async
     pageSize: 10,
   });
   assert.equal(page.items.length, 0);
-  assert.equal(page.total, 55);
   assert.equal(page.page, 99);
-  assert.equal(page.pageCount, 6);
+  assert.equal(page.hasPreviousPage, true);
+  assert.equal(page.hasNextPage, false);
   assert.equal(source.count("task_assignees"), 0);
 });
 
-test("task list reads real server pages with a stable ID tie-breaker and exact count", async () => {
+test("task list reads page-size-plus-one server pages with a stable ID tie-breaker", async () => {
   const source = fakeSupabaseClient({ tasks: rows, assignees: assignments });
   const repository = createSupabaseTaskReadRepository(source.client);
 
@@ -339,19 +345,58 @@ test("task list reads real server pages with a stable ID tie-breaker and exact c
   assert.deepEqual(first.items.map((item) => item.id), rows.slice(0, 10).map((row) => row.id));
   assert.deepEqual(second.items.map((item) => item.id), rows.slice(10, 20).map((row) => row.id));
   assert.deepEqual(third.items.map((item) => item.id), rows.slice(20, 30).map((row) => row.id));
-  assert.equal(first.total, 55);
-  assert.equal(first.pageCount, 6);
-  assert.deepEqual(source.logs[0].range, [0, 9]);
+  assert.deepEqual(
+    [first.hasPreviousPage, first.hasNextPage],
+    [false, true],
+  );
+  assert.deepEqual(
+    [second.hasPreviousPage, second.hasNextPage],
+    [true, true],
+  );
+  assert.deepEqual(source.logs[0].range, [0, 10]);
+  assert.deepEqual(source.logs[2].range, [10, 20]);
+  assert.deepEqual(source.logs[4].range, [20, 30]);
   assert.deepEqual(source.logs[0].orders.map((order) => order.column), ["created_at", "id"]);
+  assert.equal(source.logs[0].count, null);
 });
 
-test("task list instrumentation records exact-count, enrichment and total timings without row data", async () => {
+test("task list probe distinguishes eleven, ten and partial rows without any count mode", async () => {
+  for (const taskCount of [11, 10, 4]) {
+    const selectedRows = rows.slice(0, taskCount);
+    const source = fakeSupabaseClient({
+      tasks: selectedRows,
+      assignees: selectedRows.map((row) => assigneeRow(row)),
+    });
+    const page = await createSupabaseTaskReadRepository(source.client).listTasks({
+      page: 1,
+      pageSize: 10,
+    });
+    const taskQuery = source.logs.find((log) => log.table === "tasks");
+    const enrichment = source.logs.find((log) => log.table === "task_assignees");
+
+    assert.equal(page.items.length, Math.min(taskCount, 10));
+    assert.equal(page.hasNextPage, taskCount === 11);
+    assert.equal(page.hasPreviousPage, false);
+    assert.deepEqual(taskQuery?.range, [0, 10]);
+    assert.equal(taskQuery?.count, null);
+    const enrichedTaskIds = enrichment?.filters.find(
+      (filter) => filter.kind === "in" && filter.column === "task_id",
+    )?.value;
+    assert.equal(
+      Array.isArray(enrichedTaskIds) ? enrichedTaskIds.length : 0,
+      Math.min(taskCount, 10),
+    );
+  }
+});
+
+test("task list instrumentation records probe, enrichment and ready timings without row data", async () => {
   const source = fakeSupabaseClient({ tasks: rows, assignees: assignments });
   const metrics: Array<{
     operation: string;
     rowCount: number;
+    probeRowCount?: number;
     success: boolean;
-    exactCount?: number;
+    hasNextPage?: boolean;
   }> = [];
   const page = await createSupabaseTaskReadRepository(source.client, {
     onMetric: (metric) => metrics.push(metric),
@@ -361,10 +406,11 @@ test("task list instrumentation records exact-count, enrichment and total timing
   assert.deepEqual(metrics.map((metric) => metric.operation), [
     "task-list-page",
     "task-list-assignees",
-    "task-list-total",
+    "task-list-ready",
   ]);
-  assert.equal(metrics[0].exactCount, 55);
   assert.equal(metrics[0].rowCount, 10);
+  assert.equal(metrics[0].probeRowCount, 11);
+  assert.equal(metrics[0].hasNextPage, true);
   assert.equal(metrics.every((metric) => metric.success), true);
   assert.equal(JSON.stringify(metrics).includes("مهمة"), false);
 });
@@ -425,7 +471,7 @@ test("assignee filter uses one bounded relationship query and page-only enrichme
     pageSize: 10,
   });
   assert.equal(page.items.length, 10);
-  assert.equal(page.total, 55);
+  assert.equal(page.hasNextPage, true);
   assert.equal(source.count("tasks"), 1);
   assert.equal(source.count("task_assignees"), 1);
   const taskQuery = source.logs.find((log) => log.table === "tasks");
@@ -445,6 +491,9 @@ test("assignee filter uses one bounded relationship query and page-only enrichme
   );
   assert.ok(pageIds && pageIds.kind === "in");
   assert.equal(pageIds.value.length, 10);
+  assert.equal(pageIds.value.includes("task-011"), false);
+  assert.deepEqual(taskQuery.range, [0, 10]);
+  assert.equal(taskQuery.count, null);
 });
 
 test("assignee filtering stays at two requests from one through 1001 matches", async () => {
@@ -463,8 +512,8 @@ test("assignee filtering stays at two requests from one through 1001 matches", a
       pageSize,
     });
 
-    assert.equal(page.total, matchingTaskCount);
     assert.equal(page.items.length, pageSize);
+    assert.equal(page.hasNextPage, matchingTaskCount > pageSize);
     assert.equal(source.logs.length, 2);
     assert.equal(source.count("tasks"), 1);
     assert.equal(source.count("task_assignees"), 1);
@@ -617,8 +666,8 @@ test("assignee and collaboration combinations remain server-filtered and paginat
     page: 2,
     pageSize: 5,
   });
-  assert.equal(shared.total, 15);
   assert.equal(shared.items.length, 5);
+  assert.equal(shared.hasNextPage, true);
   assert.equal(new Set(shared.items.map((item) => item.id)).size, 5);
   assert.equal(sharedSource.logs.length, 2);
 
@@ -632,8 +681,8 @@ test("assignee and collaboration combinations remain server-filtered and paginat
     page: 3,
     pageSize: 5,
   });
-  assert.equal(internal.total, 15);
   assert.equal(internal.items.length, 5);
+  assert.equal(internal.hasNextPage, false);
   assert.equal(new Set(internal.items.map((item) => item.id)).size, 5);
   assert.equal(internalSource.logs.length, 2);
 
@@ -658,11 +707,11 @@ test("assignee and collaboration combinations remain server-filtered and paginat
       row.planned_date >= "2026-10-01" &&
       row.planned_date <= "2026-10-30",
   );
-  assert.equal(combined.total, expected.length);
   assert.deepEqual(
     combined.items.map((item) => item.id),
     expected.map((row) => row.id),
   );
+  assert.equal(combined.hasNextPage, expected.length > 10);
   const taskQuery = combinedSource.logs.find((log) => log.table === "tasks");
   assert.ok(taskQuery?.filters.some(
     (filter) => filter.kind === "eq" && filter.column === "is_shared",

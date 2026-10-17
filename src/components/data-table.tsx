@@ -23,8 +23,8 @@ interface DataTableProps<TData> {
   className?: string;
   controlledPagination?: {
     page: number;
-    pageCount: number;
-    total: number;
+    hasPreviousPage: boolean;
+    hasNextPage: boolean;
     onPageChange: (page: number) => void;
   };
   controlledSorting?: {
@@ -68,10 +68,9 @@ export function DataTable<TData>({
   });
 
   const showPagination = controlledPagination
-    ? controlledPagination.pageCount > 1
+    ? controlledPagination.hasPreviousPage || controlledPagination.hasNextPage
     : data.length > pageSize;
   const displayedPage = controlledPagination?.page ?? table.getState().pagination.pageIndex + 1;
-  const displayedPageCount = controlledPagination?.pageCount ?? table.getPageCount();
 
   return (
     <div className={cn("overflow-hidden rounded-2xl border border-slate-200 bg-white", className)}>
@@ -124,15 +123,16 @@ export function DataTable<TData>({
       {showPagination ? (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
           <span>
-            صفحة {displayedPage} من {displayedPageCount}
-            {controlledPagination ? ` · ${controlledPagination.total} مهمة` : ""}
+            {controlledPagination
+              ? `صفحة ${displayedPage}`
+              : `صفحة ${displayedPage} من ${table.getPageCount()}`}
           </span>
           <div className="flex items-center gap-2" dir="ltr">
             <button
               aria-label="الصفحة السابقة"
               className="focus-ring rounded-lg border border-slate-200 p-2 text-slate-600 disabled:cursor-not-allowed disabled:opacity-35"
               disabled={controlledPagination
-                ? controlledPagination.page <= 1
+                ? !controlledPagination.hasPreviousPage
                 : !table.getCanPreviousPage()}
               onClick={() => {
                 if (controlledPagination) {
@@ -149,7 +149,7 @@ export function DataTable<TData>({
               aria-label="الصفحة التالية"
               className="focus-ring rounded-lg border border-slate-200 p-2 text-slate-600 disabled:cursor-not-allowed disabled:opacity-35"
               disabled={controlledPagination
-                ? controlledPagination.page >= controlledPagination.pageCount
+                ? !controlledPagination.hasNextPage
                 : !table.getCanNextPage()}
               onClick={() => {
                 if (controlledPagination) {

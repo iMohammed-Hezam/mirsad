@@ -20,6 +20,7 @@ type TargetedTaskListState = {
   error: string | null;
   loading: boolean;
   refreshing: boolean;
+  reconciliationRequested: boolean;
 };
 
 const INITIAL_STATE: TargetedTaskListState = {
@@ -28,6 +29,7 @@ const INITIAL_STATE: TargetedTaskListState = {
   error: null,
   loading: true,
   refreshing: false,
+  reconciliationRequested: false,
 };
 
 function errorMessage(error: unknown): string {
@@ -38,8 +40,9 @@ function logTaskReadMetric(metric: {
   operation: string;
   durationMs: number;
   rowCount: number;
+  probeRowCount?: number;
   success: boolean;
-  exactCount?: number;
+  hasNextPage?: boolean;
   errorCode?: string;
 }): void {
   console.info("[task-list-read]", JSON.stringify(metric));
@@ -88,6 +91,7 @@ export function useTargetedTaskList(query: TaskListQuery) {
 
   const queryKey = JSON.stringify(query);
   const previousQueryKeyRef = useRef<string | null>(null);
+  const reconciliationRequestedRef = useRef(false);
   const sequenceRef = useRef(0);
   const [reloadVersion, setReloadVersion] = useState(0);
   const [state, setState] = useState<TargetedTaskListState>(INITIAL_STATE);
@@ -95,6 +99,8 @@ export function useTargetedTaskList(query: TaskListQuery) {
   useEffect(() => {
     const sequence = ++sequenceRef.current;
     const queryChanged = previousQueryKeyRef.current !== queryKey;
+    const reconciliationRequested = !queryChanged && reconciliationRequestedRef.current;
+    reconciliationRequestedRef.current = false;
     previousQueryKeyRef.current = queryKey;
 
     if (identityKey === "anonymous" || !repository) {
@@ -106,6 +112,7 @@ export function useTargetedTaskList(query: TaskListQuery) {
           error: "تعذر تجهيز قارئ قائمة المهام.",
           loading: false,
           refreshing: false,
+          reconciliationRequested: false,
         });
       });
       return;
@@ -114,20 +121,35 @@ export function useTargetedTaskList(query: TaskListQuery) {
     queueMicrotask(() => {
       if (sequence !== sequenceRef.current) return;
       setState((current) => queryChanged
-        ? { queryKey, data: null, error: null, loading: true, refreshing: false }
+        ? {
+            queryKey,
+            data: null,
+            error: null,
+            loading: true,
+            refreshing: false,
+            reconciliationRequested: false,
+          }
         : {
             ...current,
             queryKey,
             error: null,
             loading: current.data === null,
             refreshing: current.data !== null,
+            reconciliationRequested: false,
           });
     });
 
     void repository.listTasks(query)
       .then((data) => {
         if (sequence !== sequenceRef.current) return;
-        setState({ queryKey, data, error: null, loading: false, refreshing: false });
+        setState({
+          queryKey,
+          data,
+          error: null,
+          loading: false,
+          refreshing: false,
+          reconciliationRequested,
+        });
       })
       .catch((error: unknown) => {
         if (sequence !== sequenceRef.current) return;
@@ -137,6 +159,7 @@ export function useTargetedTaskList(query: TaskListQuery) {
           error: errorMessage(error),
           loading: false,
           refreshing: false,
+          reconciliationRequested: false,
         }));
       });
   }, [identityKey, query, queryKey, reloadVersion, repository]);
@@ -145,6 +168,10 @@ export function useTargetedTaskList(query: TaskListQuery) {
     () => setReloadVersion((current) => current + 1),
     [],
   );
+  const reconcile = useCallback(() => {
+    reconciliationRequestedRef.current = true;
+    setReloadVersion((current) => current + 1);
+  }, []);
 
   const visibleState = state.queryKey === queryKey
     ? state
@@ -152,6 +179,7 @@ export function useTargetedTaskList(query: TaskListQuery) {
 
   return {
     ...visibleState,
+    reconcile,
     reload,
   };
 }

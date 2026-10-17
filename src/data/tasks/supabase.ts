@@ -18,6 +18,7 @@ import {
 } from "@/data/supabase/mappers";
 
 import {
+  createTaskListPage,
   createTaskReadPage,
   normalizeTaskReadPage,
   type GoalTaskPage,
@@ -160,11 +161,12 @@ const SORT_COLUMNS: Record<TaskListSortField, keyof TaskRow> = {
 };
 
 export interface TaskReadMetric {
-  operation: "task-list-page" | "task-list-assignees" | "task-list-total";
+  operation: "task-list-page" | "task-list-assignees" | "task-list-ready";
   durationMs: number;
   rowCount: number;
+  probeRowCount?: number;
   success: boolean;
-  exactCount?: number;
+  hasNextPage?: boolean;
   errorCode?: string;
   page?: number;
   pageSize?: number;
@@ -319,7 +321,20 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
     }
   }
 
-  private async mapListPage(
+  private async mapTaskListPage(
+    rows: readonly TaskListRow[],
+    hasNextPage: boolean,
+    query: TaskReadPageQuery,
+  ): Promise<TaskListPage> {
+    const assignees = await this.loadAssignees(rows.map((row) => row.id));
+    return createTaskListPage(
+      rows.map((row) => mapTaskListRow(row, assignees.get(row.id) ?? [])),
+      hasNextPage,
+      query,
+    );
+  }
+
+  private async mapCountedListPage(
     rows: readonly TaskListRow[],
     total: number,
     query: TaskReadPageQuery,
@@ -333,7 +348,7 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
   }
 
   async listTasks(query: TaskListQuery): Promise<TaskListPage> {
-    const totalStartedAt = Date.now();
+    const listStartedAt = Date.now();
     const { page, pageSize, from, to } = normalizeTaskReadPage(query);
     const assigneeId = query.assigneeId
       ? safeFilterId(query.assigneeId)
@@ -344,7 +359,7 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
 
     let request = this.client
       .from("tasks")
-      .select(columns, { count: "exact" })
+      .select(columns)
       .is("deleted_at", null)
       .is("archived_at", null);
 
@@ -388,27 +403,29 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
       const result = await request
         .order(sortColumn, { ascending })
         .order("id", { ascending })
-        .range(from, to);
+        .range(from, to + 1);
       if (result.error) throw readError("load-task-list-page", result.error);
       const rows = (result.data ?? []) as unknown as TaskListRow[];
-      const exactCount = result.count ?? 0;
+      const pageRows = rows.slice(0, pageSize);
+      const hasNextPage = rows.length > pageSize;
       this.emitMetric({
         operation: "task-list-page",
         durationMs: elapsedMs(pageStartedAt),
-        rowCount: rows.length,
+        rowCount: pageRows.length,
+        probeRowCount: rows.length,
         success: true,
-        exactCount,
+        hasNextPage,
         page,
         pageSize,
       });
       pageRequestCompleted = true;
-      const taskPage = await this.mapListPage(rows, exactCount, query);
+      const taskPage = await this.mapTaskListPage(pageRows, hasNextPage, query);
       this.emitMetric({
-        operation: "task-list-total",
-        durationMs: elapsedMs(totalStartedAt),
+        operation: "task-list-ready",
+        durationMs: elapsedMs(listStartedAt),
         rowCount: taskPage.items.length,
         success: true,
-        exactCount: taskPage.total,
+        hasNextPage: taskPage.hasNextPage,
         page: taskPage.page,
         pageSize: taskPage.pageSize,
       });
@@ -426,8 +443,8 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
         });
       }
       this.emitMetric({
-        operation: "task-list-total",
-        durationMs: elapsedMs(totalStartedAt),
+        operation: "task-list-ready",
+        durationMs: elapsedMs(listStartedAt),
         rowCount: 0,
         success: false,
         errorCode: error instanceof SupabaseAdapterError ? error.code : undefined,
@@ -530,7 +547,11 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
       .order("id", { ascending })
       .range(from, to);
     if (result.error) throw readError("load-task-children", result.error);
-    return this.mapListPage((result.data ?? []) as unknown as TaskListRow[], result.count ?? 0, query);
+    return this.mapCountedListPage(
+      (result.data ?? []) as unknown as TaskListRow[],
+      result.count ?? 0,
+      query,
+    );
   }
 
   async listGoalTasks(query: GoalTaskPageQuery): Promise<GoalTaskPage> {
@@ -548,7 +569,11 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
       .order("id", { ascending })
       .range(from, to);
     if (result.error) throw readError("load-goal-task-page", result.error);
-    return this.mapListPage((result.data ?? []) as unknown as TaskListRow[], result.count ?? 0, query);
+    return this.mapCountedListPage(
+      (result.data ?? []) as unknown as TaskListRow[],
+      result.count ?? 0,
+      query,
+    );
   }
 
   async listTaskApprovals(query: TaskApprovalQueueQuery): Promise<TaskApprovalQueuePage> {
