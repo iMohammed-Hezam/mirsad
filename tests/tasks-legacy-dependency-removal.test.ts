@@ -155,9 +155,13 @@ test("exact /tasks rendering and row actions no longer consume global Goals or T
     providerSource.indexOf("async function deletePendingTask"),
     providerSource.indexOf("async function submitEmployeeTask"),
   );
-  assert.equal(
-    actionFlow.match(/resolveTaskActionTarget\(/g)?.length,
-    4,
+  assert.match(
+    actionFlow,
+    /async function deletePendingTask\([\s\S]*?resolveTaskActionTarget\([\s\S]*?targetedTask/,
+  );
+  assert.match(
+    actionFlow,
+    /async function archiveTask\([\s\S]*?resolveTaskActionTarget\([\s\S]*?targetedTask/,
   );
   assert.match(
     actionFlow,

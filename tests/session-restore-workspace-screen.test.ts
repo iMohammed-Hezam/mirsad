@@ -182,7 +182,7 @@ test("direct and legacy routes wait for their existing Full Snapshot gate", () =
   assert.match(appShellSource, /pathname,/);
 });
 
-test("direct /tasks/:id keeps pathname-driven readiness instead of a landing redirect", () => {
+test("direct /tasks/:id uses targeted dashboard-core readiness instead of Full Snapshot", () => {
   const currentUser = user("department_supervisor");
   const gate = getDashboardContentGate({
     currentUser,
@@ -191,8 +191,8 @@ test("direct /tasks/:id keeps pathname-driven readiness instead of a landing red
     fullSnapshotReady: false,
     fullSnapshotError: null,
   });
-  assert.equal(gate.source, "full-snapshot");
-  assert.equal(restoration(gate), "restoring-workspace");
+  assert.equal(gate.source, "dashboard-core");
+  assert.equal(restoration(gate), "ready");
   assert.match(appShellSource, /currentUser,[\s\S]{0,80}pathname,/);
 });
 

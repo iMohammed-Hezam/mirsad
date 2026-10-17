@@ -70,7 +70,19 @@ export function canSupervisorRouteDirectly(
   return (settings.crossDepartmentRoutingMode ?? "management_approval") === "direct";
 }
 
-export function getTaskParticipantIds(task: Task, users: readonly User[]): string[] {
+type TaskParticipantScope = Pick<
+  Task,
+  | "createdBy"
+  | "assigneeIds"
+  | "responsibleSupervisorId"
+  | "requestingDepartmentId"
+  | "executingDepartmentId"
+>;
+
+export function getTaskParticipantIds(
+  task: TaskParticipantScope,
+  users: readonly User[],
+): string[] {
   const ids = new Set<string>([
     task.createdBy,
     ...task.assigneeIds,

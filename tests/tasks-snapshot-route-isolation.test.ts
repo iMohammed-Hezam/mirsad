@@ -7,6 +7,7 @@ import {
   type DashboardCoreState,
 } from "@/data/providers/dashboard-core-state";
 import {
+  isDirectTargetedTaskDetailRoute,
   isExactTargetedTaskListRoute,
   shouldRunLegacySnapshot,
   type LegacySnapshotTrigger,
@@ -90,12 +91,26 @@ test("exact /tasks classification suppresses only the list route", () => {
   }
 });
 
+test("direct task detail classification excludes new and edit routes", () => {
+  assert.equal(isDirectTargetedTaskDetailRoute("/tasks/task-1"), true);
+  assert.equal(isDirectTargetedTaskDetailRoute("/tasks/notification-task"), true);
+  for (const pathname of [
+    "/tasks",
+    "/tasks/new",
+    "/tasks/task-1/edit",
+    "/tasks/task-1/history",
+    "/goals/task-1",
+  ]) {
+    assert.equal(isDirectTargetedTaskDetailRoute(pathname), false, pathname);
+  }
+});
+
 test("initial, poll, focus and reminder Snapshot triggers are suppressed only on exact /tasks", () => {
   const suppressed: LegacySnapshotTrigger[] = ["initial", "poll", "focus", "reminder"];
   for (const trigger of suppressed) {
     assert.equal(shouldRunLegacySnapshot("/tasks", trigger), false, trigger);
     assert.equal(shouldRunLegacySnapshot("/tasks/new", trigger), true, trigger);
-    assert.equal(shouldRunLegacySnapshot("/tasks/task-1", trigger), true, trigger);
+    assert.equal(shouldRunLegacySnapshot("/tasks/task-1", trigger), false, trigger);
     assert.equal(shouldRunLegacySnapshot("/tasks/task-1/edit", trigger), true, trigger);
     assert.equal(shouldRunLegacySnapshot("/goals", trigger), true, trigger);
   }
@@ -107,7 +122,7 @@ test("initial, poll, focus and reminder Snapshot triggers are suppressed only on
   );
 });
 
-test("/tasks readiness is Core-only while legacy task routes retain Full Snapshot readiness", () => {
+test("/tasks and direct detail readiness are Core-only while edit/new remain legacy", () => {
   const currentUser = supervisor();
   const core = readyCore(currentUser);
   const exact = getDashboardContentGate({
@@ -119,7 +134,15 @@ test("/tasks readiness is Core-only while legacy task routes retain Full Snapsho
   });
   assert.deepEqual(exact, { source: "dashboard-core", status: "ready", error: null });
 
-  for (const pathname of ["/tasks/new", "/tasks/task-1", "/tasks/task-1/edit", "/goals"]) {
+  assert.deepEqual(getDashboardContentGate({
+    currentUser,
+    pathname: "/tasks/task-1",
+    dashboardCore: core,
+    fullSnapshotReady: false,
+    fullSnapshotError: "legacy snapshot failed",
+  }), { source: "dashboard-core", status: "ready", error: null });
+
+  for (const pathname of ["/tasks/new", "/tasks/task-1/edit", "/goals"]) {
     assert.deepEqual(getDashboardContentGate({
       currentUser,
       pathname,
@@ -141,8 +164,8 @@ test("provider starts the initial Snapshot from route policy instead of Dashboar
   assert.match(initialSnapshotFlow, /dashboardCoreLoad\.status !== "ready"/);
 });
 
-test("exact /tasks installs no periodic or Snapshot focus lifecycle", () => {
-  assert.match(providerSource, /loadedUserId !== auth\.user\.id \|\|[\s\S]*?exactTargetedTaskListRoute/);
+test("targeted task routes install no periodic or Snapshot focus lifecycle", () => {
+  assert.match(providerSource, /loadedUserId !== auth\.user\.id \|\|[\s\S]*?suppressLegacyTaskSnapshot/);
   assert.match(pollingFlow, /window\.setInterval\(refreshInBackground, 30_000\)/);
   assert.match(pollingFlow, /trigger:\s*"poll"/);
   assert.match(pollingFlow, /trigger:\s*"focus"/);

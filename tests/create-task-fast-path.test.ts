@@ -14,9 +14,10 @@ const adapterSource = readFileSync(
   "utf8",
 );
 
+const providerCreateTaskStart = providerSource.indexOf("async function createTask(");
 const providerCreateTaskFlow = providerSource.slice(
-  providerSource.indexOf("async function createTask(input: CreateTaskInput)"),
-  providerSource.indexOf("async function updateTask(", providerSource.indexOf("async function createTask(input: CreateTaskInput)")),
+  providerCreateTaskStart,
+  providerSource.indexOf("async function updateTask(", providerCreateTaskStart),
 );
 const mutateFlow = providerSource.slice(
   providerSource.indexOf("async function mutate"),

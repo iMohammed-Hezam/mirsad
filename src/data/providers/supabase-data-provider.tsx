@@ -113,8 +113,10 @@ import {
 import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
 import { applyGoalFilters, applyTaskFilters } from "./filters";
 import { TaskListActionsProvider } from "./task-list-actions";
+import { TaskDetailActionsProvider } from "./task-detail-actions";
 import {
   isExactTargetedTaskListRoute,
+  isDirectTargetedTaskDetailRoute,
   shouldRunLegacySnapshot,
   type LegacySnapshotTrigger,
 } from "./snapshot-route-policy";
@@ -983,6 +985,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [authUserId, authUserRole, loadDashboardCore]);
 
   const exactTargetedTaskListRoute = isExactTargetedTaskListRoute(pathname);
+  const directTargetedTaskDetailRoute = isDirectTargetedTaskDetailRoute(pathname);
+  const suppressLegacyTaskSnapshot =
+    exactTargetedTaskListRoute || directTargetedTaskDetailRoute;
 
   useEffect(() => {
     const authUser = authUserRef.current;
@@ -991,7 +996,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       !isDashboardCoreRole(authUser.role) ||
       dashboardCoreLoad.status !== "ready" ||
       dashboardCoreLoad.userId !== authUser.id ||
-      exactTargetedTaskListRoute
+      suppressLegacyTaskSnapshot
     ) return;
 
     const timer = window.setTimeout(() => {
@@ -1007,7 +1012,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     authUserRole,
     dashboardCoreLoad.status,
     dashboardCoreLoad.userId,
-    exactTargetedTaskListRoute,
+    suppressLegacyTaskSnapshot,
     refreshSnapshot,
   ]);
 
@@ -1151,7 +1156,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       !auth.user ||
       !currentUser ||
       loadedUserId !== auth.user.id ||
-      exactTargetedTaskListRoute
+      suppressLegacyTaskSnapshot
     ) return;
 
     const refreshInBackground = () => {
@@ -1171,7 +1176,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   }, [
     auth.user,
     currentUser,
-    exactTargetedTaskListRoute,
+    suppressLegacyTaskSnapshot,
     loadedUserId,
     refreshSnapshot,
   ]);
@@ -1874,10 +1879,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     }
   }
 
-  async function createTask(input: CreateTaskInput) {
+  async function createTask(input: CreateTaskInput, targetedParent?: Task) {
     const actor = requireActor();
     const parent = input.parentTaskId
-      ? allTasks.find((task) => task.id === input.parentTaskId)
+      ? resolveTaskActionTarget(input.parentTaskId, allTasks, targetedParent)
       : null;
     const canCreateDetail = Boolean(
       parent &&
@@ -2002,9 +2007,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return mutate(() => requireAdapter().cancelTask(id));
   }
 
-  async function setTaskStatus(id: string, status: TaskStatus) {
+  async function setTaskStatus(id: string, status: TaskStatus, targetedTask?: Task) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === id);
+    const existing = resolveTaskActionTarget(id, allTasks, targetedTask);
     if (!existing || existing.approvalStatus !== "approved") throw new AuthorizationError();
     const assignedExecutor = isTaskExecutor(actor) && existing.assigneeIds.includes(actor.id);
     if (assignedExecutor) {
@@ -2037,9 +2042,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function startTaskTimer(taskId: string) {
+  async function startTaskTimer(taskId: string, targetedTask?: Task) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === taskId);
+    const existing = resolveTaskActionTarget(taskId, allTasks, targetedTask);
     if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
@@ -2058,9 +2063,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function pauseTaskTimer(taskId: string) {
+  async function pauseTaskTimer(taskId: string, targetedTask?: Task) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === taskId);
+    const existing = resolveTaskActionTarget(taskId, allTasks, targetedTask);
     if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
@@ -2078,9 +2083,13 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function markTaskNotCompleted(taskId: string, reason: string) {
+  async function markTaskNotCompleted(
+    taskId: string,
+    reason: string,
+    targetedTask?: Task,
+  ) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === taskId);
+    const existing = resolveTaskActionTarget(taskId, allTasks, targetedTask);
     if (
       !existing ||
       existing.approvalStatus !== "approved" ||
@@ -2096,9 +2105,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     );
   }
 
-  async function recordTaskFirstView(taskId: string) {
+  async function recordTaskFirstView(taskId: string, targetedTask?: Task) {
     const actor = requireActor();
-    const existing = allTasks.find((task) => task.id === taskId);
+    const existing = resolveTaskActionTarget(taskId, allTasks, targetedTask);
     if (!existing || existing.approvalStatus !== "approved" || !isTaskExecutor(actor) || !existing.assigneeIds.includes(actor.id)) {
       throw new AuthorizationError();
     }
@@ -2483,10 +2492,31 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       sendTaskReminder(task.id, message, task),
   };
 
+  const taskDetailActions = {
+    archiveTask: (task: Task | TaskListItem) => archiveTask(task.id, task),
+    createDetailTask: (parent: Task, input: CreateTaskInput) =>
+      createTask(input, parent),
+    createTaskMessage,
+    deletePendingTask: (input: DeletePendingTaskInput, task: Task) =>
+      deletePendingTask(input, task),
+    markTaskNotCompleted: (task: Task, reason: string) =>
+      markTaskNotCompleted(task.id, reason, task),
+    markTaskThreadRead,
+    pauseTaskTimer: (task: Task) => pauseTaskTimer(task.id, task),
+    recordTaskFirstView: (task: Task) => recordTaskFirstView(task.id, task),
+    setTaskStatus: (task: Task, status: TaskStatus) =>
+      setTaskStatus(task.id, status, task),
+    startTaskTimer: (task: Task) => startTaskTimer(task.id, task),
+    toggleTaskCompletion: (task: Task | TaskListItem) =>
+      toggleTaskCompletion(task.id, task),
+  };
+
   return (
     <DashboardCoreStateProvider value={dashboardCoreState}>
       <TaskListActionsProvider value={taskListActions}>
-        <DataContext.Provider value={value}>{children}</DataContext.Provider>
+        <TaskDetailActionsProvider value={taskDetailActions}>
+          <DataContext.Provider value={value}>{children}</DataContext.Provider>
+        </TaskDetailActionsProvider>
       </TaskListActionsProvider>
     </DashboardCoreStateProvider>
   );

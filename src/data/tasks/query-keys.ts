@@ -12,6 +12,12 @@ export type TaskReadQueryKind =
   | "task-list"
   | "task-detail"
   | "task-children"
+  | "task-detail-goal"
+  | "task-detail-execution"
+  | "task-detail-reports"
+  | "task-detail-approval"
+  | "task-detail-routing"
+  | "task-detail-conversation"
   | "goal-tasks"
   | "approval-queue"
   | "routing-queue";

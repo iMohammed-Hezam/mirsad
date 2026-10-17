@@ -19,6 +19,7 @@ import { useEffect, useMemo, useState } from "react";
 import { addDays } from "date-fns";
 import { toast } from "sonner";
 import { useData } from "@/data/providers/data-provider";
+import type { TaskDetailActions } from "@/data/providers/task-detail-actions";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import {
@@ -52,7 +53,9 @@ import {
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
   type Task,
+  type TaskPauseEntry,
   type TaskStatus,
+  type TaskTimeEntry,
 } from "@/types";
 import { EmployeeTaskRequestsPanel } from "@/features/tasks/task-approval";
 
@@ -67,8 +70,24 @@ const FILTERS: { id: TaskFilter; label: string }[] = [
   { id: "not_completed", label: "لم تُنجز" },
 ];
 
-export function TaskTimerPanel({ task }: { task: Task }) {
-  const { currentUser, settings, timeEntries, timePauses } = useData();
+export function TaskTimerPanel({
+  task,
+  targetedExecution,
+}: {
+  task: Task;
+  targetedExecution?: {
+    timeEntries: TaskTimeEntry[];
+    timePauses: TaskPauseEntry[];
+  };
+}) {
+  const {
+    currentUser,
+    settings,
+    timeEntries: workspaceTimeEntries,
+    timePauses: workspaceTimePauses,
+  } = useData();
+  const timeEntries = targetedExecution?.timeEntries ?? workspaceTimeEntries;
+  const timePauses = targetedExecution?.timePauses ?? workspaceTimePauses;
   const [now, setNow] = useState(() => new Date());
   const userId = currentUser?.id ?? "";
   const entries = timeEntries.filter(
@@ -166,17 +185,52 @@ function priorityVariant(priority: Task["priority"]) {
   return priority === "high" ? "amber" : priority === "medium" ? "blue" : "neutral";
 }
 
-export function EmployeeTaskStatusActions({ task, compact = false }: { task: Task; compact?: boolean }) {
+export function EmployeeTaskStatusActions({
+  task,
+  compact = false,
+  targetedExecution,
+  targetedActions,
+  onChanged,
+}: {
+  task: Task;
+  compact?: boolean;
+  targetedExecution?: {
+    timeEntries: TaskTimeEntry[];
+    timePauses: TaskPauseEntry[];
+  };
+  targetedActions?: Pick<
+    TaskDetailActions,
+    | "markTaskNotCompleted"
+    | "pauseTaskTimer"
+    | "setTaskStatus"
+    | "startTaskTimer"
+  >;
+  onChanged?: () => void;
+}) {
   const {
     currentUser,
     settings,
-    timeEntries,
-    timePauses,
-    setTaskStatus,
-    startTaskTimer,
-    pauseTaskTimer,
-    markTaskNotCompleted,
+    timeEntries: workspaceTimeEntries,
+    timePauses: workspaceTimePauses,
+    setTaskStatus: setWorkspaceTaskStatus,
+    startTaskTimer: startWorkspaceTaskTimer,
+    pauseTaskTimer: pauseWorkspaceTaskTimer,
+    markTaskNotCompleted: markWorkspaceTaskNotCompleted,
   } = useData();
+  const timeEntries = targetedExecution?.timeEntries ?? workspaceTimeEntries;
+  const timePauses = targetedExecution?.timePauses ?? workspaceTimePauses;
+  const setTaskStatus = (status: TaskStatus) => targetedActions
+    ? targetedActions.setTaskStatus(task, status)
+    : Promise.resolve(setWorkspaceTaskStatus(task.id, status));
+  const startTaskTimer = () => targetedActions
+    ? targetedActions.startTaskTimer(task)
+    : Promise.resolve(startWorkspaceTaskTimer(task.id));
+  const pauseTaskTimer = () => targetedActions
+    ? targetedActions.pauseTaskTimer(task)
+    : Promise.resolve(pauseWorkspaceTaskTimer(task.id));
+  const markTaskNotCompleted = (reason: string) => targetedActions
+    ? targetedActions.markTaskNotCompleted(task, reason)
+    : Promise.resolve(markWorkspaceTaskNotCompleted(task.id, reason));
   const [pendingStatus, setPendingStatus] = useState<TaskStatus | null>(null);
   const [confirmUntrackedCompletion, setConfirmUntrackedCompletion] = useState(false);
   const [showNotCompleted, setShowNotCompleted] = useState(false);
@@ -223,7 +277,8 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
   async function completeTask() {
     setPendingStatus("completed");
     try {
-      await setTaskStatus(task.id, "completed");
+      await setTaskStatus("completed");
+      onChanged?.();
       toast.success(
         entries.length
           ? "اكتملت المهمة وتم حفظ وقت العمل والوقفات"
@@ -249,8 +304,8 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
     setPendingStatus(status);
     try {
       if (timerWorkflow) {
-        if (status === "in_progress") await startTaskTimer(task.id);
-        else await pauseTaskTimer(task.id);
+        if (status === "in_progress") await startTaskTimer();
+        else await pauseTaskTimer();
         toast.success(
           status === "in_progress"
             ? entries.length || activePause
@@ -259,9 +314,10 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
             : "تم تعليق المهمة وبدأ حساب مدة التوقف",
         );
       } else {
-        await setTaskStatus(task.id, status);
+        await setTaskStatus(status);
         toast.success(`تم تحديث المهمة إلى «${TASK_STATUS_LABELS[status]}»`);
       }
+      onChanged?.();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة");
     } finally {
@@ -277,7 +333,8 @@ export function EmployeeTaskStatusActions({ task, compact = false }: { task: Tas
     }
     setPendingStatus("not_completed");
     try {
-      await markTaskNotCompleted(task.id, reason);
+      await markTaskNotCompleted(reason);
+      onChanged?.();
       toast.success("تم تسجيل المهمة كغير منجزة وحفظ السبب والوقت");
       setShowNotCompleted(false);
       setNotCompletedReason("");
