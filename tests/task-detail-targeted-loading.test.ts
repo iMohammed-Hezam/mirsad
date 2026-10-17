@@ -8,6 +8,7 @@ import {
 } from "../src/data/tasks";
 import {
   isDirectTargetedTaskDetailRoute,
+  isTargetedNewTaskRoute,
   shouldRunLegacySnapshot,
 } from "../src/data/providers/snapshot-route-policy";
 import type { Goal } from "../src/types";
@@ -76,11 +77,12 @@ function goal(): Goal {
 test("only exact direct task IDs are classified as targeted detail routes", () => {
   assert.equal(isDirectTargetedTaskDetailRoute("/tasks/task-a"), true);
   assert.equal(isDirectTargetedTaskDetailRoute("/tasks/new"), false);
+  assert.equal(isTargetedNewTaskRoute("/tasks/new"), true);
   assert.equal(isDirectTargetedTaskDetailRoute("/tasks/task-a/edit"), false);
   for (const trigger of ["initial", "poll", "focus", "reminder"] as const) {
     assert.equal(shouldRunLegacySnapshot("/tasks/task-a", trigger), false);
     assert.equal(shouldRunLegacySnapshot("/tasks/task-a/edit", trigger), true);
-    assert.equal(shouldRunLegacySnapshot("/tasks/new", trigger), true);
+    assert.equal(shouldRunLegacySnapshot("/tasks/new", trigger), false);
   }
 });
 

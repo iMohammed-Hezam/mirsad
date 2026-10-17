@@ -21,10 +21,15 @@ export function isDirectTargetedTaskDetailRoute(pathname: string): boolean {
   return Boolean(match && match[1] !== "new");
 }
 
+export function isTargetedNewTaskRoute(pathname: string): boolean {
+  return pathname === "/tasks/new";
+}
+
 export function isTargetedTaskSnapshotSuppressedRoute(pathname: string): boolean {
   return (
     isExactTargetedTaskListRoute(pathname) ||
-    isDirectTargetedTaskDetailRoute(pathname)
+    isDirectTargetedTaskDetailRoute(pathname) ||
+    isTargetedNewTaskRoute(pathname)
   );
 }
 
