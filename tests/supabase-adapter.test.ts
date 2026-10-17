@@ -91,6 +91,7 @@ const task: TaskRow = {
   responsible_supervisor_id: profile.id,
   requested_executing_department_id: null,
   routing_status: "not_required",
+  is_shared: false,
   routing_submitted_at: null,
   routing_reviewed_at: null,
   routing_reviewed_by: null,
@@ -514,6 +515,7 @@ test("Department Supervisor core scopes landing work by verified membership and 
     department_id: otherDepartment.id,
     requesting_department_id: department.id,
     executing_department_id: otherDepartment.id,
+    is_shared: true,
     responsible_supervisor_id: profile.id,
     created_by: otherProfile.id,
   };
