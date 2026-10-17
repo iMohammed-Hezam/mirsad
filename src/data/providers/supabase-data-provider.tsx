@@ -117,6 +117,7 @@ import { TaskDetailActionsProvider } from "./task-detail-actions";
 import {
   isExactTargetedTaskListRoute,
   isDirectTargetedTaskDetailRoute,
+  isTargetedNewTaskRoute,
   shouldRunLegacySnapshot,
   type LegacySnapshotTrigger,
 } from "./snapshot-route-policy";
@@ -986,8 +987,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   const exactTargetedTaskListRoute = isExactTargetedTaskListRoute(pathname);
   const directTargetedTaskDetailRoute = isDirectTargetedTaskDetailRoute(pathname);
+  const targetedNewTaskRoute = isTargetedNewTaskRoute(pathname);
   const suppressLegacyTaskSnapshot =
-    exactTargetedTaskListRoute || directTargetedTaskDetailRoute;
+    exactTargetedTaskListRoute || directTargetedTaskDetailRoute || targetedNewTaskRoute;
 
   useEffect(() => {
     const authUser = authUserRef.current;
@@ -2187,7 +2189,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!canSubmitEmployeeTaskInDepartment(actor, input.departmentId)) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().submitEmployeeTask(input));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().submitEmployeeTask(input),
+      reconcileTaskMutation,
+    );
   }
 
   async function resubmitEmployeeTask(id: string, input: SubmitEmployeeTaskInput) {
@@ -2216,7 +2221,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (actor.role !== "department_supervisor" || actor.departmentId !== input.departmentId) {
       throw new AuthorizationError();
     }
-    return mutate(() => requireAdapter().submitCrossDepartmentTask(input));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().submitCrossDepartmentTask(input),
+      reconcileTaskMutation,
+    );
   }
 
   async function reviewTaskRouting(id: string, input: ReviewTaskRoutingInput) {

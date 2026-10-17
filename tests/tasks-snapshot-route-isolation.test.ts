@@ -9,6 +9,7 @@ import {
 import {
   isDirectTargetedTaskDetailRoute,
   isExactTargetedTaskListRoute,
+  isTargetedNewTaskRoute,
   shouldRunLegacySnapshot,
   type LegacySnapshotTrigger,
 } from "@/data/providers/snapshot-route-policy";
@@ -105,11 +106,24 @@ test("direct task detail classification excludes new and edit routes", () => {
   }
 });
 
+test("new task classification is exact and does not include edit routes", () => {
+  assert.equal(isTargetedNewTaskRoute("/tasks/new"), true);
+  for (const pathname of [
+    "/tasks",
+    "/tasks/new/",
+    "/tasks/task-1",
+    "/tasks/task-1/edit",
+    "/goals/new",
+  ]) {
+    assert.equal(isTargetedNewTaskRoute(pathname), false, pathname);
+  }
+});
+
 test("initial, poll, focus and reminder Snapshot triggers are suppressed only on exact /tasks", () => {
   const suppressed: LegacySnapshotTrigger[] = ["initial", "poll", "focus", "reminder"];
   for (const trigger of suppressed) {
     assert.equal(shouldRunLegacySnapshot("/tasks", trigger), false, trigger);
-    assert.equal(shouldRunLegacySnapshot("/tasks/new", trigger), true, trigger);
+    assert.equal(shouldRunLegacySnapshot("/tasks/new", trigger), false, trigger);
     assert.equal(shouldRunLegacySnapshot("/tasks/task-1", trigger), false, trigger);
     assert.equal(shouldRunLegacySnapshot("/tasks/task-1/edit", trigger), true, trigger);
     assert.equal(shouldRunLegacySnapshot("/goals", trigger), true, trigger);
@@ -122,7 +136,7 @@ test("initial, poll, focus and reminder Snapshot triggers are suppressed only on
   );
 });
 
-test("/tasks and direct detail readiness are Core-only while edit/new remain legacy", () => {
+test("/tasks, direct detail and new-task readiness are Core-only while edit remains legacy", () => {
   const currentUser = supervisor();
   const core = readyCore(currentUser);
   const exact = getDashboardContentGate({
@@ -142,7 +156,15 @@ test("/tasks and direct detail readiness are Core-only while edit/new remain leg
     fullSnapshotError: "legacy snapshot failed",
   }), { source: "dashboard-core", status: "ready", error: null });
 
-  for (const pathname of ["/tasks/new", "/tasks/task-1/edit", "/goals"]) {
+  assert.deepEqual(getDashboardContentGate({
+    currentUser,
+    pathname: "/tasks/new",
+    dashboardCore: core,
+    fullSnapshotReady: false,
+    fullSnapshotError: "legacy snapshot failed",
+  }), { source: "dashboard-core", status: "ready", error: null });
+
+  for (const pathname of ["/tasks/task-1/edit", "/goals"]) {
     assert.deepEqual(getDashboardContentGate({
       currentUser,
       pathname,

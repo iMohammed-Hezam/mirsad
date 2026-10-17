@@ -55,6 +55,7 @@ import {
   isTaskDepartmentSelectionAllowed,
 } from "@/lib/task-approval";
 import { PendingTaskDeletionDialog } from "@/features/tasks/pending-task-deletion-dialog";
+import { useTargetedNewTaskReferences } from "@/features/tasks/use-targeted-new-task-references";
 import {
   TASK_APPROVAL_STATUS_LABELS,
   TASK_PRIORITY_LABELS,
@@ -127,11 +128,20 @@ export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
   const {
     currentUser,
     allTasks,
-    departments,
+    departments: workspaceDepartments,
     submitEmployeeTask,
     resubmitEmployeeTask,
   } = useData();
   const existing = taskId ? allTasks.find((task) => task.id === taskId) : undefined;
+  const targetedNewTask = !taskId;
+  const targetedReferences = useTargetedNewTaskReferences({
+    enabled: targetedNewTask,
+    departmentId: currentUser?.departmentId ?? "",
+    includeWorkspaceReferences: false,
+  });
+  const departments = targetedNewTask
+    ? targetedReferences.departments.data ?? []
+    : workspaceDepartments;
   const editable = existing ? canEditOwnTaskSubmission(currentUser, existing) : true;
   const today = toISODate(new Date());
   const availableDepartments = getActiveTaskDepartments(
@@ -148,9 +158,10 @@ export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
     defaultValues: {
       title: existing?.title ?? "",
       notes: existing?.notes ?? "",
-      departmentId: getEmployeeTaskDepartmentDefault(
-        availableDepartments,
-        existing?.departmentId,
+      departmentId: existing?.departmentId ?? (
+        currentUser?.departmentIds.length === 1
+          ? currentUser.departmentIds[0]
+          : getEmployeeTaskDepartmentDefault(availableDepartments)
       ),
       plannedDate: existing?.plannedDate ?? today,
       dueDate: existing?.dueDate ?? today,
@@ -163,6 +174,27 @@ export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
   }
   if (taskId && (!existing || !editable)) {
     return <EmptyState title="لا يمكن تعديل المهمة" description="يمكن تعديل المهمة فقط عندما يعيدها المشرف إليك مع ملاحظاته." />;
+  }
+  if (targetedNewTask && targetedReferences.departments.status !== "loaded") {
+    if (targetedReferences.departments.status === "error") {
+      return (
+        <Card>
+          <CardContent className="space-y-4 py-16 text-center text-sm text-slate-500">
+            <p>{targetedReferences.departments.error}</p>
+            <Button type="button" onClick={targetedReferences.departments.reload}>
+              إعادة تحميل أقسام النموذج
+            </Button>
+          </CardContent>
+        </Card>
+      );
+    }
+    return (
+      <Card>
+        <CardContent className="py-16 text-center text-sm text-slate-500">
+          جارٍ تجهيز أقسام نموذج المهمة...
+        </CardContent>
+      </Card>
+    );
   }
 
   async function submit(values: EmployeeTaskFormValues) {

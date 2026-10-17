@@ -101,6 +101,7 @@ import {
   useTargetedTaskDetail,
   type TaskDetailSectionStatus,
 } from "@/features/tasks/use-targeted-task-detail";
+import { useTargetedNewTaskReferences } from "@/features/tasks/use-targeted-new-task-references";
 import {
   formatTrackedDuration,
 } from "@/lib/task-timer";
@@ -1129,10 +1130,10 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   const searchParams = useSearchParams();
   const {
     currentUser,
-    users,
+    users: workspaceUsers,
     allTasks,
-    goals,
-    departments,
+    goals: workspaceGoals,
+    departments: workspaceDepartments,
     settings,
     getAssignableUsers,
     createTask,
@@ -1141,9 +1142,10 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
     activateReturnedTask,
   } = useData();
   const existing = taskId ? allTasks.find((task) => task.id === taskId) : undefined;
+  const targetedNewTask = !taskId;
   const queryGoal = searchParams.get("goal") ?? "";
   const today = toISODate(new Date());
-  const defaultDepartment = existing?.departmentId ?? currentUser?.departmentId ?? departments.find((item) => item.isActive)?.id ?? "";
+  const defaultDepartment = existing?.departmentId ?? currentUser?.departmentId ?? workspaceDepartments.find((item) => item.isActive)?.id ?? "";
   const {
     register,
     watch,
@@ -1177,15 +1179,50 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   const executionMode = watch("executionMode");
   const employeeAssigneeId = watch("employeeAssigneeId");
   const executingDepartmentId = watch("executingDepartmentId");
+  const directRoutingAllowed = Boolean(
+    currentUser &&
+      executingDepartmentId &&
+      canSupervisorRouteDirectly(settings, currentUser, executingDepartmentId),
+  );
+  const targetedReferences = useTargetedNewTaskReferences({
+    enabled: targetedNewTask,
+    departmentId,
+    executingDepartmentId: directRoutingAllowed ? executingDepartmentId : undefined,
+    includeWorkspaceReferences: targetedNewTask,
+    preferredGoalId: targetedNewTask ? queryGoal || undefined : undefined,
+  });
+  const targetedFormStartedAtRef = useRef(
+    typeof performance === "undefined" ? 0 : performance.now(),
+  );
+  const targetedFormReadyLoggedRef = useRef(false);
   const isEdit = Boolean(existing);
   const returnedForInternalSetup = existing?.routingStatus === "returned_internal";
   const guidedAssignment = Boolean(
     currentUser?.role === "department_supervisor" && (!isEdit || returnedForInternalSetup),
   );
 
-  const preservedAssigneeIds =
-    existing?.departmentId === departmentId ? existing.assigneeIds : [];
-  const assignableUsers = getAssignableUsers(departmentId, preservedAssigneeIds);
+  const departments = targetedNewTask
+    ? targetedReferences.departments.data ?? []
+    : workspaceDepartments;
+  const goals = targetedNewTask
+    ? targetedReferences.goals.data ?? []
+    : workspaceGoals;
+  const preservedAssigneeIds = useMemo(
+    () => existing?.departmentId === departmentId ? existing.assigneeIds : [],
+    [departmentId, existing],
+  );
+  const assignableUsers = useMemo(
+    () => targetedNewTask
+      ? targetedReferences.assignees.data ?? []
+      : getAssignableUsers(departmentId, preservedAssigneeIds),
+    [
+      departmentId,
+      getAssignableUsers,
+      preservedAssigneeIds,
+      targetedNewTask,
+      targetedReferences.assignees.data,
+    ],
+  );
   const departmentGoals = goals.filter((goal) =>
     goal.departmentId === departmentId &&
     goal.approvalStatus === "approved" &&
@@ -1193,6 +1230,15 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
     !goal.archivedAt &&
     goal.status !== "cancelled"
   );
+  const users = targetedNewTask
+    ? Array.from(
+        new Map([
+          ...(targetedReferences.assignees.data ?? []),
+          ...(targetedReferences.targetDepartmentUsers.data ?? []),
+          ...(currentUser ? [currentUser] : []),
+        ].map((user) => [user.id, user])).values(),
+      )
+    : workspaceUsers;
   const assignmentUsers = Array.from(
     new Map([...assignableUsers, ...users].map((user) => [user.id, user])).values(),
   );
@@ -1208,17 +1254,50 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
       user.role === "employee" &&
       user.departmentIds.includes(departmentId),
   );
-  const directRoutingAllowed = Boolean(
-    currentUser &&
-      executingDepartmentId &&
-      canSupervisorRouteDirectly(settings, currentUser, executingDepartmentId),
-  );
   const targetSupervisors = users.filter(
     (user) =>
       user.isActive &&
       user.role === "department_supervisor" &&
       user.departmentIds.includes(executingDepartmentId ?? ""),
   );
+  const targetedDepartmentsPending = targetedNewTask &&
+    targetedReferences.departments.status !== "loaded";
+  const targetedAssigneesPending = targetedNewTask &&
+    targetedReferences.assignees.status !== "loaded";
+  const targetedBootstrapError = targetedNewTask
+    ? targetedReferences.departments.error ?? targetedReferences.assignees.error
+    : null;
+  const targetDepartmentReferencesBlocking = Boolean(
+    targetedNewTask &&
+      guidedAssignment &&
+      executionMode === "supervisor" &&
+      directRoutingAllowed &&
+      executingDepartmentId &&
+      targetedReferences.targetDepartmentUsers.status !== "loaded",
+  );
+  const targetedSubmitBlocked = Boolean(
+    targetedBootstrapError ||
+      targetDepartmentReferencesBlocking ||
+      targetedDepartmentsPending ||
+      targetedAssigneesPending,
+  );
+  useEffect(() => {
+    if (
+      !targetedNewTask ||
+      targetedFormReadyLoggedRef.current ||
+      targetedSubmitBlocked
+    ) return;
+    targetedFormReadyLoggedRef.current = true;
+    console.info("[new-task-form]", JSON.stringify({
+      activeRoute: "/tasks/new",
+      operation: "form-ready",
+      durationMs: Math.max(
+        0,
+        Math.round(performance.now() - targetedFormStartedAtRef.current),
+      ),
+      success: true,
+    }));
+  }, [targetedNewTask, targetedSubmitBlocked]);
   useEffect(() => {
     if (!guidedAssignment || !currentUser) return;
     const nextAssignees = executionMode === "self"
@@ -1252,6 +1331,10 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
   ) return <Card><CardContent className="py-16 text-center text-sm text-slate-500">ليس لديك صلاحية تعديل هذه المهمة.</CardContent></Card>;
 
   async function submit(values: TaskFormValues) {
+    if (targetedSubmitBlocked) {
+      toast.error("انتظر اكتمال تحميل مراجع نموذج المهمة ثم أعد المحاولة.");
+      return;
+    }
     try {
       const payload = {
         title: values.title,
@@ -1339,6 +1422,35 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
     setValue("assigneeIds", next, { shouldValidate: true, shouldDirty: true });
   }
 
+  if (targetedNewTask && (targetedDepartmentsPending || targetedAssigneesPending)) {
+    return (
+      <Card>
+        <CardContent className="py-16 text-center text-sm text-slate-500">
+          جارٍ تجهيز مراجع نموذج المهمة...
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (targetedBootstrapError) {
+    return (
+      <Card>
+        <CardContent className="space-y-4 py-16 text-center text-sm text-slate-500">
+          <p>{targetedBootstrapError}</p>
+          <Button
+            type="button"
+            onClick={() => {
+              targetedReferences.departments.reload();
+              targetedReferences.assignees.reload();
+            }}
+          >
+            إعادة تحميل مراجع النموذج
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
   return (
     <div>
       <Breadcrumb className="mb-4" homeHref="/dashboard" items={[{ label: "المهام", href: "/tasks" }, { label: isEdit ? "تعديل المهمة" : "إضافة مهمة" }]} />
@@ -1375,7 +1487,20 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                 {currentUser?.role === "department_supervisor" ? <input type="hidden" {...register("departmentId")} /> : null}
               </FormField>
               <FormField label="الهدف المرتبط" hint="اختياري — يمكن إنشاء مهمة مستقلة.">
-                <Select {...register("goalId")}><option value="">مهمة مستقلة</option>{departmentGoals.map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}</Select>
+                <Select {...register("goalId")} disabled={targetedNewTask && targetedReferences.goals.status !== "loaded"}>
+                  <option value="">
+                    {targetedNewTask && targetedReferences.goals.status === "loading"
+                      ? "جارٍ تحميل الأهداف..."
+                      : "مهمة مستقلة"}
+                  </option>
+                  {departmentGoals.map((goal) => <option key={goal.id} value={goal.id}>{goal.title}</option>)}
+                </Select>
+                {targetedNewTask && targetedReferences.goals.status === "error" ? (
+                  <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                    <span>تعذر تحميل الأهداف الاختيارية. يمكنك إنشاء مهمة مستقلة.</span>
+                    <Button type="button" size="sm" variant="outline" onClick={targetedReferences.goals.reload}>إعادة المحاولة</Button>
+                  </div>
+                ) : null}
               </FormField>
               <FormField label="الأولوية" required error={errors.priority?.message}>
                 <Select {...register("priority")} invalid={Boolean(errors.priority)}>{(Object.keys(TASK_PRIORITY_LABELS) as TaskPriority[]).map((priority) => <option key={priority} value={priority}>{TASK_PRIORITY_LABELS[priority]}</option>)}</Select>
@@ -1424,11 +1549,20 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
                         </FormField>
                       ) : (
                         <div className={`rounded-xl border p-3 text-xs leading-6 ${directRoutingAllowed ? "border-emerald-200 bg-emerald-50 text-emerald-800" : "border-amber-200 bg-amber-50 text-amber-800"}`}>
-                          {directRoutingAllowed
+                          {targetedNewTask && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "loading"
+                            ? "جارٍ تحميل مشرفي القسم المنفذ..."
+                            : targetedNewTask && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "error"
+                              ? "تعذر تحميل مشرفي القسم المنفذ. أعد المحاولة قبل الحفظ."
+                          : directRoutingAllowed
                             ? targetSupervisors.length === 1
                               ? `ستصل المهمة مباشرة إلى ${targetSupervisors[0]?.fullName} وفق سياسة النظام.`
                               : "لا يوجد مشرف فعال في القسم المختار."
                             : "بعد الحفظ ستصل المهمة إلى الإدارة لتحديد جهة التنفيذ والمشرف المستلم."}
+                          {targetedNewTask && directRoutingAllowed && targetedReferences.targetDepartmentUsers.status === "error" ? (
+                            <Button className="mt-2" type="button" size="sm" variant="outline" onClick={targetedReferences.targetDepartmentUsers.reload}>
+                              إعادة تحميل المشرفين
+                            </Button>
+                          ) : null}
                         </div>
                       )}
                     </div>
@@ -1511,7 +1645,7 @@ export function TaskFormPage({ taskId }: { taskId?: string }) {
             <Card><CardContent className="p-5"><div className="flex items-start gap-3"><Clock3 className="mt-0.5 h-5 w-5 text-[#D99A1E]" /><div><p className="text-sm font-black text-[#123F5D]">حساب التأخير تلقائي</p><p className="mt-1 text-xs leading-5 text-slate-500">بعد تجاوز الاستحقاق تتحول المهمة إلى متأخرة، ويُحفظ عدد أيام التأخير حتى بعد إكمالها.</p></div></div></CardContent></Card>
           </div>
         </div>
-        <div className="mt-5 flex justify-end gap-2"><Button variant="outline" onClick={() => router.back()}>إلغاء</Button><Button type="submit" loading={isSubmitting} loadingText="جارٍ الحفظ..." leadingIcon={<Save className="h-4 w-4" />}>{returnedForInternalSetup ? "تجهيز للتنفيذ" : executionMode === "supervisor" && !isEdit ? directRoutingAllowed ? "توجيه مباشر" : "إرسال للإدارة" : isEdit ? "حفظ التعديلات" : "إضافة المهمة"}</Button></div>
+        <div className="mt-5 flex justify-end gap-2"><Button variant="outline" onClick={() => router.back()}>إلغاء</Button><Button type="submit" disabled={targetedSubmitBlocked} loading={isSubmitting} loadingText="جارٍ الحفظ..." leadingIcon={<Save className="h-4 w-4" />}>{returnedForInternalSetup ? "تجهيز للتنفيذ" : executionMode === "supervisor" && !isEdit ? directRoutingAllowed ? "توجيه مباشر" : "إرسال للإدارة" : isEdit ? "حفظ التعديلات" : "إضافة المهمة"}</Button></div>
       </form>
     </div>
   );
