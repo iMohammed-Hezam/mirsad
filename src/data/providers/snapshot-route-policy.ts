@@ -30,6 +30,11 @@ export function isTargetedTaskEditRoute(pathname: string): boolean {
   return Boolean(match && match[1] !== "new");
 }
 
+export function isDirectTargetedGoalDetailRoute(pathname: string): boolean {
+  const match = /^\/goals\/([^/]+)$/.exec(pathname);
+  return Boolean(match && match[1] !== "new");
+}
+
 export function isTargetedTaskSnapshotSuppressedRoute(pathname: string): boolean {
   return (
     isExactTargetedTaskListRoute(pathname) ||
@@ -39,12 +44,19 @@ export function isTargetedTaskSnapshotSuppressedRoute(pathname: string): boolean
   );
 }
 
+export function isTargetedSnapshotSuppressedRoute(pathname: string): boolean {
+  return (
+    isTargetedTaskSnapshotSuppressedRoute(pathname) ||
+    isDirectTargetedGoalDetailRoute(pathname)
+  );
+}
+
 export function shouldRunLegacySnapshot(
   pathname: string,
   trigger: LegacySnapshotTrigger,
 ): boolean {
   return !(
-    isTargetedTaskSnapshotSuppressedRoute(pathname) &&
+    isTargetedSnapshotSuppressedRoute(pathname) &&
     TARGETED_TASK_LIST_SUPPRESSED_TRIGGERS.has(trigger)
   );
 }

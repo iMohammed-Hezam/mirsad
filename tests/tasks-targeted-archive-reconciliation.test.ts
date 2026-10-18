@@ -54,6 +54,7 @@ function repositoryWithList(
     listTasks,
     getTaskDetailCore: unexpected,
     listTaskChildren: unexpected,
+    listTaskChildrenBatch: unexpected,
     listGoalTasks: unexpected,
     listTaskApprovals: unexpected,
     listTaskRouting: unexpected,

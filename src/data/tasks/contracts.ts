@@ -126,6 +126,14 @@ export interface TaskChildrenQuery extends TaskReadPageQuery {
 
 export type TaskChildrenPage = TaskReadPage<TaskListItem>;
 
+export interface TaskChildrenBatchQuery {
+  parentTaskIds: readonly string[];
+  statuses?: readonly TaskStatus[];
+  limit?: number;
+  sortField?: TaskListSortField;
+  sortDirection?: TaskReadSortDirection;
+}
+
 export interface GoalTaskPageQuery extends TaskReadPageQuery {
   goalId: string;
   statuses?: readonly TaskStatus[];
@@ -133,7 +141,7 @@ export interface GoalTaskPageQuery extends TaskReadPageQuery {
   sortDirection?: TaskReadSortDirection;
 }
 
-export type GoalTaskPage = TaskReadPage<TaskListItem>;
+export type GoalTaskPage = TaskListPage;
 
 export interface TaskApprovalQueueQuery extends TaskReadPageQuery {
   reviewer: User;
@@ -152,6 +160,7 @@ export interface TaskReadRepository {
   listTasks(query: TaskListQuery): Promise<TaskListPage>;
   getTaskDetailCore(taskId: string): Promise<TaskDetailCore>;
   listTaskChildren(query: TaskChildrenQuery): Promise<TaskChildrenPage>;
+  listTaskChildrenBatch(query: TaskChildrenBatchQuery): Promise<TaskListItem[]>;
   listGoalTasks(query: GoalTaskPageQuery): Promise<GoalTaskPage>;
   listTaskApprovals(query: TaskApprovalQueueQuery): Promise<TaskApprovalQueuePage>;
   listTaskRouting(query: TaskRoutingQueueQuery): Promise<TaskRoutingQueuePage>;

@@ -119,6 +119,7 @@ import {
   isDirectTargetedTaskDetailRoute,
   isTargetedNewTaskRoute,
   isTargetedTaskEditRoute,
+  isDirectTargetedGoalDetailRoute,
   shouldRunLegacySnapshot,
   type LegacySnapshotTrigger,
 } from "./snapshot-route-policy";
@@ -990,11 +991,13 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const directTargetedTaskDetailRoute = isDirectTargetedTaskDetailRoute(pathname);
   const targetedNewTaskRoute = isTargetedNewTaskRoute(pathname);
   const targetedTaskEditRoute = isTargetedTaskEditRoute(pathname);
+  const targetedGoalDetailRoute = isDirectTargetedGoalDetailRoute(pathname);
   const suppressLegacyTaskSnapshot =
     exactTargetedTaskListRoute ||
     directTargetedTaskDetailRoute ||
     targetedNewTaskRoute ||
-    targetedTaskEditRoute;
+    targetedTaskEditRoute ||
+    targetedGoalDetailRoute;
 
   useEffect(() => {
     const authUser = authUserRef.current;
@@ -1723,7 +1726,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   async function deletePendingGoal(input: DeletePendingGoalInput): Promise<void> {
     const actor = requireActor();
-    const existing = allGoals.find((goal) => goal.id === input.goalId);
+    const existing = allGoals.find((goal) => goal.id === input.goalId) ??
+      await requireAdapter().getGoal(input.goalId);
     if (!existing || !canDeletePendingGoal(actor, existing)) {
       throw new AuthorizationError("ليس لديك صلاحية حذف هذا الهدف.");
     }
@@ -1746,9 +1750,13 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   async function archiveGoal(id: string): Promise<Goal> {
     const actor = requireActor();
-    const existing = allGoals.find((goal) => goal.id === id);
+    const existing = allGoals.find((goal) => goal.id === id) ??
+      await requireAdapter().getGoal(id);
     if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
-    return mutate(() => requireAdapter().archiveGoal(id));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().archiveGoal(id),
+      reconcileGoalMutation,
+    );
   }
 
   async function restoreGoal(id: string): Promise<Goal> {
@@ -1769,19 +1777,25 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   async function submitGoalForApproval(id: string): Promise<Goal> {
     const actor = requireActor();
-    const existing =
-      allGoals.find((goal) => goal.id === id) ??
+    const existing = allGoals.find((goal) => goal.id === id) ??
       await requireAdapter().getGoal(id);
     if (!existing || !canEditGoal(actor, existing)) throw new AuthorizationError();
-    return mutate(() => requireAdapter().submitGoalForApproval(id));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().submitGoalForApproval(id),
+      reconcileGoalMutation,
+    );
   }
 
   async function withdrawGoalApproval(id: string): Promise<Goal> {
     const actor = requireActor();
-    const existing = allGoals.find((goal) => goal.id === id);
+    const existing = allGoals.find((goal) => goal.id === id) ??
+      await requireAdapter().getGoal(id);
     if (!existing || existing.approvalStatus !== "pending") throw new AuthorizationError();
     if (actor.role !== "super_admin" && existing.createdBy !== actor.id) throw new AuthorizationError();
-    return mutate(() => requireAdapter().withdrawGoalApproval(id));
+    return mutateWithLocalReconciliation(
+      () => requireAdapter().withdrawGoalApproval(id),
+      reconcileGoalMutation,
+    );
   }
 
   async function reviewGoalApproval(

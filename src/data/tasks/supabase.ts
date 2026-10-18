@@ -27,6 +27,7 @@ import {
   type TaskApprovalQueuePage,
   type TaskApprovalQueueQuery,
   type TaskChildrenPage,
+  type TaskChildrenBatchQuery,
   type TaskChildrenQuery,
   type TaskDetailCore,
   type TaskListItem,
@@ -639,24 +640,49 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
     );
   }
 
-  async listGoalTasks(query: GoalTaskPageQuery): Promise<GoalTaskPage> {
-    const { from, to } = normalizeTaskReadPage(query);
+  async listTaskChildrenBatch(query: TaskChildrenBatchQuery): Promise<TaskListItem[]> {
+    const parentTaskIds = [...new Set(query.parentTaskIds)].slice(0, 100);
+    if (parentTaskIds.length === 0) return [];
+    const limit = Math.min(500, Math.max(1, query.limit ?? 500));
     let request = this.client
       .from("tasks")
-      .select(TASK_LIST_COLUMNS, { count: "exact" })
-      .eq("goal_id", query.goalId)
+      .select(TASK_LIST_COLUMNS)
+      .in("parent_task_id", parentTaskIds)
       .is("deleted_at", null)
-      .is("archived_at", null);
+      .is("archived_at", null)
+      .neq("status", "cancelled");
     if (query.statuses?.length) request = request.in("status", databaseStatuses(query.statuses));
     const ascending = (query.sortDirection ?? "asc") === "asc";
     const result = await request
       .order(SORT_COLUMNS[query.sortField ?? "createdAt"], { ascending })
       .order("id", { ascending })
-      .range(from, to);
+      .limit(limit);
+    if (result.error) throw readError("load-task-children-batch", result.error);
+    const rows = (result.data ?? []) as unknown as TaskListRow[];
+    return rows.map((row) => mapTaskListRow(row));
+  }
+
+  async listGoalTasks(query: GoalTaskPageQuery): Promise<GoalTaskPage> {
+    const { pageSize, from } = normalizeTaskReadPage(query);
+    let request = this.client
+      .from("tasks")
+      .select(TASK_LIST_COLUMNS)
+      .eq("goal_id", query.goalId)
+      .is("deleted_at", null)
+      .is("archived_at", null)
+      .neq("status", "cancelled");
+    if (query.statuses?.length) request = request.in("status", databaseStatuses(query.statuses));
+    const ascending = (query.sortDirection ?? "asc") === "asc";
+    const result = await request
+      .order(SORT_COLUMNS[query.sortField ?? "createdAt"], { ascending })
+      .order("id", { ascending })
+      .range(from, from + pageSize);
     if (result.error) throw readError("load-goal-task-page", result.error);
-    return this.mapCountedListPage(
-      (result.data ?? []) as unknown as TaskListRow[],
-      result.count ?? 0,
+    const rows = (result.data ?? []) as unknown as TaskListRow[];
+    const visibleRows = rows.slice(0, pageSize);
+    return createTaskListPage(
+      visibleRows.map((row) => mapTaskListRow(row)),
+      rows.length > pageSize,
       query,
     );
   }

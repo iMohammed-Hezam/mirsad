@@ -11,9 +11,11 @@ import {
   type TaskApprovalQueuePage,
   type TaskApprovalQueueQuery,
   type TaskChildrenPage,
+  type TaskChildrenBatchQuery,
   type TaskChildrenQuery,
   type TaskDetailCore,
   type TaskListPage,
+  type TaskListItem,
   type TaskListQuery,
   type TaskReadRepository,
   type TaskRoutingQueuePage,
@@ -110,16 +112,40 @@ export class MockTaskReadRepository implements TaskReadRepository {
     return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
   }
 
+  async listTaskChildrenBatch(query: TaskChildrenBatchQuery): Promise<TaskListItem[]> {
+    const parentTaskIds = new Set(query.parentTaskIds.slice(0, 100));
+    const limit = Math.min(500, Math.max(1, query.limit ?? 500));
+    return this.readableTasks()
+      .filter(
+        (task) =>
+          task.archivedAt === null &&
+          task.status !== "cancelled" &&
+          Boolean(task.parentTaskId && parentTaskIds.has(task.parentTaskId)) &&
+          (!query.statuses?.length || query.statuses.includes(task.status)),
+      )
+      .map((task) => ({ ...toTaskListItem(task), assigneeIds: [] }))
+      .sort((left, right) =>
+        compareTaskListItems(
+          left,
+          right,
+          query.sortField ?? "createdAt",
+          query.sortDirection ?? "asc",
+        ),
+      )
+      .slice(0, limit);
+  }
+
   async listGoalTasks(query: GoalTaskPageQuery): Promise<GoalTaskPage> {
     const { page, pageSize } = normalizeTaskReadPage(query);
     const items = this.readableTasks()
       .filter(
         (task) =>
           task.archivedAt === null &&
+          task.status !== "cancelled" &&
           task.goalId === query.goalId &&
           (!query.statuses?.length || query.statuses.includes(task.status)),
       )
-      .map(toTaskListItem)
+      .map((task) => ({ ...toTaskListItem(task), assigneeIds: [] }))
       .sort((left, right) =>
         compareTaskListItems(
           left,
@@ -128,7 +154,12 @@ export class MockTaskReadRepository implements TaskReadRepository {
           query.sortDirection ?? "asc",
         ),
       );
-    return createTaskReadPage(pageItems(items, page, pageSize), items.length, query);
+    const probedItems = probePageItems(items, page, pageSize);
+    return createTaskListPage(
+      probedItems.slice(0, pageSize),
+      probedItems.length > pageSize,
+      query,
+    );
   }
 
   async listTaskApprovals(query: TaskApprovalQueueQuery): Promise<TaskApprovalQueuePage> {
