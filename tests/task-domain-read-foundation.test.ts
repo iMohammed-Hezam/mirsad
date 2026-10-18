@@ -850,7 +850,7 @@ test("task detail reads one exact task and one batched assignee set", async () =
   );
 });
 
-test("children and goal pages query only their exact relation and batch assignees", async () => {
+test("children and goal pages query only their exact relation without per-row reads", async () => {
   const parent = taskRow(100);
   const children = Array.from({ length: 14 }, (_, index) =>
     taskRow(110 + index, { parent_task_id: parent.id, goal_id: "goal-target" }),
@@ -876,10 +876,11 @@ test("children and goal pages query only their exact relation and batch assignee
   assert.equal(childPage.total, 14);
   assert.equal(childPage.items.length, 5);
   assert.equal(childPage.items.every((item) => item.parentTaskId === parent.id), true);
-  assert.equal(goalPage.total, 14);
+  assert.equal(goalPage.hasNextPage, true);
+  assert.equal(goalPage.items.length, 10);
   assert.equal(goalPage.items.every((item) => item.goalId === "goal-target"), true);
   assert.equal(source.count("tasks"), 2);
-  assert.equal(source.count("task_assignees"), 2);
+  assert.equal(source.count("task_assignees"), 1);
 });
 
 test("approval and routing queues preserve pending state and reviewer scope", async () => {
@@ -1031,6 +1032,7 @@ function repositoryWithDetail(
     listTasks: (query) => base.listTasks(query),
     getTaskDetailCore,
     listTaskChildren: (query) => base.listTaskChildren(query),
+    listTaskChildrenBatch: (query) => base.listTaskChildrenBatch(query),
     listGoalTasks: (query) => base.listGoalTasks(query),
     listTaskApprovals: (query) => base.listTaskApprovals(query),
     listTaskRouting: (query) => base.listTaskRouting(query),
@@ -1141,6 +1143,7 @@ test("a failed query key does not poison an unrelated targeted read", async () =
     listTasks: (query) => base.listTasks(query),
     getTaskDetailCore: (taskId) => base.getTaskDetailCore(taskId),
     listTaskChildren: (query) => base.listTaskChildren(query),
+    listTaskChildrenBatch: (query) => base.listTaskChildrenBatch(query),
     listGoalTasks: async () => {
       throw new Error("goal page failed");
     },

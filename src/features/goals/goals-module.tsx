@@ -7,6 +7,8 @@ import {
   ArrowRight,
   CalendarDays,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Edit3,
   Eye,
   Filter,
@@ -28,6 +30,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+import { applyGoalTaskMetrics } from "@/data/goals";
 import { useData } from "@/data/providers/data-provider";
 import { DataTable } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
@@ -61,12 +64,15 @@ import {
 } from "@/lib/permissions";
 import { GoalApprovalBadge } from "@/features/goals/goal-approval";
 import { PendingGoalDeletionDialog } from "@/features/goals/pending-goal-deletion-dialog";
+import { useTargetedGoalDetail } from "@/features/goals/use-targeted-goal-detail";
+import { useTargetedGoalListMetrics } from "@/features/goals/use-targeted-goal-list-metrics";
 import { getPendingGoalDeletionRelationshipError } from "@/lib/goal-deletion";
 import {
   GOAL_APPROVAL_EVENT_LABELS,
   GOAL_APPROVAL_STATUS_LABELS,
   GOAL_STATUS_LABELS,
   GOAL_TYPE_LABELS,
+  TASK_APPROVAL_STATUS_LABELS,
   TASK_STATUS_LABELS,
   type Goal,
   type GoalApprovalStatus,
@@ -205,6 +211,15 @@ export function GoalsPage() {
       }),
     [effectiveDepartmentFilter, filters, goals],
   );
+  const visibleGoalIds = useMemo(() => visible.map((goal) => goal.id), [visible]);
+  const goalListMetrics = useTargetedGoalListMetrics(visibleGoalIds);
+  const visibleWithTargetedMetrics = useMemo(
+    () => visible.map((goal) => {
+      const metrics = goalListMetrics.data[goal.id];
+      return metrics ? applyGoalTaskMetrics(goal, metrics) : goal;
+    }),
+    [goalListMetrics.data, visible],
+  );
   const years = Array.from(new Set(goals.map((goal) => goal.year))).sort((a, b) => b - a);
   const allowedMonths = filters.quarter === "all"
     ? ARABIC_MONTHS.map((label, index) => ({ label, value: String(index + 1) }))
@@ -234,12 +249,31 @@ export function GoalsPage() {
     {
       accessorKey: "progress",
       header: "التقدم",
-      cell: ({ row }) => (
-        <div className="w-40">
-          <Progress value={row.original.progress} showValue size="sm" color={row.original.progress === 100 ? "green" : "blue"} />
-          <p className="mt-1 text-[9px] text-slate-400">{row.original.completedTaskCount} من {row.original.taskCount} مهام مكتملة</p>
-        </div>
-      ),
+      cell: ({ row }) => {
+        const targetedMetrics = goalListMetrics.data[row.original.id];
+        if (!targetedMetrics) {
+          return (
+            <div className="w-40 text-[10px]">
+              {goalListMetrics.status === "error" ? (
+                <div className="flex flex-col items-start gap-1 text-red-600">
+                  <span>تعذر تحميل التقدم</span>
+                  <button className="font-black text-[#2F80ED]" onClick={goalListMetrics.reload} type="button">
+                    إعادة المحاولة
+                  </button>
+                </div>
+              ) : (
+                <span className="text-slate-400">جارٍ تحميل التقدم...</span>
+              )}
+            </div>
+          );
+        }
+        return (
+          <div className="w-40">
+            <Progress value={row.original.progress} showValue size="sm" color={row.original.progress === 100 ? "green" : "blue"} />
+            <p className="mt-1 text-[9px] text-slate-400">{row.original.completedTaskCount} من {row.original.taskCount} مهام مكتملة</p>
+          </div>
+        );
+      },
     },
     { accessorKey: "status", header: "الحالة", cell: ({ row }) => <StatusBadge status={GOAL_STATUS_LABELS[row.original.status]} /> },
     { accessorKey: "approvalStatus", header: "الاعتماد", cell: ({ row }) => <GoalApprovalBadge status={row.original.approvalStatus} /> },
@@ -364,17 +398,17 @@ export function GoalsPage() {
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {([
-          ["الكل", visible.length, "navy"],
-          ["محققة", visible.filter((goal) => goal.status === "achieved").length, "green"],
-          ["قيد التنفيذ", visible.filter((goal) => goal.status === "in_progress").length, "blue"],
-          ["غير محققة", visible.filter((goal) => goal.status === "not_achieved").length, "red"],
-          ["بانتظار الاعتماد", visible.filter((goal) => goal.approvalStatus === "pending").length, "amber"],
+          ["الكل", visibleWithTargetedMetrics.length, "navy"],
+          ["محققة", visibleWithTargetedMetrics.filter((goal) => goal.status === "achieved").length, "green"],
+          ["قيد التنفيذ", visibleWithTargetedMetrics.filter((goal) => goal.status === "in_progress").length, "blue"],
+          ["غير محققة", visibleWithTargetedMetrics.filter((goal) => goal.status === "not_achieved").length, "red"],
+          ["بانتظار الاعتماد", visibleWithTargetedMetrics.filter((goal) => goal.approvalStatus === "pending").length, "amber"],
         ] as const).map(([label, value, tone]) => (
           <div key={label} className="surface flex items-center justify-between p-4"><span className="text-xs font-bold text-slate-500">{label}</span><Badge variant={tone}>{value}</Badge></div>
         ))}
       </div>
 
-      <DataTable columns={columns} data={visible} emptyMessage="لا توجد أهداف مطابقة. غيّر الفلاتر أو أضف هدفًا جديدًا." />
+      <DataTable columns={columns} data={visibleWithTargetedMetrics} emptyMessage="لا توجد أهداف مطابقة. غيّر الفلاتر أو أضف هدفًا جديدًا." />
 
       {targetToDelete ? (
         <PendingGoalDeletionDialog
@@ -629,39 +663,53 @@ export function GoalFormPage({ goalId }: { goalId?: string }) {
 export function GoalDetailsPage({ goalId }: { goalId: string }) {
   const {
     currentUser,
-    goals,
-    allGoals,
-    allTasks,
-    tasks,
     users,
     departments,
     settings,
-    goalApprovalEvents,
     archiveGoal,
     submitGoalForApproval,
     withdrawGoalApproval,
   } = useData();
   const router = useRouter();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const goal = goals.find((item) => item.id === goalId);
-  if (!goal) return <MissingGoal />;
-  const department = departments.find((item) => item.id === goal.departmentId);
-  const owner = users.find((item) => item.id === goal.ownerId);
-  const parent = goals.find((item) => item.id === goal.parentGoalId);
-  const relatedTasks = tasks.filter((task) => task.goalId === goal.id && !task.deletedAt && task.status !== "cancelled");
+  const [taskPage, setTaskPage] = useState(1);
+  const detail = useTargetedGoalDetail(goalId, taskPage);
+  if (detail.core.status === "idle" || detail.core.status === "loading") {
+    return <GoalDetailsSkeleton />;
+  }
+  if (detail.core.status === "error" || !detail.goal) {
+    return <MissingGoal error={detail.core.error} onRetry={detail.core.reload} />;
+  }
+  const goal = detail.goal;
+  const department = detail.department.data ?? departments.find((item) => item.id === goal.departmentId);
+  const owner = detail.owner.data ?? users.find((item) => item.id === goal.ownerId);
+  const parent = detail.parent.data;
+  const relatedTasks = detail.tasks.data?.items ?? [];
+  const childrenByParent = new Map<string, typeof detail.children.data>();
+  for (const child of detail.children.data ?? []) {
+    const current = childrenByParent.get(child.parentTaskId ?? "") ?? [];
+    childrenByParent.set(child.parentTaskId ?? "", [...current, child]);
+  }
   const editable = canEditGoal(currentUser, goal);
   const deletable = canDeletePendingGoal(currentUser, goal);
-  const deletionBlockReason = deletable
-    ? getPendingGoalDeletionRelationshipError(goal.id, allGoals, allTasks)
-    : null;
+  const deletionBlockReason = !deletable
+    ? null
+    : detail.relationships.status === "loading" || detail.relationships.status === "idle"
+      ? "جارٍ التحقق من ارتباطات الهدف."
+      : detail.relationships.status === "error"
+        ? "تعذر التحقق من ارتباطات الهدف. أعد المحاولة."
+        : detail.relationships.data?.hasTasks
+          ? "لا يمكن حذف هدف مرتبط بمهام."
+          : detail.relationships.data?.hasChildGoals
+            ? "لا يمكن حذف هدف يحتوي على أهداف فرعية."
+            : null;
   const approver = canApproveGoals(currentUser, settings);
-  const approvalEvents = goalApprovalEvents
-    .filter((event) => event.goalId === goal.id)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const approvalEvents = detail.approval.data ?? [];
 
   async function sendForApproval() {
     try {
       await submitGoalForApproval(goalId);
+      detail.reloadAll();
       toast.success("تم إرسال الهدف للاعتماد");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر إرسال الهدف للاعتماد");
@@ -671,6 +719,7 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
   async function withdrawApproval() {
     try {
       await withdrawGoalApproval(goalId);
+      detail.reloadAll();
       toast.success("تم سحب طلب الاعتماد وإعادة الهدف إلى المسودة");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "تعذر سحب طلب الاعتماد");
@@ -690,6 +739,13 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
           {deletable ? <Button variant="danger" disabled={Boolean(deletionBlockReason)} title={deletionBlockReason ?? "حذف الهدف"} leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف</Button> : null}
         </> : <Badge variant="outline">عرض فقط</Badge>}
       />
+
+      {deletable && detail.relationships.status === "error" ? (
+        <div className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs font-bold text-amber-800">
+          <span>تعذر التحقق من ارتباطات الحذف دون التأثير على بقية الصفحة.</span>
+          <Button size="sm" variant="outline" onClick={detail.relationships.reload}>إعادة المحاولة</Button>
+        </div>
+      ) : null}
 
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
         <div className="space-y-5">
@@ -722,22 +778,26 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
           </Card>
           <Card>
             <CardContent className="p-6">
-              <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold text-slate-400">نسبة الإنجاز</p><p className="mt-1 text-4xl font-black text-[#123F5D]">{goal.progress}٪</p></div><StatusBadge status={GOAL_STATUS_LABELS[goal.status]} /></div>
-              <Progress className="mt-6" value={goal.progress} size="lg" color={goal.progress === 100 ? "green" : goal.status === "not_achieved" ? "red" : "blue"} />
-              <p className="mt-3 text-xs text-slate-500">{goal.completedTaskCount} من {goal.taskCount} مهام مكتملة</p>
+              <div className="flex flex-wrap items-center justify-between gap-3"><div><p className="text-xs font-bold text-slate-400">نسبة الإنجاز</p><p className="mt-1 text-4xl font-black text-[#123F5D]">{detail.metrics.status === "loaded" ? `${goal.progress}٪` : "—"}</p></div><StatusBadge status={GOAL_STATUS_LABELS[goal.status]} /></div>
+              <Progress className="mt-6" value={detail.metrics.status === "loaded" ? goal.progress : 0} size="lg" color={goal.progress === 100 ? "green" : goal.status === "not_achieved" ? "red" : "blue"} />
+              {detail.metrics.status === "error" ? <div className="mt-3 flex items-center gap-2 text-xs text-red-600"><span>تعذر تحميل مؤشرات الهدف.</span><button className="font-black text-[#2F80ED]" onClick={detail.metrics.reload}>إعادة المحاولة</button></div> : <p className="mt-3 text-xs text-slate-500">{detail.metrics.status === "loaded" ? `${goal.completedTaskCount} من ${goal.taskCount} مهام مكتملة` : "جارٍ احتساب المهام المباشرة..."}</p>}
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader className="flex-row items-center justify-between"><div><CardTitle>المهام المرتبطة</CardTitle><p className="mt-1 text-xs text-slate-500">{goal.approvalStatus === "approved" ? "المهام الملغاة لا تدخل في حساب الإنجاز." : "تظهر إمكانية إضافة المهام بعد اعتماد الهدف."}</p></div>{editable && goal.approvalStatus === "approved" ? <Link className="focus-ring inline-flex h-9 items-center gap-2 rounded-lg bg-[#2F80ED] px-3 text-xs font-bold text-white" href={`/tasks/new?goal=${goal.id}`}><Plus className="h-3.5 w-3.5" /> إضافة مهمة</Link> : null}</CardHeader>
             <CardContent className="space-y-2">
-              {relatedTasks.length ? relatedTasks.map((task) => (
-                <Link key={task.id} href={`/tasks/${task.id}`} className="focus-ring flex items-center gap-3 rounded-xl border border-slate-100 p-3 transition hover:border-blue-200 hover:bg-blue-50/25">
-                  <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${task.status === "completed" ? "bg-emerald-50 text-[#2E8B57]" : task.status === "overdue" ? "bg-red-50 text-[#D64545]" : "bg-blue-50 text-[#2F80ED]"}`}><CheckCircle2 className="h-4 w-4" /></span>
-                  <div className="min-w-0 flex-1"><p className="truncate text-xs font-black text-[#123F5D]">{task.title}</p><p className="mt-1 text-[10px] text-slate-400">استحقاق {formatArabicDate(task.dueDate, "d MMM yyyy")}</p></div>
-                  <StatusBadge status={TASK_STATUS_LABELS[task.status]} />
-                </Link>
-              )) : <div className="py-12 text-center"><ListChecks className="mx-auto h-8 w-8 text-slate-300" /><p className="mt-3 text-sm text-slate-400">لا توجد مهام مرتبطة بعد، لذلك نسبة الإنجاز 0٪.</p></div>}
+              {detail.tasks.status === "loading" || detail.tasks.status === "idle" ? <div className="space-y-2 py-2">{[1, 2, 3].map((item) => <div key={item} className="h-16 animate-pulse rounded-xl bg-slate-100" />)}</div> : null}
+              {detail.tasks.status === "error" ? <div className="rounded-xl border border-red-100 bg-red-50 px-4 py-6 text-center"><p className="text-sm font-bold text-red-700">{detail.tasks.error ?? "تعذر تحميل مهام الهدف."}</p><Button className="mt-3" size="sm" variant="outline" onClick={detail.tasks.reload}>إعادة المحاولة</Button></div> : null}
+              {detail.tasks.status === "loaded" && relatedTasks.length ? relatedTasks.map((task) => (
+                <div key={task.id} className="space-y-2">
+                  <GoalTaskLink task={task} />
+                  {(childrenByParent.get(task.id) ?? []).map((child) => <GoalTaskLink key={child.id} task={child} child />)}
+                </div>
+              )) : null}
+              {detail.tasks.status === "loaded" && relatedTasks.length === 0 ? <div className="py-12 text-center"><ListChecks className="mx-auto h-8 w-8 text-slate-300" /><p className="mt-3 text-sm text-slate-400">لا توجد مهام مرتبطة بعد، لذلك نسبة الإنجاز 0٪.</p></div> : null}
+              {detail.children.status === "error" ? <div className="flex items-center justify-between gap-3 rounded-xl bg-amber-50 px-3 py-2 text-xs text-amber-800"><span>تعذر تحميل المهام التفصيلية فقط.</span><button className="font-black text-[#2F80ED]" onClick={detail.children.reload}>إعادة المحاولة</button></div> : null}
+              {detail.tasks.data && (detail.tasks.data.hasPreviousPage || detail.tasks.data.hasNextPage) ? <div className="flex items-center justify-between border-t border-slate-100 pt-3"><Button size="sm" variant="outline" disabled={!detail.tasks.data.hasPreviousPage || detail.tasks.status === "loading"} leadingIcon={<ChevronRight className="h-4 w-4" />} onClick={() => setTaskPage((page) => Math.max(1, page - 1))}>السابق</Button><span className="text-xs font-bold text-slate-500">صفحة {taskPage}</span><Button size="sm" variant="outline" disabled={!detail.tasks.data.hasNextPage || detail.tasks.status === "loading"} leadingIcon={<ChevronLeft className="h-4 w-4" />} onClick={() => setTaskPage((page) => page + 1)}>التالي</Button></div> : null}
             </CardContent>
           </Card>
         </div>
@@ -757,7 +817,8 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
             </CardContent>
           </Card>
           {parent ? <Card><CardContent className="p-5"><div className="flex items-start gap-3"><Link2 className="mt-0.5 h-5 w-5 text-[#2F80ED]" /><div><p className="text-[10px] text-slate-400">مرتبط بهدف أعلى</p><Link className="mt-1 block text-xs font-black text-[#123F5D] hover:text-[#2F80ED]" href={`/goals/${parent.id}`}>{parent.title}</Link></div></div></CardContent></Card> : null}
-          <Card><CardContent className="p-5 text-xs leading-6 text-slate-500"><p className="font-black text-[#123F5D]">سجل الاعتماد</p><div className="mt-3 space-y-3">{approvalEvents.length ? approvalEvents.map((event) => { const actor = users.find((user) => user.id === event.actorId); return <div key={event.id} className="border-r-2 border-blue-100 pr-3"><p className="font-black text-[#123F5D]">{GOAL_APPROVAL_EVENT_LABELS[event.eventType]}</p><p className="text-[10px] text-slate-400">{actor?.fullName ?? "النظام"} • {formatArabicDate(event.createdAt, "d MMM yyyy، HH:mm")}</p>{event.note ? <p className="mt-1 text-[10px] text-slate-500">{event.note}</p> : null}</div>; }) : <p className="text-slate-400">لم تُسجل قرارات بعد.</p>}</div><div className="mt-4 border-t border-slate-100 pt-3"><p>أنشئ في {formatArabicDate(goal.createdAt, "d MMM yyyy")}</p><p>آخر تحديث {formatArabicDate(goal.updatedAt, "d MMM yyyy")}</p></div></CardContent></Card>
+          {detail.parent.status === "error" ? <Card><CardContent className="p-5 text-xs text-amber-800"><p>تعذر تحميل الهدف الأعلى فقط.</p><button className="mt-2 font-black text-[#2F80ED]" onClick={detail.parent.reload}>إعادة المحاولة</button></CardContent></Card> : null}
+          <Card><CardContent className="p-5 text-xs leading-6 text-slate-500"><p className="font-black text-[#123F5D]">سجل الاعتماد</p><div className="mt-3 space-y-3">{detail.approval.status === "loading" || detail.approval.status === "idle" ? <p className="text-slate-400">جارٍ تحميل سجل الاعتماد...</p> : null}{detail.approval.status === "error" ? <div><p className="text-red-600">تعذر تحميل سجل الاعتماد فقط.</p><button className="font-black text-[#2F80ED]" onClick={detail.approval.reload}>إعادة المحاولة</button></div> : null}{detail.approval.status === "loaded" && approvalEvents.length ? approvalEvents.map((event) => { const actor = users.find((user) => user.id === event.actorId); return <div key={event.id} className="border-r-2 border-blue-100 pr-3"><p className="font-black text-[#123F5D]">{GOAL_APPROVAL_EVENT_LABELS[event.eventType]}</p><p className="text-[10px] text-slate-400">{actor?.fullName ?? "النظام"} • {formatArabicDate(event.createdAt, "d MMM yyyy، HH:mm")}</p>{event.note ? <p className="mt-1 text-[10px] text-slate-500">{event.note}</p> : null}</div>; }) : null}{detail.approval.status === "loaded" && approvalEvents.length === 0 ? <p className="text-slate-400">لم تُسجل قرارات بعد.</p> : null}</div><div className="mt-4 border-t border-slate-100 pt-3"><p>أنشئ في {formatArabicDate(goal.createdAt, "d MMM yyyy")}</p><p>آخر تحديث {formatArabicDate(goal.updatedAt, "d MMM yyyy")}</p></div></CardContent></Card>
         </div>
       </div>
 
@@ -771,6 +832,14 @@ export function GoalDetailsPage({ goalId }: { goalId: string }) {
   );
 }
 
-function MissingGoal() {
-  return <Card><CardContent className="py-16 text-center"><GoalIcon className="mx-auto h-10 w-10 text-slate-300" /><p className="mt-4 text-sm font-bold text-slate-500">تعذر العثور على الهدف المطلوب.</p><Link className="mt-4 inline-flex text-xs font-bold text-[#2F80ED]" href="/goals">العودة إلى الأهداف</Link></CardContent></Card>;
+function GoalTaskLink({ task, child = false }: { task: { id: string; title: string; dueDate: string; status: keyof typeof TASK_STATUS_LABELS; approvalStatus: keyof typeof TASK_APPROVAL_STATUS_LABELS }; child?: boolean }) {
+  return <Link href={`/tasks/${task.id}`} className={`focus-ring flex items-center gap-3 rounded-xl border border-slate-100 p-3 transition hover:border-blue-200 hover:bg-blue-50/25 ${child ? "mr-8 border-r-4 border-r-blue-100 bg-slate-50/60" : ""}`}><span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg ${task.status === "completed" ? "bg-emerald-50 text-[#2E8B57]" : task.status === "overdue" ? "bg-red-50 text-[#D64545]" : "bg-blue-50 text-[#2F80ED]"}`}><CheckCircle2 className="h-4 w-4" /></span><div className="min-w-0 flex-1"><p className="truncate text-xs font-black text-[#123F5D]">{task.title}</p><p className="mt-1 text-[10px] text-slate-400">{child ? "مهمة تفصيلية • " : ""}استحقاق {formatArabicDate(task.dueDate, "d MMM yyyy")}</p></div>{task.approvalStatus !== "approved" ? <Badge variant="outline">{TASK_APPROVAL_STATUS_LABELS[task.approvalStatus]}</Badge> : null}<StatusBadge status={TASK_STATUS_LABELS[task.status]} /></Link>;
+}
+
+function GoalDetailsSkeleton() {
+  return <div className="space-y-5"><div className="h-24 animate-pulse rounded-2xl bg-slate-200" /><div className="grid gap-5 xl:grid-cols-[1fr_360px]"><div className="h-96 animate-pulse rounded-2xl bg-white" /><div className="h-64 animate-pulse rounded-2xl bg-white" /></div></div>;
+}
+
+function MissingGoal({ error, onRetry }: { error?: string | null; onRetry?: () => void }) {
+  return <Card><CardContent className="py-16 text-center"><GoalIcon className="mx-auto h-10 w-10 text-slate-300" /><p className="mt-4 text-sm font-bold text-slate-500">{error ?? "تعذر العثور على الهدف المطلوب."}</p><div className="mt-4 flex justify-center gap-3">{onRetry ? <Button size="sm" variant="outline" onClick={onRetry}>إعادة المحاولة</Button> : null}<Link className="inline-flex items-center text-xs font-bold text-[#2F80ED]" href="/goals">العودة إلى الأهداف</Link></div></CardContent></Card>;
 }

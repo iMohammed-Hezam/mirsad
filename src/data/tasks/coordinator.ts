@@ -4,6 +4,7 @@ import type {
   TaskApprovalQueuePage,
   TaskApprovalQueueQuery,
   TaskChildrenPage,
+  TaskChildrenBatchQuery,
   TaskChildrenQuery,
   TaskDetailCore,
   TaskListPage,
@@ -93,6 +94,21 @@ export class SessionIsolatedTaskReadRepository implements TaskReadRepository {
     const identity = this.requireIdentity();
     return this.run(taskReadQueryKeys.children(identity, query), () =>
       this.source.listTaskChildren(query),
+    );
+  }
+
+  listTaskChildrenBatch(query: TaskChildrenBatchQuery) {
+    const identity = this.requireIdentity();
+    return this.run(
+      `${taskReadQueryKeys.children(identity, {
+        parentTaskId: query.parentTaskIds.join(","),
+        page: 1,
+        pageSize: query.limit,
+        statuses: query.statuses,
+        sortField: query.sortField,
+        sortDirection: query.sortDirection,
+      })}:batch`,
+      () => this.source.listTaskChildrenBatch(query),
     );
   }
 
