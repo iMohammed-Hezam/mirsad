@@ -12,6 +12,7 @@ import {
   getMonthWeekPeriod,
   recalculateStoreMetrics,
 } from "@/lib/calculations";
+import { logRuntimeDiagnostic } from "@/lib/runtime-diagnostics";
 import {
   AuthorizationError,
   assertPermission,
@@ -662,6 +663,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const notificationLoadSequence = useRef(0);
   const notificationRealtimeGeneration = useRef(0);
   const legacySnapshotMetricSequence = useRef(0);
+  const dashboardCoreMetricSequence = useRef(0);
 
   useEffect(() => {
     authUserRef.current = auth.user;
@@ -923,6 +925,16 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!isDashboardCoreRole(user.role)) return;
 
     const sequence = ++dashboardCoreSequence.current;
+    const loadId = ++dashboardCoreMetricSequence.current;
+    const startedAt = performance.now();
+    logRuntimeDiagnostic("[dashboard-core-load]", {
+      loadId,
+      operation: "dashboard-core",
+      activeRole: user.role,
+      durationMs: 0,
+      success: true,
+      event: "start",
+    });
     setDashboardCore(null);
     setDashboardCoreLoad({
       status: "pending",
@@ -933,7 +945,10 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       secondaryError: null,
     });
     try {
-      const next = await adapter.loadDashboardCore(user.role, { currentUser: user });
+      const next = await adapter.loadDashboardCore(user.role, {
+        currentUser: user,
+        diagnosticsLoadId: loadId,
+      });
       if (sequence !== dashboardCoreSequence.current) return;
       setDashboardCore(next);
       setDashboardCoreLoad({
@@ -953,6 +968,14 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       if (user.role === "management" || user.role === "department_supervisor") {
         void loadDashboardSecondary(next, sequence);
       }
+      logRuntimeDiagnostic("[dashboard-core-load]", {
+        loadId,
+        operation: "dashboard-core",
+        activeRole: user.role,
+        durationMs: Math.round(performance.now() - startedAt),
+        success: true,
+        event: "finish",
+      });
     } catch (error) {
       if (sequence !== dashboardCoreSequence.current) return;
       setDashboardCore(null);
@@ -963,6 +986,15 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         error: errorMessage(error),
         secondaryStatus: "idle",
         secondaryError: null,
+      });
+      logRuntimeDiagnostic("[dashboard-core-load]", {
+        loadId,
+        operation: "dashboard-core",
+        activeRole: user.role,
+        durationMs: Math.round(performance.now() - startedAt),
+        success: false,
+        errorCode: safeErrorCode(error),
+        event: "finish",
       });
     }
   }, [adapter, adapterResult.error, loadDashboardSecondary]);

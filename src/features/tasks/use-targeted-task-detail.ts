@@ -18,6 +18,7 @@ import {
 import { useData } from "@/data/providers/data-provider";
 import { getSupabaseBrowserClient } from "@/data/supabase/client";
 import type { Database } from "@/data/supabase/database";
+import { logRuntimeDiagnostic } from "@/lib/runtime-diagnostics";
 import type {
   Goal,
   Task,
@@ -51,16 +52,14 @@ function errorCode(error: unknown): string | undefined {
 }
 
 function logTaskDetailMetric(metric: {
+  event: "start" | "finish";
   operation: string;
   durationMs: number;
   success: boolean;
   rowCount?: number;
   errorCode?: string;
 }): void {
-  console.info("[task-detail-read]", JSON.stringify({
-    activeRoute: typeof window === "undefined" ? "/tasks/:id" : window.location.pathname,
-    ...metric,
-  }));
+  logRuntimeDiagnostic("[task-detail-read]", metric);
 }
 
 const countOne = () => 1;
@@ -108,10 +107,17 @@ function useTargetedSection<T>({
       }
     });
     const startedAt = performance.now();
+    logTaskDetailMetric({
+      event: "start",
+      operation,
+      durationMs: 0,
+      success: true,
+    });
     void load()
       .then((data) => {
         if (sequence !== sequenceRef.current) return;
         logTaskDetailMetric({
+          event: "finish",
           operation,
           durationMs: Math.round(performance.now() - startedAt),
           success: true,
@@ -122,6 +128,7 @@ function useTargetedSection<T>({
       .catch((error: unknown) => {
         if (sequence !== sequenceRef.current) return;
         logTaskDetailMetric({
+          event: "finish",
           operation,
           durationMs: Math.round(performance.now() - startedAt),
           success: false,

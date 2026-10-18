@@ -1,6 +1,7 @@
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 
 import { recalculateStoreMetrics } from "../../lib/calculations";
+import { logRuntimeDiagnostic } from "../../lib/runtime-diagnostics";
 import type {
   AssigneePerformance,
   Department,
@@ -47,6 +48,7 @@ export type DashboardCoreRole =
 
 export interface DashboardCoreContext {
   currentUser: User;
+  diagnosticsLoadId?: number;
 }
 
 export interface DashboardCoreSnapshot {
@@ -166,7 +168,10 @@ function mapOperationalWork(
   assigneeRows: readonly TaskAssigneeRow[],
   applicationDate: string,
   dateAtLocalNoon: (value: string) => Date,
+  diagnostics?: { loadId: number; activeRole: UserRole },
 ): { goals: Goal[]; tasks: Task[] } {
+  const totalStartedAt = performance.now();
+  const mappingStartedAt = performance.now();
   const assigneesByTask = new Map<string, string[]>();
   for (const row of assigneeRows) {
     const ids = assigneesByTask.get(row.task_id) ?? [];
@@ -177,11 +182,85 @@ function mapOperationalWork(
     mapTaskRow(row, assigneesByTask.get(row.id) ?? []),
   );
   const rawGoals = goalRows.map((row) => mapGoalRow(row));
-  return recalculateStoreMetrics(
+  const mappingDurationMs = Math.round(performance.now() - mappingStartedAt);
+  if (diagnostics) {
+    logRuntimeDiagnostic("[dashboard-core-stage]", {
+      loadId: diagnostics.loadId,
+      operation: "map-operational-work",
+      activeRole: diagnostics.activeRole,
+      durationMs: mappingDurationMs,
+      rowCount: rawGoals.length + rawTasks.length + assigneeRows.length,
+      success: true,
+    });
+  }
+  const recalculationStartedAt = performance.now();
+  const result = recalculateStoreMetrics(
     rawGoals,
     rawTasks,
     dateAtLocalNoon(applicationDate),
   );
+  if (diagnostics) {
+    logRuntimeDiagnostic("[dashboard-core-stage]", {
+      loadId: diagnostics.loadId,
+      operation: "recalculate-store-metrics",
+      activeRole: diagnostics.activeRole,
+      durationMs: Math.round(performance.now() - recalculationStartedAt),
+      rowCount: result.goals.length + result.tasks.length,
+      success: true,
+    });
+    logRuntimeDiagnostic("[dashboard-core-stage]", {
+      loadId: diagnostics.loadId,
+      operation: "operational-work-total",
+      activeRole: diagnostics.activeRole,
+      durationMs: Math.round(performance.now() - totalStartedAt),
+      rowCount: result.goals.length + result.tasks.length,
+      success: true,
+    });
+  }
+  return result;
+}
+
+function queryRowCount(data: unknown): number {
+  if (Array.isArray(data)) return data.length;
+  return data == null ? 0 : 1;
+}
+
+function queryErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("code" in error)) return undefined;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" ? code : undefined;
+}
+
+async function measureSupervisorQuery<T extends QueryResult<unknown>>(
+  loadId: number,
+  operation: string,
+  response: PromiseLike<T>,
+): Promise<T> {
+  const startedAt = performance.now();
+  try {
+    const result = await response;
+    logRuntimeDiagnostic("[dashboard-core-query]", {
+      loadId,
+      operation,
+      activeRole: "department_supervisor",
+      durationMs: Math.round(performance.now() - startedAt),
+      rowCount: queryRowCount(result.data),
+      success: !result.error,
+      errorCode: queryErrorCode(result.error),
+    });
+    return result;
+  } catch (error) {
+    logRuntimeDiagnostic("[dashboard-core-query]", {
+      loadId,
+      operation,
+      activeRole: "department_supervisor",
+      durationMs: Math.round(performance.now() - startedAt),
+      rowCount: 0,
+      success: false,
+      errorCode: queryErrorCode(error),
+    });
+    throw error;
+  }
 }
 
 function canCurrentUserApproveGoals(
@@ -288,6 +367,7 @@ async function loadSupervisorCore({
   dateAtLocalNoon,
   createRoleMismatchError,
 }: SupabaseDashboardCoreDependencies): Promise<DashboardCoreSnapshot> {
+  const loadId = context.diagnosticsLoadId ?? 0;
   const primaryDepartmentId = context.currentUser.departmentId;
   const verifiedDepartmentIds = [...new Set(context.currentUser.departmentIds)];
   if (!primaryDepartmentId || !verifiedDepartmentIds.includes(primaryDepartmentId)) {
@@ -298,15 +378,27 @@ async function loadSupervisorCore({
   // to discover personal cross-department assignments and map assignees.
   const [assigneesResult, settingsResult, goalApproversResult, currentDateResult] =
     await Promise.all([
-      client.from("task_assignees").select("*").order("created_at"),
-      client
-        .from("system_settings")
-        .select("*")
-        .eq("singleton", true)
-        .limit(1)
-        .maybeSingle(),
-      client.from("goal_approvers").select("*").order("created_at"),
-      client.rpc("app_current_date"),
+      measureSupervisorQuery(
+        loadId,
+        "task-assignees",
+        client.from("task_assignees").select("*").order("created_at"),
+      ),
+      measureSupervisorQuery(
+        loadId,
+        "system-settings",
+        client
+          .from("system_settings")
+          .select("*")
+          .eq("singleton", true)
+          .limit(1)
+          .maybeSingle(),
+      ),
+      measureSupervisorQuery(
+        loadId,
+        "goal-approvers",
+        client.from("goal_approvers").select("*").order("created_at"),
+      ),
+      measureSupervisorQuery(loadId, "app-current-date", client.rpc("app_current_date")),
     ]);
   const visibleAssigneeRows = requireData(
     "load-dashboard-core-task-assignees",
@@ -338,19 +430,31 @@ async function loadSupervisorCore({
   const goalsQuery = client.from("goals").select("*").order("created_at");
 
   const [membershipsResult, goalsResult, tasksResult] = await Promise.all([
-    client
-      .from("profile_departments")
-      .select("*")
-      .in("department_id", verifiedDepartmentIds)
-      .order("created_at"),
-    canCurrentUserApproveGoals(context.currentUser, settings)
-      ? goalsQuery
-      : goalsQuery.in("department_id", verifiedDepartmentIds),
-    client
-      .from("tasks")
-      .select("*")
-      .or(taskVisibilityFilter)
-      .order("created_at"),
+    measureSupervisorQuery(
+      loadId,
+      "profile-departments",
+      client
+        .from("profile_departments")
+        .select("*")
+        .in("department_id", verifiedDepartmentIds)
+        .order("created_at"),
+    ),
+    measureSupervisorQuery(
+      loadId,
+      "goals",
+      canCurrentUserApproveGoals(context.currentUser, settings)
+        ? goalsQuery
+        : goalsQuery.in("department_id", verifiedDepartmentIds),
+    ),
+    measureSupervisorQuery(
+      loadId,
+      "tasks",
+      client
+        .from("tasks")
+        .select("*")
+        .or(taskVisibilityFilter)
+        .order("created_at"),
+    ),
   ]);
   const membershipRows = membershipData(
     "load-dashboard-core-profile-departments",
@@ -378,16 +482,24 @@ async function loadSupervisorCore({
     ]),
   ]);
   const [profilesResult, departmentsResult] = await Promise.all([
-    client
-      .from("profiles")
-      .select("*")
-      .in("id", [...relatedProfileIds])
-      .order("full_name"),
-    client
-      .from("departments")
-      .select("*")
-      .in("id", [...relatedDepartmentIds])
-      .order("display_order"),
+    measureSupervisorQuery(
+      loadId,
+      "profiles",
+      client
+        .from("profiles")
+        .select("*")
+        .in("id", [...relatedProfileIds])
+        .order("full_name"),
+    ),
+    measureSupervisorQuery(
+      loadId,
+      "departments",
+      client
+        .from("departments")
+        .select("*")
+        .in("id", [...relatedDepartmentIds])
+        .order("display_order"),
+    ),
   ]);
   const profileRows = requireData("load-dashboard-core-profiles", profilesResult);
   const departmentRows = requireData("load-dashboard-core-departments", departmentsResult);
@@ -397,6 +509,7 @@ async function loadSupervisorCore({
     assigneeRows,
     applicationDate,
     dateAtLocalNoon,
+    { loadId, activeRole: "department_supervisor" },
   );
 
   return {

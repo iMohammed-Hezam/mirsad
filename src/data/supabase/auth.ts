@@ -12,6 +12,7 @@ import {
   getSupabaseBrowserClient,
 } from "./client";
 import { shouldRefreshSessionInBackground } from "@/lib/auth-session";
+import { logRuntimeDiagnostic } from "@/lib/runtime-diagnostics";
 
 const PROFILE_COLUMNS =
   "id, full_name, email, username, role, department_id, job_title, avatar_url, task_timer_enabled, cross_department_routing_override, direct_routing_department_ids, is_active, last_login_at, created_at, updated_at";
@@ -454,6 +455,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
       session: Session | null,
       options: { background?: boolean } = {},
     ): Promise<User | null> => {
+      const startedAt = performance.now();
       const sequence = ++loadSequence.current;
       if (!session) {
         const client = getSupabaseBrowserClient();
@@ -466,6 +468,12 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           session: null,
           user: null,
           error: null,
+        });
+        logRuntimeDiagnostic("[auth-restore]", {
+          operation: `apply-session:${options.background ? "background" : "foreground"}`,
+          durationMs: Math.round(performance.now() - startedAt),
+          rowCount: 0,
+          success: true,
         });
         return null;
       }
@@ -514,6 +522,13 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           user,
           error: null,
         });
+        logRuntimeDiagnostic("[auth-restore]", {
+          operation: `apply-session:${options.background ? "background" : "foreground"}`,
+          activeRole: user.role,
+          durationMs: Math.round(performance.now() - startedAt),
+          rowCount: 1,
+          success: true,
+        });
         return user;
       } catch (error) {
         if (sequence !== loadSequence.current) return null;
@@ -531,6 +546,13 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           error: message,
         });
         if (client) await client.auth.signOut({ scope: "local" });
+        logRuntimeDiagnostic("[auth-restore]", {
+          operation: `apply-session:${options.background ? "background" : "foreground"}`,
+          durationMs: Math.round(performance.now() - startedAt),
+          rowCount: 0,
+          success: false,
+          errorCode: getSupabaseAuthErrorCode(error),
+        });
         return null;
       }
     },
@@ -559,8 +581,16 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
     }
 
     let active = true;
+    const getSessionStartedAt = performance.now();
     void client.auth.getSession().then(({ data, error }) => {
       if (!active) return;
+      logRuntimeDiagnostic("[auth-restore]", {
+        operation: "get-session",
+        durationMs: Math.round(performance.now() - getSessionStartedAt),
+        rowCount: data.session ? 1 : 0,
+        success: !error,
+        errorCode: getSupabaseAuthErrorCode(error),
+      });
       if (error) {
         setState({
           isEnabled: true,

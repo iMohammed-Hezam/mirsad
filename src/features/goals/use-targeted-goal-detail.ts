@@ -14,6 +14,7 @@ import {
 import { useData } from "@/data/providers/data-provider";
 import { getSupabaseBrowserClient } from "@/data/supabase/client";
 import type { Database } from "@/data/supabase/database";
+import { logRuntimeDiagnostic } from "@/lib/runtime-diagnostics";
 import {
   createMockTaskReadRepository,
   createSupabaseTaskReadRepository,
@@ -77,26 +78,32 @@ function useTargetedGoalSection<T>({
       }
     });
     const startedAt = performance.now();
+    logRuntimeDiagnostic("[goal-detail-read]", {
+      event: "start",
+      operation,
+      durationMs: 0,
+      success: true,
+    });
     void load()
       .then((data) => {
         if (sequence !== sequenceRef.current) return;
-        console.info("[goal-detail-read]", JSON.stringify({
-          activeRoute: typeof window === "undefined" ? "/goals/:id" : window.location.pathname,
+        logRuntimeDiagnostic("[goal-detail-read]", {
+          event: "finish",
           operation,
           durationMs: Math.round(performance.now() - startedAt),
           success: true,
-        }));
+        });
         setState({ status: "loaded", data, error: null });
       })
       .catch((error: unknown) => {
         if (sequence !== sequenceRef.current) return;
-        console.info("[goal-detail-read]", JSON.stringify({
-          activeRoute: typeof window === "undefined" ? "/goals/:id" : window.location.pathname,
+        logRuntimeDiagnostic("[goal-detail-read]", {
+          event: "finish",
           operation,
           durationMs: Math.round(performance.now() - startedAt),
           success: false,
           ...(errorCode(error) ? { errorCode: errorCode(error) } : {}),
-        }));
+        });
         setState({ status: "error", data: null, error: errorMessage(error) });
       });
   }, [enabled, key, load, operation, version]);
