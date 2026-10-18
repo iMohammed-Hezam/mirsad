@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   getDashboardContentGate,
+  getWorkspaceRestorationContentGate,
   type DashboardContentGate,
   type DashboardCoreState,
 } from "@/data/providers/dashboard-core-state";
@@ -75,7 +76,10 @@ function core(currentUser: User, status: DashboardCoreState["status"]): Dashboar
     userId: currentUser.id,
     role: currentUser.role,
     error: status === "error" ? "core failed" : null,
+    operationalStatus: status,
+    operationalError: status === "error" ? "operational failed" : null,
     retry: () => undefined,
+    retryOperational: () => undefined,
   };
 }
 
@@ -120,15 +124,19 @@ test("landing dashboards wait for Dashboard Core only", () => {
 
 test("refresh /department preserves the route and uses Supervisor Core", () => {
   const currentUser = user("department_supervisor");
+  const dashboardCore = core(currentUser, "pending");
   const gate = getDashboardContentGate({
     currentUser,
     pathname: "/department",
-    dashboardCore: core(currentUser, "pending"),
+    dashboardCore,
     fullSnapshotReady: false,
     fullSnapshotError: null,
   });
-  assert.equal(gate.source, "dashboard-core");
-  assert.equal(restoration(gate), "restoring-workspace");
+  assert.equal(gate.source, "operational-dashboard");
+  assert.equal(
+    restoration(getWorkspaceRestorationContentGate(gate, dashboardCore)),
+    "restoring-workspace",
+  );
 });
 
 test("refresh /dashboard preserves the route and uses Management Core", () => {
@@ -182,7 +190,7 @@ test("direct and legacy routes wait for their existing Full Snapshot gate", () =
   assert.match(appShellSource, /pathname,/);
 });
 
-test("direct /tasks/:id uses targeted dashboard-core readiness instead of Full Snapshot", () => {
+test("direct /tasks/:id uses targeted supervisor-bootstrap readiness instead of Full Snapshot", () => {
   const currentUser = user("department_supervisor");
   const gate = getDashboardContentGate({
     currentUser,
@@ -191,7 +199,7 @@ test("direct /tasks/:id uses targeted dashboard-core readiness instead of Full S
     fullSnapshotReady: false,
     fullSnapshotError: null,
   });
-  assert.equal(gate.source, "dashboard-core");
+  assert.equal(gate.source, "supervisor-bootstrap");
   assert.equal(restoration(gate), "ready");
   assert.match(appShellSource, /currentUser,[\s\S]{0,80}pathname,/);
 });
@@ -216,7 +224,7 @@ test("all Snapshot-suppressed routes share Dashboard Core restore readiness", ()
     });
     assert.deepEqual(
       gate,
-      { source: "dashboard-core", status: "ready", error: null },
+      { source: "supervisor-bootstrap", status: "ready", error: null },
       pathname,
     );
     assert.equal(restoration(gate), "ready", pathname);
@@ -270,6 +278,8 @@ test("restore errors keep the session and offer route-aware retry", () => {
   );
   assert.match(restorationSource, /تعذر استعادة مساحة العمل/);
   assert.match(appShellSource, /contentGate\?\.source === "dashboard-core"/);
+  assert.match(appShellSource, /contentGate\?\.source === "supervisor-bootstrap"/);
+  assert.match(appShellSource, /contentGate\?\.source === "operational-dashboard"/);
   assert.match(appShellSource, /dashboardCoreState\.retry\(\)/);
   assert.match(appShellSource, /window\.location\.reload\(\)/);
   assert.doesNotMatch(restorationSource, /logout|signOut/);

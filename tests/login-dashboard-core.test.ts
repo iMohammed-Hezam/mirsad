@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   getDashboardContentGate,
+  getWorkspaceRestorationContentGate,
   isDashboardCoreLandingRoute,
   type DashboardCoreState,
 } from "@/data/providers/dashboard-core-state";
@@ -49,7 +50,10 @@ function coreState(
     userId: "user-admin",
     role: "admin",
     error: null,
+    operationalStatus: "idle",
+    operationalError: null,
     retry: () => undefined,
+    retryOperational: () => undefined,
     ...overrides,
   };
 }
@@ -171,7 +175,7 @@ test("P3A legacy routes retain Full Snapshot while /tasks uses its targeted core
     error: null,
   });
   assert.deepEqual(supervisorLegacy, {
-    source: "dashboard-core",
+    source: "supervisor-bootstrap",
     status: "ready",
     error: null,
   });
@@ -250,7 +254,6 @@ test("P3A does not restart Core loading for same-user token refresh objects", ()
 test("P3B operational landings render from ready core before Full Snapshot", () => {
   const cases = [
     ["management", "/dashboard"],
-    ["department_supervisor", "/department"],
     ["employee", "/employee"],
   ] as const;
 
@@ -304,6 +307,48 @@ test("P3B operational landings render from ready core before Full Snapshot", () 
   }
 });
 
+test("P2A-Core Supervisor landing exposes Bootstrap before operational data", () => {
+  const currentUser = user("department_supervisor");
+  const bootstrapReady = coreState({
+    status: "ready",
+    userId: currentUser.id,
+    role: currentUser.role,
+    operationalStatus: "pending",
+  });
+  const pending = getDashboardContentGate({
+    currentUser,
+    pathname: "/department",
+    dashboardCore: bootstrapReady,
+    fullSnapshotReady: false,
+    fullSnapshotError: "background snapshot failed",
+  });
+  assert.deepEqual(pending, {
+    source: "operational-dashboard",
+    status: "pending",
+    error: null,
+  });
+  assert.deepEqual(
+    getWorkspaceRestorationContentGate(pending, bootstrapReady),
+    { source: "supervisor-bootstrap", status: "ready", error: null },
+  );
+
+  assert.deepEqual(getDashboardContentGate({
+    currentUser,
+    pathname: "/department",
+    dashboardCore: {
+      ...bootstrapReady,
+      operationalStatus: "error",
+      operationalError: "operational failed",
+    },
+    fullSnapshotReady: false,
+    fullSnapshotError: null,
+  }), {
+    source: "operational-dashboard",
+    status: "error",
+    error: "operational failed",
+  });
+});
+
 test("P3B operational legacy routes never treat partial Core as a Full Snapshot", () => {
   const cases = [
     ["management", "/reports"],
@@ -342,7 +387,7 @@ test("P3B operational legacy routes never treat partial Core as a Full Snapshot"
     fullSnapshotReady: false,
     fullSnapshotError: "snapshot failed",
   }), {
-    source: "dashboard-core",
+    source: "supervisor-bootstrap",
     status: "ready",
     error: null,
   });

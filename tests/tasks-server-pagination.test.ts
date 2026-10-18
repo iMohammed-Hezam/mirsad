@@ -153,13 +153,16 @@ test("P2A-2: /tasks readiness is isolated from a failed Full Snapshot", () => {
       userId: currentUser.id,
       role: currentUser.role,
       error: null,
+      operationalStatus: "idle",
+      operationalError: null,
       retry: () => undefined,
+      retryOperational: () => undefined,
     },
     fullSnapshotReady: false,
     fullSnapshotError: "تعذر استعادة مساحة العمل",
   });
   assert.deepEqual(gate, {
-    source: "dashboard-core",
+    source: "supervisor-bootstrap",
     status: "ready",
     error: null,
   });

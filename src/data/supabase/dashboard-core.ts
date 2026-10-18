@@ -280,7 +280,65 @@ async function loadManagementCore({
   };
 }
 
-async function loadSupervisorCore({
+async function loadSupervisorBootstrapCore({
+  client,
+  context,
+  requireData,
+  createRoleMismatchError,
+}: SupabaseDashboardCoreDependencies): Promise<DashboardCoreSnapshot> {
+  const primaryDepartmentId = context.currentUser.departmentId;
+  const verifiedDepartmentIds = [...new Set(context.currentUser.departmentIds)];
+  if (!primaryDepartmentId || !verifiedDepartmentIds.includes(primaryDepartmentId)) {
+    throw createRoleMismatchError();
+  }
+
+  const [departmentsResult, settingsResult, goalApproverResult] = await Promise.all([
+    client
+      .from("departments")
+      .select("*")
+      .in("id", verifiedDepartmentIds)
+      .order("display_order"),
+    client
+      .from("system_settings")
+      .select("*")
+      .eq("singleton", true)
+      .limit(1)
+      .maybeSingle(),
+    client
+      .from("goal_approvers")
+      .select("profile_id")
+      .eq("profile_id", context.currentUser.id)
+      .limit(1),
+  ]);
+  const departmentRows = requireData(
+    "load-supervisor-bootstrap-departments",
+    departmentsResult,
+  );
+  const settingsRow = requireData(
+    "load-supervisor-bootstrap-settings",
+    settingsResult,
+  );
+  const goalApproverRows = requireData(
+    "load-supervisor-bootstrap-goal-approver",
+    goalApproverResult,
+  );
+
+  return {
+    currentUser: context.currentUser,
+    role: "department_supervisor",
+    users: [context.currentUser],
+    departments: departmentRows.map(mapDepartmentRow),
+    ...emptyOperationalCollections(),
+    settings: mapSystemSettingsRow(
+      settingsRow,
+      goalApproverRows.map((row) => row.profile_id),
+    ),
+    hrPerformance: [],
+    supportAccessSessions: [],
+  };
+}
+
+async function loadSupervisorOperationalDashboard({
   client,
   context,
   requireData,
@@ -557,7 +615,9 @@ export async function loadSupabaseDashboardCore(
   if (context.currentUser.role !== role) throw createRoleMismatchError();
 
   if (role === "management") return loadManagementCore(dependencies);
-  if (role === "department_supervisor") return loadSupervisorCore(dependencies);
+  if (role === "department_supervisor") {
+    return loadSupervisorBootstrapCore(dependencies);
+  }
   if (role === "employee") return loadEmployeeCore(dependencies);
 
   if (role === "admin") {
@@ -668,4 +728,16 @@ export async function loadSupabaseDashboardCore(
     hrPerformance: [],
     supportAccessSessions: supportSessionRows.map(mapSupportAccessSession),
   };
+}
+
+export async function loadSupabaseSupervisorOperationalDashboard(
+  dependencies: SupabaseDashboardCoreDependencies,
+): Promise<DashboardCoreSnapshot> {
+  if (
+    dependencies.role !== "department_supervisor" ||
+    dependencies.context.currentUser.role !== "department_supervisor"
+  ) {
+    throw dependencies.createRoleMismatchError();
+  }
+  return loadSupervisorOperationalDashboard(dependencies);
 }

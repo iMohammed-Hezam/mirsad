@@ -1,14 +1,16 @@
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 
-import type { Goal, User } from "@/types";
+import type { Department, Goal, User } from "@/types";
 import { SupabaseAdapterError } from "@/data/supabase/adapter";
 import type {
   Database,
+  DepartmentRow,
   GoalRow,
   ProfileDepartmentRow,
   ProfileRow,
 } from "@/data/supabase/database";
 import {
+  mapDepartmentRow,
   mapGoalRow,
   mapProfileRow,
 } from "@/data/supabase/mappers";
@@ -30,6 +32,7 @@ export interface NewTaskAssigneeQuery {
 }
 
 export interface NewTaskReferenceRepository {
+  listDepartments(): Promise<Department[]>;
   listEligibleGoals(
     departmentId: string,
     preferredGoalId?: string,
@@ -39,6 +42,7 @@ export interface NewTaskReferenceRepository {
 }
 
 export interface MockNewTaskReferenceRepositoryOptions {
+  departments?: readonly Department[] | (() => readonly Department[]);
   goals: readonly Goal[] | (() => readonly Goal[]);
   users: readonly User[] | (() => readonly User[]);
 }
@@ -98,6 +102,15 @@ function membershipsByProfile(
 export class SupabaseNewTaskReferenceRepository
 implements NewTaskReferenceRepository {
   constructor(private readonly client: MirsadSupabaseClient) {}
+
+  async listDepartments(): Promise<Department[]> {
+    const result = await this.client
+      .from("departments")
+      .select("*")
+      .order("display_order");
+    return requireRows<DepartmentRow>("load-new-task-departments", result)
+      .map(mapDepartmentRow);
+  }
 
   async listEligibleGoals(
     departmentId: string,
@@ -252,6 +265,12 @@ export class MockNewTaskReferenceRepository
 implements NewTaskReferenceRepository {
   constructor(private readonly options: MockNewTaskReferenceRepositoryOptions) {}
 
+  async listDepartments(): Promise<Department[]> {
+    return source(this.options.departments ?? [])
+      .map((department) => ({ ...department }))
+      .sort((left, right) => left.displayOrder - right.displayOrder);
+  }
+
   async listEligibleGoals(
     departmentId: string,
     preferredGoalId?: string,
@@ -336,6 +355,12 @@ implements NewTaskReferenceRepository {
     };
     void request.then(cleanup, cleanup);
     return request;
+  }
+
+  listDepartments(): Promise<Department[]> {
+    return this.run("departments", () =>
+      this.sourceRepository.listDepartments(),
+    );
   }
 
   listEligibleGoals(

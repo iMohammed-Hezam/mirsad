@@ -54,6 +54,7 @@ export function TaskConversation({
   loadState,
   onMessageCreated,
   onRetry,
+  users: targetedUsers,
 }: {
   task: Task;
   childTasks: TaskListItem[];
@@ -62,8 +63,10 @@ export function TaskConversation({
   loadState: TaskDetailSectionStatus;
   onMessageCreated: (message: TaskMessage) => void;
   onRetry: () => void;
+  users?: ReturnType<typeof useData>["users"];
 }) {
-  const { currentUser, users } = useData();
+  const { currentUser, users: workspaceUsers } = useData();
+  const users = targetedUsers ?? workspaceUsers;
   const { createTaskMessage, markTaskThreadRead } = useTaskDetailActions();
   const [body, setBody] = useState("");
   const [mentionedUserIds, setMentionedUserIds] = useState<string[]>([]);

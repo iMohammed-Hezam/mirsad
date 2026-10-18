@@ -56,7 +56,10 @@ function core(
     userId: currentUser.id,
     role: currentUser.role,
     error: null,
+    operationalStatus: "idle",
+    operationalError: null,
     retry: () => undefined,
+    retryOperational: () => undefined,
     ...overrides,
   };
 }

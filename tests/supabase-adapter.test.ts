@@ -491,7 +491,7 @@ test("Management dashboard core loads only the nine operational landing sources"
   assert.deepEqual(rpcCalls, ["app_current_date"]);
 });
 
-test("Department Supervisor core scopes landing work by verified membership and task visibility", async () => {
+test("Department Supervisor Bootstrap stays minimal and operational loading preserves landing scope", async () => {
   const otherDepartment: DepartmentRow = {
     ...department,
     id: "department-2",
@@ -542,10 +542,26 @@ test("Department Supervisor core scopes landing work by verified membership and 
     [department.id],
   );
 
-  const core = await createSupabaseDataAdapter(client).loadDashboardCore(
+  const adapter = createSupabaseDataAdapter(client);
+  const bootstrap = await adapter.loadDashboardCore(
     "department_supervisor",
     { currentUser },
   );
+
+  assert.equal(bootstrap.role, "department_supervisor");
+  assert.deepEqual(bootstrap.users.map((item) => item.id), [currentUser.id]);
+  assert.deepEqual(bootstrap.departments.map((item) => item.id), [department.id]);
+  assert.deepEqual(bootstrap.goals, []);
+  assert.deepEqual(bootstrap.tasks, []);
+  assert.equal(bootstrap.applicationDate, null);
+  assert.equal(bootstrap.settings?.goalApprovalEnabled, true);
+  assert.deepEqual(tableCalls, ["departments", "system_settings", "goal_approvers"]);
+  assert.deepEqual(rpcCalls, []);
+
+  tableCalls.length = 0;
+  rpcCalls.length = 0;
+  queryCalls.length = 0;
+  const core = await adapter.loadSupervisorOperationalDashboard({ currentUser });
 
   assert.equal(core.role, "department_supervisor");
   assert.deepEqual(core.goals.map((item) => item.id), [goal.id]);

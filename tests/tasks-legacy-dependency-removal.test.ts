@@ -142,7 +142,8 @@ test("exact /tasks rendering and row actions no longer consume global Goals or T
     tasksModuleSource.indexOf("export function AllTasksPage"),
     tasksModuleSource.indexOf("const taskSchema"),
   );
-  assert.match(taskPageSource, /const \{ currentUser, departments, users \} = useData\(\)/);
+  assert.match(taskPageSource, /useTargetedNewTaskReferences\(\{/);
+  assert.doesNotMatch(taskPageSource, /workspaceUsers|\ballTasks\b|\ballGoals\b/);
   assert.doesNotMatch(taskPageSource, /\bgoals\b/);
   assert.match(tasksModuleSource, /toggleTaskCompletion\(task\)/);
   assert.match(tasksModuleSource, /archiveTask\(task\)/);
