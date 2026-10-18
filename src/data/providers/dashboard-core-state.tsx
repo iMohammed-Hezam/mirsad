@@ -4,7 +4,7 @@ import { createContext, useContext } from "react";
 
 import type { DashboardCoreRole } from "../supabase/dashboard-core";
 import type { User } from "../../types";
-import { isTargetedTaskSnapshotSuppressedRoute } from "./snapshot-route-policy";
+import { isTargetedSnapshotSuppressedRoute } from "./snapshot-route-policy";
 
 export type DashboardCoreStatus = "idle" | "pending" | "ready" | "error";
 
@@ -75,7 +75,7 @@ export function isDashboardCoreLandingRoute(
 }
 
 export function isTargetedDashboardCoreRoute(pathname: string): boolean {
-  return isTargetedTaskSnapshotSuppressedRoute(pathname);
+  return isTargetedSnapshotSuppressedRoute(pathname);
 }
 
 export function getDashboardContentGate({

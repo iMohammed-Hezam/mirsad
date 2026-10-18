@@ -196,6 +196,60 @@ test("direct /tasks/:id uses targeted dashboard-core readiness instead of Full S
   assert.match(appShellSource, /currentUser,[\s\S]{0,80}pathname,/);
 });
 
+test("all Snapshot-suppressed routes share Dashboard Core restore readiness", () => {
+  const currentUser = user("department_supervisor");
+  const dashboardCore = core(currentUser, "ready");
+
+  for (const pathname of [
+    "/tasks",
+    "/tasks/new",
+    "/tasks/task-1",
+    "/tasks/task-1/edit",
+    "/goals/goal-1",
+  ]) {
+    const gate = getDashboardContentGate({
+      currentUser,
+      pathname,
+      dashboardCore,
+      fullSnapshotReady: false,
+      fullSnapshotError: "legacy snapshot failed",
+    });
+    assert.deepEqual(
+      gate,
+      { source: "dashboard-core", status: "ready", error: null },
+      pathname,
+    );
+    assert.equal(restoration(gate), "ready", pathname);
+  }
+});
+
+test("unmigrated Goal routes remain gated by the legacy Full Snapshot", () => {
+  const currentUser = user("department_supervisor");
+  const dashboardCore = core(currentUser, "ready");
+
+  for (const pathname of [
+    "/goals",
+    "/goals/new",
+    "/goals/goal-1/edit",
+    "/goal-approvals",
+    "/dashboard",
+  ]) {
+    const gate = getDashboardContentGate({
+      currentUser,
+      pathname,
+      dashboardCore,
+      fullSnapshotReady: false,
+      fullSnapshotError: null,
+    });
+    assert.deepEqual(
+      gate,
+      { source: "full-snapshot", status: "pending", error: null },
+      pathname,
+    );
+    assert.equal(restoration(gate), "restoring-workspace", pathname);
+  }
+});
+
 test("restoration replaces local loading until the current route is ready", () => {
   const restorationReturn = appShellSource.indexOf('if (restorationPhase !== "ready")');
   const shellReturn = appShellSource.indexOf('return (\n    <div className="min-h-screen');
