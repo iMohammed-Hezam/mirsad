@@ -120,12 +120,16 @@ export function useTargetedNewTaskReferences({
   executingDepartmentId,
   includeWorkspaceReferences,
   preferredGoalId,
+  preservePreferredGoal = false,
+  preservedAssigneeIds,
 }: {
   enabled: boolean;
   departmentId: string;
   executingDepartmentId?: string;
   includeWorkspaceReferences: boolean;
   preferredGoalId?: string;
+  preservePreferredGoal?: boolean;
+  preservedAssigneeIds?: readonly string[];
 }) {
   const {
     activeSupportSession,
@@ -177,6 +181,9 @@ export function useTargetedNewTaskReferences({
     currentUser?.role === "super_admin" && currentUser.supportAccessActive
       ? "all-active"
       : "department";
+  const preservedAssigneeKey = [...new Set(preservedAssigneeIds ?? [])]
+    .sort()
+    .join(",");
 
   const reloadCoreDepartments = useCallback(() => undefined, []);
   const departments = useMemo<NewTaskReferenceSection<Department[]>>(() => ({
@@ -187,14 +194,18 @@ export function useTargetedNewTaskReferences({
   }), [allDepartments, enabled, reloadCoreDepartments]);
 
   const loadGoals = useCallback(
-    () => repository?.listEligibleGoals(departmentId, preferredGoalId) ?? Promise.reject(
+    () => repository?.listEligibleGoals(
+      departmentId,
+      preferredGoalId,
+      preservePreferredGoal,
+    ) ?? Promise.reject(
       new Error("تعذر تجهيز قارئ أهداف نموذج المهمة."),
     ),
-    [departmentId, preferredGoalId, repository],
+    [departmentId, preferredGoalId, preservePreferredGoal, repository],
   );
   const goals = useReferenceSection<Goal>({
     enabled: enabled && includeWorkspaceReferences && Boolean(departmentId),
-    queryKey: `${identityKey}:goals:${departmentId}:${preferredGoalId ?? "none"}`,
+    queryKey: `${identityKey}:goals:${departmentId}:${preferredGoalId ?? "none"}:${preservePreferredGoal ? "preserve" : "eligible"}`,
     operation: "goals",
     load: loadGoals,
   });
@@ -202,7 +213,8 @@ export function useTargetedNewTaskReferences({
   const primaryAssigneeQuery = useMemo<NewTaskAssigneeQuery>(() => ({
     departmentId,
     scope: assigneeScope,
-  }), [assigneeScope, departmentId]);
+    preservedProfileIds: preservedAssigneeKey ? preservedAssigneeKey.split(",") : [],
+  }), [assigneeScope, departmentId, preservedAssigneeKey]);
   const loadAssignees = useCallback(
     () => repository?.listAssignableUsers(primaryAssigneeQuery) ?? Promise.reject(
       new Error("تعذر تجهيز قارئ منفذي نموذج المهمة."),
@@ -211,7 +223,7 @@ export function useTargetedNewTaskReferences({
   );
   const assignees = useReferenceSection<User>({
     enabled: enabled && includeWorkspaceReferences && Boolean(departmentId),
-    queryKey: `${identityKey}:assignees:${assigneeScope}:${departmentId}`,
+    queryKey: `${identityKey}:assignees:${assigneeScope}:${departmentId}:${primaryAssigneeQuery.preservedProfileIds?.join(",") ?? "none"}`,
     operation: "assignees",
     load: loadAssignees,
   });

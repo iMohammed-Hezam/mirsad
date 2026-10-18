@@ -123,26 +123,30 @@ export function TaskApprovalBadge({ status }: { status: TaskApprovalStatus }) {
   );
 }
 
-export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
+export function EmployeeTaskRequestFormPage({
+  taskId,
+  targetedTask,
+}: {
+  taskId?: string;
+  targetedTask?: Task;
+}) {
   const router = useRouter();
   const {
     currentUser,
-    allTasks,
     departments: workspaceDepartments,
     submitEmployeeTask,
     resubmitEmployeeTask,
   } = useData();
-  const existing = taskId ? allTasks.find((task) => task.id === taskId) : undefined;
+  const existing = taskId ? targetedTask : undefined;
   const targetedNewTask = !taskId;
+  const editable = existing ? canEditOwnTaskSubmission(currentUser, existing) : true;
+  const targetedTaskForm = targetedNewTask || Boolean(existing && editable);
   const targetedReferences = useTargetedNewTaskReferences({
-    enabled: targetedNewTask,
+    enabled: targetedTaskForm,
     departmentId: currentUser?.departmentId ?? "",
     includeWorkspaceReferences: false,
   });
-  const departments = targetedNewTask
-    ? targetedReferences.departments.data ?? []
-    : workspaceDepartments;
-  const editable = existing ? canEditOwnTaskSubmission(currentUser, existing) : true;
+  const departments = targetedReferences.departments.data ?? workspaceDepartments;
   const today = toISODate(new Date());
   const availableDepartments = getActiveTaskDepartments(
     currentUser?.departmentIds ?? [],
@@ -175,7 +179,7 @@ export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
   if (taskId && (!existing || !editable)) {
     return <EmptyState title="لا يمكن تعديل المهمة" description="يمكن تعديل المهمة فقط عندما يعيدها المشرف إليك مع ملاحظاته." />;
   }
-  if (targetedNewTask && targetedReferences.departments.status !== "loaded") {
+  if (targetedTaskForm && targetedReferences.departments.status !== "loaded") {
     if (targetedReferences.departments.status === "error") {
       return (
         <Card>
@@ -211,7 +215,7 @@ export function EmployeeTaskRequestFormPage({ taskId }: { taskId?: string }) {
     };
     try {
       if (existing) {
-        await resubmitEmployeeTask(existing.id, payload);
+        await resubmitEmployeeTask(existing.id, payload, existing);
         toast.success("تم تحديث المهمة وإعادة إرسالها للمشرف");
       } else {
         await submitEmployeeTask(payload);

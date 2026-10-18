@@ -9,6 +9,7 @@ import { GoalDetailsPage, GoalFormPage, GoalsPage } from "@/features/goals/goals
 import { GoalApprovalsPage } from "@/features/goals/goal-approval";
 import { AllTasksPage, TaskDetailsPage, TaskFormPage, WeeklyTasksPage } from "@/features/tasks/tasks-module";
 import { EmployeeTaskRequestFormPage, TaskApprovalsPage } from "@/features/tasks/task-approval";
+import { useTargetedTaskEdit } from "@/features/tasks/use-targeted-task-edit";
 import { TaskRoutingPage } from "@/features/tasks/task-routing";
 import { CalendarPage } from "@/features/calendar/calendar-page";
 import { ReportsPage } from "@/features/reports/reports-page";
@@ -87,9 +88,22 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
 
 function TaskFormRoute({ taskId }: { taskId?: string }) {
   const { currentUser } = useData();
+  const edit = useTargetedTaskEdit(taskId);
+  if (taskId && (edit.status === "idle" || edit.status === "loading")) {
+    return <RouteSkeleton />;
+  }
+  if (taskId && (edit.status === "error" || !edit.task)) {
+    return (
+      <Card>
+        <CardContent className="py-16 text-center text-sm text-slate-500">
+          تعذر العثور على المهمة المطلوبة.
+        </CardContent>
+      </Card>
+    );
+  }
   return currentUser?.role === "employee"
-    ? <EmployeeTaskRequestFormPage taskId={taskId} />
-    : <TaskFormPage taskId={taskId} />;
+    ? <EmployeeTaskRequestFormPage taskId={taskId} targetedTask={edit.task ?? undefined} />
+    : <TaskFormPage taskId={taskId} targetedTask={edit.task ?? undefined} />;
 }
 
 function RouteSkeleton() {

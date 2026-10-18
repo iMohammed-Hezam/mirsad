@@ -25,11 +25,17 @@ export function isTargetedNewTaskRoute(pathname: string): boolean {
   return pathname === "/tasks/new";
 }
 
+export function isTargetedTaskEditRoute(pathname: string): boolean {
+  const match = /^\/tasks\/([^/]+)\/edit$/.exec(pathname);
+  return Boolean(match && match[1] !== "new");
+}
+
 export function isTargetedTaskSnapshotSuppressedRoute(pathname: string): boolean {
   return (
     isExactTargetedTaskListRoute(pathname) ||
     isDirectTargetedTaskDetailRoute(pathname) ||
-    isTargetedNewTaskRoute(pathname)
+    isTargetedNewTaskRoute(pathname) ||
+    isTargetedTaskEditRoute(pathname)
   );
 }
 

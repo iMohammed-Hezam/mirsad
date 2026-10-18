@@ -187,7 +187,11 @@ export interface TasksContext {
 
   createTask: (input: CreateTaskInput) => DataActionResult<Task>;
   addTask: (input: CreateTaskInput) => DataActionResult<Task>;
-  updateTask: (id: string, input: UpdateTaskInput) => DataActionResult<Task>;
+  updateTask: (
+    id: string,
+    input: UpdateTaskInput,
+    targetedTask?: Task,
+  ) => DataActionResult<Task>;
   deletePendingTask: (input: DeletePendingTaskInput) => DataActionResult<void>;
   archiveTask: (id: string) => DataActionResult<Task>;
   restoreTask: (id: string) => DataActionResult<Task>;
@@ -206,6 +210,7 @@ export interface TasksContext {
   resubmitEmployeeTask: (
     id: string,
     input: SubmitEmployeeTaskInput,
+    targetedTask?: Task,
   ) => DataActionResult<Task>;
   reviewTaskApproval: (
     id: string,
@@ -221,6 +226,7 @@ export interface TasksContext {
   activateReturnedTask: (
     id: string,
     input: ActivateReturnedTaskInput,
+    targetedTask?: Task,
   ) => DataActionResult<Task>;
 }
 

@@ -345,7 +345,7 @@ test("DataContextValue المركب يحافظ على كامل العقد الح
   );
   assert.equal(
     digest(sortedSnapshot),
-    "752a05f512093a9658011db718969081053cf42ff45a8890e3da031a5ebbd84f",
+    "ebf15b7fd0348e5674c8d8bfca13fbb0edbc27e415052f414dd49a0333b9a2d4",
   );
   assert.deepEqual(
     snapshot.filter(({ optional }) => optional).map(({ name }) => name),
