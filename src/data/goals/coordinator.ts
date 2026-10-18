@@ -3,6 +3,7 @@ import type {
   GoalDetailReadIdentity,
   GoalDetailReadRepository,
   GoalTaskMetricSummary,
+  GoalTaskMetricsByGoalId,
 } from "./contracts";
 
 function identityKey(identity: GoalDetailReadIdentity): string {
@@ -88,5 +89,14 @@ export class SessionIsolatedGoalDetailRepository implements GoalDetailReadReposi
 
   loadGoalTaskMetrics(goalId: string): Promise<GoalTaskMetricSummary> {
     return this.run(`task-metrics:${goalId}`, () => this.source.loadGoalTaskMetrics(goalId));
+  }
+
+  loadGoalTaskMetricsBatch(goalIds: readonly string[]): Promise<GoalTaskMetricsByGoalId> {
+    const normalizedGoalIds = [...new Set(goalIds)].sort();
+    if (normalizedGoalIds.length === 0) return Promise.resolve({});
+    return this.run(
+      `task-metrics-batch:${normalizedGoalIds.join(":")}`,
+      () => this.source.loadGoalTaskMetricsBatch(normalizedGoalIds),
+    );
   }
 }

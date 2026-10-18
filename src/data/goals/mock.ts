@@ -6,6 +6,7 @@ import {
   type GoalDeletionRelationships,
   type GoalDetailReadRepository,
   type GoalTaskMetricSummary,
+  type GoalTaskMetricsByGoalId,
 } from "./contracts";
 
 export interface MockGoalDetailRepositoryOptions {
@@ -68,8 +69,27 @@ export class MockGoalDetailRepository implements GoalDetailReadRepository {
   }
 
   async loadGoalTaskMetrics(goalId: string): Promise<GoalTaskMetricSummary> {
-    return calculateGoalTaskProgressSummary(
-      values(this.options.tasks).filter((task) => task.goalId === goalId),
+    const metrics = await this.loadGoalTaskMetricsBatch([goalId]);
+    return metrics[goalId] ?? { totalTasks: 0, completedTasks: 0, progress: 0 };
+  }
+
+  async loadGoalTaskMetricsBatch(
+    goalIds: readonly string[],
+  ): Promise<GoalTaskMetricsByGoalId> {
+    const normalizedGoalIds = [...new Set(goalIds)];
+    const goalIdSet = new Set(normalizedGoalIds);
+    const tasksByGoal = new Map<string, Task[]>();
+    for (const task of values(this.options.tasks)) {
+      if (!task.goalId || !goalIdSet.has(task.goalId)) continue;
+      const goalTasks = tasksByGoal.get(task.goalId) ?? [];
+      goalTasks.push(task);
+      tasksByGoal.set(task.goalId, goalTasks);
+    }
+    return Object.fromEntries(
+      normalizedGoalIds.map((goalId) => [
+        goalId,
+        calculateGoalTaskProgressSummary(tasksByGoal.get(goalId) ?? []),
+      ]),
     );
   }
 }

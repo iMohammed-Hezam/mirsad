@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   createMockGoalDetailRepository,
   createSupabaseGoalDetailRepository,
+  applyGoalTaskMetrics,
   SessionIsolatedGoalDetailRepository,
   type GoalDeletionRelationships,
   type GoalTaskMetricSummary,
@@ -20,10 +21,7 @@ import {
   type GoalTaskPage,
   type TaskListItem,
 } from "@/data/tasks";
-import {
-  calculateGoalTaskProgressSummary,
-  deriveGoalStatus,
-} from "@/lib/calculations";
+import { calculateGoalTaskProgressSummary } from "@/lib/calculations";
 import type { Department, Goal, GoalApprovalEvent, User } from "@/types";
 
 export type GoalDetailSectionStatus = "idle" | "loading" | "loaded" | "error";
@@ -325,14 +323,7 @@ export function useTargetedGoalDetail(goalId: string, taskPage: number, taskPage
 
   const goal = useMemo(() => {
     if (!rawGoal || !resolvedMetrics.data) return rawGoal;
-    const progress = resolvedMetrics.data.progress;
-    return {
-      ...rawGoal,
-      taskCount: resolvedMetrics.data.totalTasks,
-      completedTaskCount: resolvedMetrics.data.completedTasks,
-      progress,
-      status: deriveGoalStatus(rawGoal, progress),
-    };
+    return applyGoalTaskMetrics(rawGoal, resolvedMetrics.data);
   }, [rawGoal, resolvedMetrics.data]);
 
   const reloadAll = useCallback(() => {

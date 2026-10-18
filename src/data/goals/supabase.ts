@@ -25,12 +25,14 @@ import type {
   GoalDeletionRelationships,
   GoalDetailReadRepository,
   GoalTaskMetricSummary,
+  GoalTaskMetricsByGoalId,
 } from "./contracts";
 
 type MirsadSupabaseClient = SupabaseClient<Database>;
 
 type GoalMetricRow = Pick<
   TaskRow,
+  | "goal_id"
   | "parent_task_id"
   | "status"
   | "progress"
@@ -150,34 +152,58 @@ export class SupabaseGoalDetailRepository implements GoalDetailReadRepository {
   }
 
   async loadGoalTaskMetrics(goalId: string): Promise<GoalTaskMetricSummary> {
+    const metrics = await this.loadGoalTaskMetricsBatch([goalId]);
+    return metrics[goalId] ?? { totalTasks: 0, completedTasks: 0, progress: 0 };
+  }
+
+  async loadGoalTaskMetricsBatch(
+    goalIds: readonly string[],
+  ): Promise<GoalTaskMetricsByGoalId> {
+    const normalizedGoalIds = [...new Set(goalIds)].sort();
+    if (normalizedGoalIds.length === 0) return {};
     const rows: GoalMetricRow[] = [];
     for (let page = 0; ; page += 1) {
       const from = page * GOAL_METRIC_PAGE_SIZE;
       const result = await this.client
         .from("tasks")
-        .select("parent_task_id,status,progress,approval_status,routing_status,archived_at,deleted_at")
-        .eq("goal_id", goalId)
+        .select("goal_id,parent_task_id,status,progress,approval_status,routing_status,archived_at,deleted_at")
+        .in("goal_id", normalizedGoalIds)
         .is("parent_task_id", null)
         .is("deleted_at", null)
         .is("archived_at", null)
         .neq("status", "cancelled")
+        .eq("approval_status", "approved")
+        .in("routing_status", ["not_required", "routed_external"])
+        .order("goal_id", { ascending: true })
         .order("id", { ascending: true })
         .range(from, from + GOAL_METRIC_PAGE_SIZE - 1);
-      if (result.error) throw readError("load-goal-detail-task-metrics", result.error);
+      if (result.error) throw readError("load-goal-task-metrics-batch", result.error);
       const pageRows = (result.data ?? []) as GoalMetricRow[];
       rows.push(...pageRows);
       if (pageRows.length < GOAL_METRIC_PAGE_SIZE) break;
     }
-    return calculateGoalTaskProgressSummary(
-      rows.map((task) => ({
-        parentTaskId: task.parent_task_id,
-        status: mapDatabaseTaskStatus(task.status),
-        progress: task.progress ?? (task.status === "completed" ? 100 : 0),
-        approvalStatus: task.approval_status ?? "approved",
-        routingStatus: task.routing_status ?? "not_required",
-        archivedAt: task.archived_at,
-        deletedAt: task.deleted_at ?? null,
-      })),
+    const rowsByGoal = new Map<string, GoalMetricRow[]>();
+    for (const task of rows) {
+      if (!task.goal_id) continue;
+      const goalRows = rowsByGoal.get(task.goal_id) ?? [];
+      goalRows.push(task);
+      rowsByGoal.set(task.goal_id, goalRows);
+    }
+    return Object.fromEntries(
+      normalizedGoalIds.map((goalId) => [
+        goalId,
+        calculateGoalTaskProgressSummary(
+          (rowsByGoal.get(goalId) ?? []).map((task) => ({
+            parentTaskId: task.parent_task_id,
+            status: mapDatabaseTaskStatus(task.status),
+            progress: task.progress ?? (task.status === "completed" ? 100 : 0),
+            approvalStatus: task.approval_status ?? "approved",
+            routingStatus: task.routing_status ?? "not_required",
+            archivedAt: task.archived_at,
+            deletedAt: task.deleted_at ?? null,
+          })),
+        ),
+      ]),
     );
   }
 }

@@ -30,6 +30,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
+import { applyGoalTaskMetrics } from "@/data/goals";
 import { useData } from "@/data/providers/data-provider";
 import { DataTable } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
@@ -64,6 +65,7 @@ import {
 import { GoalApprovalBadge } from "@/features/goals/goal-approval";
 import { PendingGoalDeletionDialog } from "@/features/goals/pending-goal-deletion-dialog";
 import { useTargetedGoalDetail } from "@/features/goals/use-targeted-goal-detail";
+import { useTargetedGoalListMetrics } from "@/features/goals/use-targeted-goal-list-metrics";
 import { getPendingGoalDeletionRelationshipError } from "@/lib/goal-deletion";
 import {
   GOAL_APPROVAL_EVENT_LABELS,
@@ -209,6 +211,15 @@ export function GoalsPage() {
       }),
     [effectiveDepartmentFilter, filters, goals],
   );
+  const visibleGoalIds = useMemo(() => visible.map((goal) => goal.id), [visible]);
+  const goalListMetrics = useTargetedGoalListMetrics(visibleGoalIds);
+  const visibleWithTargetedMetrics = useMemo(
+    () => visible.map((goal) => {
+      const metrics = goalListMetrics.data[goal.id];
+      return metrics ? applyGoalTaskMetrics(goal, metrics) : goal;
+    }),
+    [goalListMetrics.data, visible],
+  );
   const years = Array.from(new Set(goals.map((goal) => goal.year))).sort((a, b) => b - a);
   const allowedMonths = filters.quarter === "all"
     ? ARABIC_MONTHS.map((label, index) => ({ label, value: String(index + 1) }))
@@ -238,12 +249,31 @@ export function GoalsPage() {
     {
       accessorKey: "progress",
       header: "التقدم",
-      cell: ({ row }) => (
-        <div className="w-40">
-          <Progress value={row.original.progress} showValue size="sm" color={row.original.progress === 100 ? "green" : "blue"} />
-          <p className="mt-1 text-[9px] text-slate-400">{row.original.completedTaskCount} من {row.original.taskCount} مهام مكتملة</p>
-        </div>
-      ),
+      cell: ({ row }) => {
+        const targetedMetrics = goalListMetrics.data[row.original.id];
+        if (!targetedMetrics) {
+          return (
+            <div className="w-40 text-[10px]">
+              {goalListMetrics.status === "error" ? (
+                <div className="flex flex-col items-start gap-1 text-red-600">
+                  <span>تعذر تحميل التقدم</span>
+                  <button className="font-black text-[#2F80ED]" onClick={goalListMetrics.reload} type="button">
+                    إعادة المحاولة
+                  </button>
+                </div>
+              ) : (
+                <span className="text-slate-400">جارٍ تحميل التقدم...</span>
+              )}
+            </div>
+          );
+        }
+        return (
+          <div className="w-40">
+            <Progress value={row.original.progress} showValue size="sm" color={row.original.progress === 100 ? "green" : "blue"} />
+            <p className="mt-1 text-[9px] text-slate-400">{row.original.completedTaskCount} من {row.original.taskCount} مهام مكتملة</p>
+          </div>
+        );
+      },
     },
     { accessorKey: "status", header: "الحالة", cell: ({ row }) => <StatusBadge status={GOAL_STATUS_LABELS[row.original.status]} /> },
     { accessorKey: "approvalStatus", header: "الاعتماد", cell: ({ row }) => <GoalApprovalBadge status={row.original.approvalStatus} /> },
@@ -368,17 +398,17 @@ export function GoalsPage() {
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         {([
-          ["الكل", visible.length, "navy"],
-          ["محققة", visible.filter((goal) => goal.status === "achieved").length, "green"],
-          ["قيد التنفيذ", visible.filter((goal) => goal.status === "in_progress").length, "blue"],
-          ["غير محققة", visible.filter((goal) => goal.status === "not_achieved").length, "red"],
-          ["بانتظار الاعتماد", visible.filter((goal) => goal.approvalStatus === "pending").length, "amber"],
+          ["الكل", visibleWithTargetedMetrics.length, "navy"],
+          ["محققة", visibleWithTargetedMetrics.filter((goal) => goal.status === "achieved").length, "green"],
+          ["قيد التنفيذ", visibleWithTargetedMetrics.filter((goal) => goal.status === "in_progress").length, "blue"],
+          ["غير محققة", visibleWithTargetedMetrics.filter((goal) => goal.status === "not_achieved").length, "red"],
+          ["بانتظار الاعتماد", visibleWithTargetedMetrics.filter((goal) => goal.approvalStatus === "pending").length, "amber"],
         ] as const).map(([label, value, tone]) => (
           <div key={label} className="surface flex items-center justify-between p-4"><span className="text-xs font-bold text-slate-500">{label}</span><Badge variant={tone}>{value}</Badge></div>
         ))}
       </div>
 
-      <DataTable columns={columns} data={visible} emptyMessage="لا توجد أهداف مطابقة. غيّر الفلاتر أو أضف هدفًا جديدًا." />
+      <DataTable columns={columns} data={visibleWithTargetedMetrics} emptyMessage="لا توجد أهداف مطابقة. غيّر الفلاتر أو أضف هدفًا جديدًا." />
 
       {targetToDelete ? (
         <PendingGoalDeletionDialog

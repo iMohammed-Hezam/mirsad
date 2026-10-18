@@ -11,6 +11,8 @@ export interface GoalTaskMetricSummary {
   progress: number;
 }
 
+export type GoalTaskMetricsByGoalId = Record<string, GoalTaskMetricSummary>;
+
 export interface GoalDeletionRelationships {
   hasTasks: boolean;
   hasChildGoals: boolean;
@@ -24,6 +26,7 @@ export interface GoalDetailReadRepository {
   listApprovalEvents(goalId: string): Promise<GoalApprovalEvent[]>;
   getDeletionRelationships(goalId: string): Promise<GoalDeletionRelationships>;
   loadGoalTaskMetrics(goalId: string): Promise<GoalTaskMetricSummary>;
+  loadGoalTaskMetricsBatch(goalIds: readonly string[]): Promise<GoalTaskMetricsByGoalId>;
 }
 
 export interface GoalDetailReadIdentity {

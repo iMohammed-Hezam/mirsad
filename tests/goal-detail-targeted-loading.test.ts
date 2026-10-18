@@ -168,8 +168,12 @@ test("goal detail reads are exact/scoped and relationship checks are existence-o
   assert.match(code, /\.from\("tasks"\)[\s\S]*?\.eq\("goal_id", goalId\)[\s\S]*?\.limit\(1\)/);
   assert.match(code, /\.eq\("parent_goal_id", goalId\)[\s\S]*?\.limit\(1\)/);
   assert.match(code, /GOAL_METRIC_PAGE_SIZE = 500/);
-  assert.match(code, /select\("parent_task_id,status,progress,approval_status,routing_status,archived_at,deleted_at"\)/);
+  assert.match(code, /select\("goal_id,parent_task_id,status,progress,approval_status,routing_status,archived_at,deleted_at"\)/);
+  assert.match(code, /\.in\("goal_id", normalizedGoalIds\)/);
   assert.match(code, /\.is\("parent_task_id", null\)/);
+  assert.match(code, /\.eq\("approval_status", "approved"\)/);
+  assert.match(code, /\.in\("routing_status", \["not_required", "routed_external"\]\)/);
+  assert.match(code, /\.order\("goal_id", \{ ascending: true \}\)/);
   assert.match(code, /\.order\("id", \{ ascending: true \}\)/);
   assert.match(code, /calculateGoalTaskProgressSummary/);
   assert.doesNotMatch(code, /count:\s*"exact"/);
@@ -247,6 +251,7 @@ test("goal detail reader isolates concurrent requests by session identity", asyn
     listApprovalEvents: async () => [],
     getDeletionRelationships: async () => ({ hasTasks: false, hasChildGoals: false }),
     loadGoalTaskMetrics: async () => ({ totalTasks: 0, completedTasks: 0, progress: 0 }),
+    loadGoalTaskMetricsBatch: async () => ({}),
   };
   const isolated = new SessionIsolatedGoalDetailRepository(repository);
   isolated.setIdentity({ userId: "user-a", role: "employee" });
@@ -275,7 +280,7 @@ test("goal detail UI uses targeted state, nested children and local retry bounda
   assert.doesNotMatch(flow, /tasks\.filter\(\(task\) => task\.goalId/);
   assert.doesNotMatch(flow, /goalApprovalEvents\.filter/);
   assert.match(hook, /calculateGoalTaskProgressSummary\(tasks\.data\.items\)/);
-  assert.match(hook, /resolvedMetrics\.data\.progress/);
+  assert.match(hook, /applyGoalTaskMetrics\(rawGoal, resolvedMetrics\.data\)/);
 });
 
 test("goal mutations resolve an exact Goal fallback and avoid post-action Full Snapshot", () => {
