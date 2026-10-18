@@ -14,10 +14,12 @@ import type {
 } from "@/data/supabase/database";
 import {
   mapDepartmentRow,
+  mapDatabaseTaskStatus,
   mapGoalApprovalEventRow,
   mapGoalRow,
   mapProfileRow,
 } from "@/data/supabase/mappers";
+import { calculateGoalTaskProgressSummary } from "@/lib/calculations";
 
 import type {
   GoalDeletionRelationships,
@@ -29,7 +31,13 @@ type MirsadSupabaseClient = SupabaseClient<Database>;
 
 type GoalMetricRow = Pick<
   TaskRow,
-  "status" | "approval_status" | "routing_status"
+  | "parent_task_id"
+  | "status"
+  | "progress"
+  | "approval_status"
+  | "routing_status"
+  | "archived_at"
+  | "deleted_at"
 >;
 
 const GOAL_METRIC_PAGE_SIZE = 500;
@@ -147,26 +155,30 @@ export class SupabaseGoalDetailRepository implements GoalDetailReadRepository {
       const from = page * GOAL_METRIC_PAGE_SIZE;
       const result = await this.client
         .from("tasks")
-        .select("status,approval_status,routing_status")
+        .select("parent_task_id,status,progress,approval_status,routing_status,archived_at,deleted_at")
         .eq("goal_id", goalId)
+        .is("parent_task_id", null)
         .is("deleted_at", null)
         .is("archived_at", null)
         .neq("status", "cancelled")
+        .order("id", { ascending: true })
         .range(from, from + GOAL_METRIC_PAGE_SIZE - 1);
       if (result.error) throw readError("load-goal-detail-task-metrics", result.error);
       const pageRows = (result.data ?? []) as GoalMetricRow[];
       rows.push(...pageRows);
       if (pageRows.length < GOAL_METRIC_PAGE_SIZE) break;
     }
-    const eligible = rows.filter(
-      (task) =>
-        task.approval_status === "approved" &&
-        ["not_required", "routed_external"].includes(task.routing_status ?? "not_required"),
+    return calculateGoalTaskProgressSummary(
+      rows.map((task) => ({
+        parentTaskId: task.parent_task_id,
+        status: mapDatabaseTaskStatus(task.status),
+        progress: task.progress ?? (task.status === "completed" ? 100 : 0),
+        approvalStatus: task.approval_status ?? "approved",
+        routingStatus: task.routing_status ?? "not_required",
+        archivedAt: task.archived_at,
+        deletedAt: task.deleted_at ?? null,
+      })),
     );
-    return {
-      totalTasks: eligible.length,
-      completedTasks: eligible.filter((task) => task.status === "completed").length,
-    };
   }
 }
 

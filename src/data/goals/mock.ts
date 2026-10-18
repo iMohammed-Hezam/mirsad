@@ -1,4 +1,5 @@
 import type { Department, Goal, GoalApprovalEvent, Task, User } from "@/types";
+import { calculateGoalTaskProgressSummary } from "@/lib/calculations";
 
 import {
   GoalDetailNotFoundError,
@@ -67,19 +68,9 @@ export class MockGoalDetailRepository implements GoalDetailReadRepository {
   }
 
   async loadGoalTaskMetrics(goalId: string): Promise<GoalTaskMetricSummary> {
-    const tasks = values(this.options.tasks).filter(
-      (task) =>
-        task.goalId === goalId &&
-        task.deletedAt === null &&
-        task.archivedAt === null &&
-        task.status !== "cancelled" &&
-        task.approvalStatus === "approved" &&
-        ["not_required", "routed_external"].includes(task.routingStatus),
+    return calculateGoalTaskProgressSummary(
+      values(this.options.tasks).filter((task) => task.goalId === goalId),
     );
-    return {
-      totalTasks: tasks.length,
-      completedTasks: tasks.filter((task) => task.status === "completed").length,
-    };
   }
 }
 

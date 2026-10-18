@@ -168,6 +168,10 @@ test("goal detail reads are exact/scoped and relationship checks are existence-o
   assert.match(code, /\.from\("tasks"\)[\s\S]*?\.eq\("goal_id", goalId\)[\s\S]*?\.limit\(1\)/);
   assert.match(code, /\.eq\("parent_goal_id", goalId\)[\s\S]*?\.limit\(1\)/);
   assert.match(code, /GOAL_METRIC_PAGE_SIZE = 500/);
+  assert.match(code, /select\("parent_task_id,status,progress,approval_status,routing_status,archived_at,deleted_at"\)/);
+  assert.match(code, /\.is\("parent_task_id", null\)/);
+  assert.match(code, /\.order\("id", \{ ascending: true \}\)/);
+  assert.match(code, /calculateGoalTaskProgressSummary/);
   assert.doesNotMatch(code, /count:\s*"exact"/);
 });
 
@@ -201,6 +205,7 @@ test("Mock targeted loading keeps direct tasks separate from nested children and
   assert.deepEqual(await goalRepository.loadGoalTaskMetrics("goal-a"), {
     totalTasks: 2,
     completedTasks: 1,
+    progress: 50,
   });
   assert.deepEqual(await goalRepository.getDeletionRelationships("goal-a"), {
     hasTasks: true,
@@ -241,7 +246,7 @@ test("goal detail reader isolates concurrent requests by session identity", asyn
     getDepartment: async () => null,
     listApprovalEvents: async () => [],
     getDeletionRelationships: async () => ({ hasTasks: false, hasChildGoals: false }),
-    loadGoalTaskMetrics: async () => ({ totalTasks: 0, completedTasks: 0 }),
+    loadGoalTaskMetrics: async () => ({ totalTasks: 0, completedTasks: 0, progress: 0 }),
   };
   const isolated = new SessionIsolatedGoalDetailRepository(repository);
   isolated.setIdentity({ userId: "user-a", role: "employee" });
@@ -258,6 +263,7 @@ test("goal detail reader isolates concurrent requests by session identity", asyn
 
 test("goal detail UI uses targeted state, nested children and local retry boundaries", () => {
   const code = source("src/features/goals/goals-module.tsx");
+  const hook = source("src/features/goals/use-targeted-goal-detail.ts");
   const start = code.indexOf("export function GoalDetailsPage");
   const flow = code.slice(start);
   assert.match(flow, /useTargetedGoalDetail\(goalId, taskPage\)/);
@@ -268,6 +274,8 @@ test("goal detail UI uses targeted state, nested children and local retry bounda
   assert.match(flow, /TASK_APPROVAL_STATUS_LABELS\[task\.approvalStatus\]/);
   assert.doesNotMatch(flow, /tasks\.filter\(\(task\) => task\.goalId/);
   assert.doesNotMatch(flow, /goalApprovalEvents\.filter/);
+  assert.match(hook, /calculateGoalTaskProgressSummary\(tasks\.data\.items\)/);
+  assert.match(hook, /resolvedMetrics\.data\.progress/);
 });
 
 test("goal mutations resolve an exact Goal fallback and avoid post-action Full Snapshot", () => {

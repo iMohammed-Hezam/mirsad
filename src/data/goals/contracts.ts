@@ -8,6 +8,7 @@ import type {
 export interface GoalTaskMetricSummary {
   totalTasks: number;
   completedTasks: number;
+  progress: number;
 }
 
 export interface GoalDeletionRelationships {

@@ -20,7 +20,10 @@ import {
   type GoalTaskPage,
   type TaskListItem,
 } from "@/data/tasks";
-import { clampPercentage, deriveGoalStatus } from "@/lib/calculations";
+import {
+  calculateGoalTaskProgressSummary,
+  deriveGoalStatus,
+} from "@/lib/calculations";
 import type { Department, Goal, GoalApprovalEvent, User } from "@/types";
 
 export type GoalDetailSectionStatus = "idle" | "loading" | "loaded" | "error";
@@ -228,15 +231,7 @@ export function useTargetedGoalDetail(goalId: string, taskPage: number, taskPage
     if (taskPage !== 1 || tasks.status !== "loaded" || !tasks.data || tasks.data.hasNextPage) {
       return null;
     }
-    const eligible = tasks.data.items.filter(
-      (task) =>
-        task.approvalStatus === "approved" &&
-        ["not_required", "routed_external"].includes(task.routingStatus),
-    );
-    return {
-      totalTasks: eligible.length,
-      completedTasks: eligible.filter((task) => task.status === "completed").length,
-    };
+    return calculateGoalTaskProgressSummary(tasks.data.items);
   }, [taskPage, tasks.data, tasks.status]);
   const metrics = useTargetedGoalSection<GoalTaskMetricSummary>({
     enabled: Boolean(
@@ -330,11 +325,7 @@ export function useTargetedGoalDetail(goalId: string, taskPage: number, taskPage
 
   const goal = useMemo(() => {
     if (!rawGoal || !resolvedMetrics.data) return rawGoal;
-    const progress = resolvedMetrics.data.totalTasks === 0
-      ? 0
-      : clampPercentage(
-          (resolvedMetrics.data.completedTasks / resolvedMetrics.data.totalTasks) * 100,
-        );
+    const progress = resolvedMetrics.data.progress;
     return {
       ...rawGoal,
       taskCount: resolvedMetrics.data.totalTasks,

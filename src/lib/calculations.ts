@@ -260,32 +260,69 @@ export function normalizeTask(task: Task, now: Date = new Date()): Task {
   return { ...task, status, delayDays };
 }
 
+export type GoalTaskProgressInput = Pick<
+  Task,
+  | "parentTaskId"
+  | "status"
+  | "progress"
+  | "approvalStatus"
+  | "routingStatus"
+  | "archivedAt"
+  | "deletedAt"
+>;
+
+export interface GoalTaskProgressSummary {
+  totalTasks: number;
+  completedTasks: number;
+  progress: number;
+}
+
+export function calculateGoalTaskProgressSummary(
+  tasks: readonly GoalTaskProgressInput[],
+): GoalTaskProgressSummary {
+  const eligible = tasks.filter(
+    (task) =>
+      isPrimaryTask(task) &&
+      task.deletedAt === null &&
+      task.archivedAt === null &&
+      task.status !== "cancelled" &&
+      task.approvalStatus === "approved" &&
+      ["not_required", "routed_external"].includes(task.routingStatus),
+  );
+  const completedTasks = eligible.filter((task) => task.status === "completed").length;
+  const totalTasks = eligible.length;
+  const progress = totalTasks === 0
+    ? 0
+    : clampPercentage(
+        eligible.reduce(
+          (sum, task) =>
+            sum +
+            (task.status === "completed"
+              ? 100
+              : clampPercentage(Number.isFinite(task.progress) ? task.progress : 0)),
+          0,
+        ) / totalTasks,
+      );
+
+  return { totalTasks, completedTasks, progress };
+}
+
 export function calculateGoalMetrics(
   goal: Goal,
   tasks: readonly Task[],
   now: Date = new Date(),
 ): GoalMetrics {
-  const relatedTasks = tasks.filter(
-    (task) =>
-      task.goalId === goal.id && task.status !== "cancelled" && task.deletedAt === null,
-  ).filter(
-    (task) =>
-      task.approvalStatus === "approved" &&
-      ["not_required", "routed_external"].includes(task.routingStatus),
+  const summary = calculateGoalTaskProgressSummary(
+    tasks.filter((task) => task.goalId === goal.id),
   );
-  const completedTasks = relatedTasks.filter(
-    (task) => normalizeTask(task, now).status === "completed",
-  ).length;
-  const totalTasks = relatedTasks.length;
-  const progress = totalTasks === 0 ? 0 : clampPercentage((completedTasks / totalTasks) * 100);
-  const status = deriveGoalStatus(goal, progress, now);
+  const status = deriveGoalStatus(goal, summary.progress, now);
 
   return {
-    totalTasks,
-    completedTasks,
-    progress,
+    totalTasks: summary.totalTasks,
+    completedTasks: summary.completedTasks,
+    progress: summary.progress,
     status,
-    progressLabel: `${completedTasks} من ${totalTasks} مهام مكتملة`,
+    progressLabel: `${summary.completedTasks} من ${summary.totalTasks} مهام مكتملة`,
   };
 }
 
