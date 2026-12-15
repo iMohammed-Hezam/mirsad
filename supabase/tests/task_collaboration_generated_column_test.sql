@@ -198,6 +198,24 @@ values (
   'c2000000-0000-4000-8000-000000000002'
 );
 
+select set_config('request.jwt.claim.role', 'authenticated', true);
+select set_config('request.jwt.claim.sub', 'c2000000-0000-4000-8000-000000000001', true);
+set local role authenticated;
+
+select throws_ok(
+  $$insert into public.task_assignees (task_id, profile_id)
+    values ('c3000000-0000-4000-8000-000000000006', 'c2000000-0000-4000-8000-000000000003')$$,
+  '42501', null, 'supervisor A cannot assign work on the local B task'
+);
+
+select throws_ok(
+  $$insert into public.task_assignees (task_id, profile_id)
+    values ('c3000000-0000-4000-8000-000000000007', 'c2000000-0000-4000-8000-000000000003')$$,
+  '42501', null, 'supervisor A cannot assign work on the detail executed by department B'
+);
+
+-- Supervisor B can assign department B's employee to both tasks under RLS.
+select set_config('request.jwt.claim.sub', 'c2000000-0000-4000-8000-000000000002', true);
 insert into public.task_assignees (task_id, profile_id)
 values
   (
@@ -208,6 +226,10 @@ values
     'c3000000-0000-4000-8000-000000000007',
     'c2000000-0000-4000-8000-000000000003'
   );
+
+reset role;
+select set_config('request.jwt.claim.sub', '', true);
+select set_config('request.jwt.claim.role', '', true);
 
 select is(
   (select is_shared from public.tasks where id = 'c3000000-0000-4000-8000-000000000001'),
