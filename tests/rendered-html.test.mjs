@@ -64,3 +64,8 @@ test("يتضمن المشروع طبقة البيانات وسياسات RLS و�
   assert.match(readme, /NEXT_PUBLIC_DATA_MODE=mock/);
   assert.match(readme, /Admin123!/);
 });
+
+test("لا يتيح البناء مسار معاينة وضع الخطة حتى على localhost", async () => {
+  const response = await render("/dev/plan-setup");
+  assert.equal(response.status, 404);
+});

@@ -220,7 +220,7 @@ function SidebarLink({ item, pathname, onNavigate }: { item: NavItem; pathname: 
   );
 }
 
-export function AppShell({ children }: { children: React.ReactNode }) {
+export function AppShell({ children, title }: { children: React.ReactNode; title?: string }) {
   const pathname = usePathname();
   const router = useRouter();
   const dashboardCoreState = useDashboardCoreState();
@@ -258,7 +258,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const notificationFailed = notificationLoadStatus === "error";
 
   const pageKey = pathname.split("/").filter(Boolean).at(-1) ?? "dashboard";
-  const pageTitle = titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
+  const pageTitle = title ?? titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
   const systemName = settings.systemName?.trim() || "مُنجز";
 
   useEffect(() => {

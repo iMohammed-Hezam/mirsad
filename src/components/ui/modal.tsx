@@ -4,6 +4,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 
+import { modalTabTarget } from "./modal-focus";
 import { cn } from "./utils";
 
 export type ModalSize = "sm" | "md" | "lg" | "xl" | "full";
@@ -16,6 +17,7 @@ export interface ModalProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   size?: ModalSize;
+  placement?: "center" | "bottom";
   closeOnBackdrop?: boolean;
   showCloseButton?: boolean;
   className?: string;
@@ -31,6 +33,67 @@ const sizeClasses: Record<ModalSize, string> = {
 
 const subscribeToNothing = () => () => undefined;
 
+const stack: { dialog: HTMLElement; opener: HTMLElement | null }[] = [];
+let originalOverflow = "";
+
+function manageModalFocus(dialog: HTMLElement, close: () => void) {
+  const previous = stack.at(-1);
+  const entry = { dialog, opener: document.activeElement as HTMLElement | null };
+  if (!previous) originalOverflow = document.body.style.overflow;
+  stack.push(entry);
+  document.body.style.overflow = "hidden";
+  const focusInitial = () => {
+    const preferred = dialog.querySelector<HTMLElement>("[data-modal-autofocus]:not(:disabled)");
+    (preferred ?? dialog).focus();
+  };
+  focusInitial();
+  if (previous) previous.dialog.inert = true;
+
+  function onFocus(event: FocusEvent) {
+    if (stack.at(-1) === entry && !dialog.contains(event.target as Node)) focusInitial();
+  }
+
+  function onKey(event: KeyboardEvent) {
+    if (stack.at(-1) !== entry || event.defaultPrevented) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      close();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+      'a[href], button, input, textarea, select, summary, [tabindex], [contenteditable="true"]',
+    )).filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && !el.closest("[inert]") &&
+      el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible");
+    const target = modalTabTarget(controls, document.activeElement as HTMLElement | null, event.shiftKey, dialog);
+    if (target) {
+      event.preventDefault();
+      target.focus();
+    }
+  }
+
+  document.addEventListener("focusin", onFocus);
+  document.addEventListener("keydown", onKey);
+  return () => {
+    document.removeEventListener("focusin", onFocus);
+    document.removeEventListener("keydown", onKey);
+    const index = stack.indexOf(entry);
+    const child = stack[index + 1];
+    stack.splice(index, 1);
+    dialog.inert = false;
+    if (child) {
+      // Both layers can close together, e.g. confirming discard.
+      if (dialog.contains(child.opener)) child.opener = entry.opener;
+      return;
+    }
+    const parent = stack.at(-1);
+    if (parent) parent.dialog.inert = false;
+    else document.body.style.overflow = originalOverflow;
+    if (entry.opener?.isConnected && (!parent || parent.dialog.contains(entry.opener))) entry.opener.focus();
+    else parent?.dialog.focus();
+  };
+}
+
 export function Modal({
   open,
   onOpenChange,
@@ -39,6 +102,7 @@ export function Modal({
   children,
   footer,
   size = "md",
+  placement = "center",
   closeOnBackdrop = true,
   showCloseButton = true,
   className,
@@ -54,56 +118,18 @@ export function Modal({
   }, [onOpenChange]);
 
   React.useEffect(() => {
-    if (!open || !mounted) return;
-
-    const previousOverflow = document.body.style.overflow;
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-    document.body.style.overflow = "hidden";
-    const focusTimer = window.setTimeout(() => {
-      const preferredFocus = dialogRef.current?.querySelector<HTMLElement>("[data-modal-autofocus]");
-      (preferredFocus ?? dialogRef.current)?.focus();
-    }, 0);
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onOpenChangeRef.current(false);
-      if (event.key !== "Tab" || !dialogRef.current) return;
-
-      const focusable = Array.from(
-        dialogRef.current.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-      if (focusable.length === 0) {
-        event.preventDefault();
-        dialogRef.current.focus();
-        return;
-      }
-
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.clearTimeout(focusTimer);
-      document.body.style.overflow = previousOverflow;
-      document.removeEventListener("keydown", handleKeyDown);
-      previouslyFocused?.focus();
-    };
+    if (!open || !mounted || !dialogRef.current) return;
+    return manageModalFocus(dialogRef.current, () => onOpenChangeRef.current(false));
   }, [mounted, open]);
 
   if (!open || !mounted) return null;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center overflow-y-auto bg-slate-950/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
+      className={cn(
+        "fixed inset-0 z-50 flex items-end justify-center overflow-y-auto bg-slate-950/45 p-0 backdrop-blur-[2px]",
+        placement === "center" && "sm:items-center sm:p-4",
+      )}
       onMouseDown={(event) => {
         if (closeOnBackdrop && event.target === event.currentTarget) {
           onOpenChange(false);
@@ -121,6 +147,7 @@ export function Modal({
         className={cn(
           "flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl outline-none sm:rounded-2xl",
           sizeClasses[size],
+          placement === "bottom" && "sm:rounded-b-none",
           className,
         )}
       >
@@ -140,6 +167,7 @@ export function Modal({
               type="button"
               onClick={() => onOpenChange(false)}
               className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl text-slate-500 transition hover:bg-slate-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-slate-200"
+              data-modal-autofocus={placement === "bottom" ? true : undefined}
               aria-label="إغلاق النافذة"
             >
               <X className="size-5" aria-hidden="true" />
