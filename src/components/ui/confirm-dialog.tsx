@@ -56,7 +56,7 @@ export function ConfirmDialog({
       showCloseButton={!busy}
       footer={
         <>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+          <Button data-modal-autofocus variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
             {cancelLabel}
           </Button>
           <Button
