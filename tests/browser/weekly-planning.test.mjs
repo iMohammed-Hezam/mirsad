@@ -44,6 +44,12 @@ async function api(role) {
   await data(client.auth.signInWithPassword({ email: role + "@weekly.example.test", password: pass }));
   return client;
 }
+async function openRegisterRow(page, row) {
+  const more = button(page, "عرض المزيد");
+  await row.or(more).first().waitFor();
+  while (!(await row.count())) await more.click();
+  await row.click();
+}
 async function clickNotice(page, href, title) {
   await page.getByRole("button", { name: /^الإشعارات/ }).click();
   const link = page.locator(`a[href="${href}"]`).filter({ hasText: title });
@@ -105,7 +111,7 @@ test(
         button(p, "فتح خطة الأسبوع " + week + "، " + status).and(
           p.locator(`[data-week-start="${start}"]`),
         );
-      await row(s, "مسودة").first().click();
+      await openRegisterRow(s, row(s, "مسودة"));
       await s.getByText(goal, { exact: true }).waitFor();
       const manager = await api("manager");
       const hidden = await data(manager.from("weekly_plan_revisions").select("id").eq("id", created.id));
@@ -261,7 +267,7 @@ test(
       );
       const progress = await data(manager.rpc("get_goal_progress", { p_goal_id: linked.goal_id }));
       assert.equal(Number(progress[0].progress_percentage), 100);
-      await row(m, "معتمدة").first().click();
+      await openRegisterRow(m, row(m, "معتمدة"));
       await m.getByText("المهام المنجزة 1 من 2", { exact: true }).waitFor();
       assert.equal(
         await m.getByRole("link", { name: "عرض الهدف وتقدم التنفيذ" }).getAttribute("href"),
@@ -369,14 +375,21 @@ test(
       const existing = await data(
         supervisor.from("weekly_plans").select("week_start").eq("department_id", dept),
       );
-      const year = Array.from({ length: 66 }, (_, i) => 2034 + i).find(
-        (y) =>
-          new Date(Date.UTC(y, 0, 1)).getUTCDay() === 5 &&
-          !existing.some((p) => p.week_start === y + "-01-01" || p.week_start === y - 1 + "-12-26"),
+      // Prefer a one-day Friday. Long-lived acceptance databases may already
+      // contain those weeks; any January opening week without Saturday tests the same copy rule.
+      const candidates = Array.from({ length: 81 }, (_, i) => {
+        const year = 2100 - i;
+        const first = new Date(Date.UTC(year, 0, 1));
+        const daysSinceSaturday = (first.getUTCDay() + 1) % 7;
+        const earlier = new Date(Date.UTC(year, 0, 1 - daysSinceSaturday)).toISOString().slice(0, 10);
+        return { year, day: year + "-01-01", earlier, daysSinceSaturday };
+      }).filter(
+        ({ day, earlier, daysSinceSaturday }) =>
+          daysSinceSaturday && !existing.some((p) => p.week_start === day || p.week_start === earlier),
       );
-      assert.ok(year);
-      const day = year + "-01-01",
-        earlier = year - 1 + "-12-26";
+      const target = candidates.sort((a, b) => b.daysSinceSaturday - a.daysSinceSaturday)[0];
+      assert.ok(target);
+      const { year, day, earlier } = target;
       const source = await data(
         supervisor.rpc("create_weekly_plan", { p_department_id: dept, p_week_start: earlier }),
       );
@@ -422,24 +435,62 @@ test(
         0,
       );
       const remoteTitle = "تعديل من جلسة أخرى";
-      await data(
-        supervisor.rpc("save_weekly_plan_draft", {
-          p_revision_id: draft.id,
-          p_expected_version: draft.version,
-          p_objectives: [],
-          p_routines: [{ ...sourceItem, id: copy.id, execution_date: day, title: remoteTitle }],
-        }),
-      );
-      await input.fill("تعديل محفوظ في المحرر");
-      const savesBefore = requests.filter((name) => name === "rpc/save_weekly_plan_draft").length;
+      const other = (await signIn(browser, "supervisor", 1280)).page;
+      await planning(other);
+      const registerRow = other.locator(`button[data-week-start="${day}"]`);
+      await openRegisterRow(other, registerRow);
+      await other.getByLabel("اسم المهمة", { exact: true }).fill(remoteTitle);
+      await other.getByLabel("تاريخ التنفيذ", { exact: true }).selectOption(day);
+      const localTitle = "تعديل محفوظ في المحرر";
+      await input.fill(localTitle);
+      const saveResponse = (p) =>
+        p.waitForResponse(
+          (r) => r.request().method() === "POST" && r.url().endsWith("/rpc/save_weekly_plan_draft"),
+        );
+      const winner = saveResponse(other);
+      await button(other, "حفظ المسودة").click();
+      assert.equal((await winner).status(), 200);
+      const callsBefore = requests.length;
+      const rejected = saveResponse(page);
       await button(page, "حفظ المسودة").click();
-      await page.getByRole("dialog").getByRole("alert").waitFor();
-      assert.equal(requests.filter((name) => name === "rpc/save_weekly_plan_draft").length, savesBefore);
-      assert.equal(await input.inputValue(), "تعديل محفوظ في المحرر");
+      const conflict = await rejected;
+      const body = await conflict.json();
+      assert.equal(conflict.status(), 409);
+      assert.deepEqual([body.code, body.message], ["PT409", "WEEKLY_PLAN_VERSION_CONFLICT"]);
+      await page
+        .getByRole("dialog")
+        .getByRole("alert")
+        .filter({ hasText: "تعديلاتك ما زالت مفتوحة" })
+        .waitFor();
+      assert.deepEqual(
+        requests.slice(callsBefore).filter((n) => n.includes("weekly_plan")),
+        ["rpc/save_weekly_plan_draft"],
+      );
+      await conflict.finished();
+      const timing = conflict.request().timing();
+      console.log(
+        `Browser stale save: 1 POST, HTTP ${conflict.status()}, SQLSTATE ${body.code}, ${Math.round(timing.responseEnd - timing.requestStart)} ms`,
+      );
+      assert.equal(await input.inputValue(), localTitle);
+      const savedTitle = async () =>
+        (await data(supervisor.from("weekly_plan_items").select("title").eq("id", copy.id).single()))
+          .title;
+      assert.equal(await savedTitle(), remoteTitle);
+      await button(page, "تحميل نسخة الخادم").click();
+      await button(page, "إلغاء").click();
+      assert.equal(await input.inputValue(), localTitle);
       await button(page, "تحميل نسخة الخادم").click();
       await button(page, "تجاهل التغييرات").click();
       await page.locator('input[value="تعديل من جلسة أخرى"]').waitFor();
-      assert.equal(await input.inputValue(), remoteTitle);
+      const reconciled = "تعديل بعد مراجعة نسخة الخادم";
+      await input.fill(reconciled);
+      const recovered = saveResponse(page);
+      await button(page, "حفظ المسودة").click();
+      assert.equal((await recovered).status(), 200);
+      assert.equal(await savedTitle(), reconciled);
+      await page.getByRole("dialog").waitFor({ state: "hidden" });
+      const refreshedRow = page.locator(`button[data-week-start="${day}"]`);
+      await openRegisterRow(page, refreshedRow);
       await button(page, "رفع الخطة للاعتماد").click();
       await page.getByRole("dialog").waitFor({ state: "hidden" });
       const row = await data(
@@ -458,7 +509,7 @@ test(
         employee
           .from("tasks")
           .select("goal_id,planned_date,due_date")
-          .eq("title", remoteTitle)
+          .eq("title", reconciled)
           .eq("planned_date", day),
       );
       assert.deepEqual(task, { goal_id: null, planned_date: day, due_date: day });

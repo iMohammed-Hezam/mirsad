@@ -304,7 +304,7 @@ export class WeeklyPlanStore {
         ),
       );
       if (r.version !== plan.revision!.version)
-        throw Object.assign(new Error("تغيرت الخطة. أعد فتح السجل."), { code: "40001" });
+        throw new Error("تغيّرت نسخة الخطة أثناء تحميلها. حدّث السجل ثم أعد فتحها.");
       if (!r.submitted_at && r.revision_no > 1) {
         const prior = await result(
           this.client
@@ -400,20 +400,6 @@ export class WeeklyPlanStore {
       ),
     );
   }
-  private async checkVersion(revision: NonNullable<WeeklyPlan["revision"]>) {
-    await this.verify();
-    const current = await result(
-      this.client
-        .from("weekly_plan_revisions")
-        .select("version")
-        .eq("id", revision.id)
-        .abortSignal(AbortSignal.timeout(12000))
-        .maybeSingle(),
-    );
-    if (!current) throw Object.assign(new Error("لم تعد نسخة الخطة متاحة."), { code: "42501" });
-    if (z.object({ version: z.number() }).parse(current).version !== revision.version)
-      throw Object.assign(new Error("تغيّرت نسخة الخطة."), { code: "40001" });
-  }
   async change(base: WeeklyPlan, action: "save" | "submit" | "revise" | "return", edited = base) {
     const names = {
       save: "save_weekly_plan_draft",
@@ -421,7 +407,6 @@ export class WeeklyPlanStore {
       revise: "revise_returned_weekly_plan",
       return: "return_weekly_plan",
     };
-    await this.checkVersion(base.revision!);
     const data = await this.rpc(names[action], {
       p_revision_id: base.revision!.id,
       p_expected_version: base.revision!.version,
@@ -446,8 +431,7 @@ export class WeeklyPlanStore {
     const key = this.receiptKey(plan);
     let request = localStorage.getItem(key);
     if (!request) {
-      await this.checkVersion(revision);
-      request = localStorage.getItem(key) ?? crypto.randomUUID();
+      request = crypto.randomUUID();
       localStorage.setItem(key, request);
     }
     const receipt = z

@@ -24,7 +24,7 @@ type View =
 type OpenPlan = Awaited<ReturnType<WeeklyPlanStore["detail"]>> & Directory;
 function message(error: unknown) {
   const code = typeof error === "object" && error && "code" in error ? error.code : "";
-  if (code === "40001")
+  if (code === "PT409" && error instanceof Error && error.message === "WEEKLY_PLAN_VERSION_CONFLICT")
     return "تغيّرت نسخة الخطة. تعديلاتك ما زالت مفتوحة. راجعها قبل تحميل نسخة الخادم.";
   if (code === "42501") return "لم تعد لديك صلاحية تنفيذ العملية في هذا القسم.";
   if (code === "23505") return "هذا السجل موجود بالفعل. حدّث السجل قبل المتابعة.";
