@@ -95,7 +95,7 @@ select set_config('request.jwt.claim.role', 'service_role', true);
 update public.profiles as profile
 set full_name = fixture.full_name,
     username = fixture.username,
-    role = 'employee'::public.app_role,
+    role = 'department_supervisor'::public.app_role,
     department_id = 'b1000000-0000-4000-8000-000000000001',
     is_active = true
 from (values
@@ -114,7 +114,7 @@ insert into public.goals (
   'annual',
   2099,
   'b1000000-0000-4000-8000-000000000001',
-  'b2000000-0000-4000-8000-000000000001',
+  'b2000000-0000-4000-8000-000000000002',
   '2099-01-01',
   '2099-12-31',
   'b2000000-0000-4000-8000-000000000001'

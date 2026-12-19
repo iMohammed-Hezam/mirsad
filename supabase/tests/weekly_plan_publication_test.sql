@@ -75,8 +75,72 @@ select ok((select approved_by=pg_temp.wid(5) and submitted_by=pg_temp.wid(3) and
   and approval_status='approved' from published_goals where name='full'),'Operational goal preserves owner, submitter and approver');
 select results_eq($$select e.event_type::text,e.actor_id from published_goals g join public.goal_approval_events e on e.goal_id=g.id
   where g.name='full' order by e.event_type::text$$,$$values ('approved',pg_temp.wid(5)),('submitted',pg_temp.wid(3))$$,'Goal audit includes both authoritative actors');
+-- The upgrade harness also runs this file against the historical 2.D schema.
+select exists(select 1 from pg_attribute where attrelid='public.notifications'::regclass
+  and attname='weekly_revision_id' and not attisdropped) as has_plan_notices \gset
+\if :has_plan_notices
+select results_eq($$select recipient_id from published_goals g join public.notifications n on n.goal_id=g.id
+  where name='full' and n.notification_type='goal_approved'$$,$$select pg_temp.wid(3)$$,
+  'Approval reaches the supervisor once and excludes the employee owner without goal access');
+select results_eq($$select recipient_id from public.notifications where weekly_revision_id=(select rev from sample where name='full')
+  and notification_type='weekly_plan_submitted' order by 1$$,$$select pg_temp.wid(n) from (values(5),(6)) p(n) order by 1$$,
+  'Submission reaches exactly the two active independent managers');
+select results_eq($$select recipient_id from public.notifications where weekly_revision_id=(select rev from sample where name='full')
+  and notification_type='weekly_plan_approved'$$,$$select pg_temp.wid(3)$$,
+  'Approval and receipt retries leave exactly one plan notification to its responsible supervisor');
+savepoint recipient_settings;
+update public.system_settings set goal_approver_mode='specific_users' where singleton;
+insert into public.goal_approvers(profile_id,created_by) values(pg_temp.wid(5),pg_temp.wid(5));
+insert into sample(name,rev) values ('limited_review',pg_temp.pending_plan('2026-04-04',1)),
+  ('routine_review',pg_temp.pending_plan('2026-04-11',0));
+select results_eq($$select recipient_id from public.notifications where weekly_revision_id=(select rev from sample where name='limited_review')$$,
+  $$select pg_temp.wid(5)$$,'An objective plan notifies only a management goal approver');
+select results_eq($$select recipient_id from public.notifications where weekly_revision_id=(select rev from sample where name='routine_review') order by 1$$,
+  $$select pg_temp.wid(n) from (values(5),(6)) p(n) order by 1$$,'Routine-only review does not require goal approval privileges');
+select pg_temp.actor(5);
+select pg_temp.publish('routine_review');
+select results_eq($$select recipient_id from public.notifications where weekly_revision_id=(select rev from sample where name='routine_review')
+  and notification_type='weekly_plan_approved'$$,$$select pg_temp.wid(3)$$,'Routine-only approval notifies the supervisor without any goal');
+select public.return_weekly_plan((select rev from sample where name='limited_review'),3,'Correct the date');
+select results_eq($$select recipient_id, position('Correct the date' in message)>0 from public.notifications
+  where weekly_revision_id=(select rev from sample where name='limited_review') and notification_type='weekly_plan_returned'$$,
+  $$select pg_temp.wid(3),true$$,'Exactly the designated supervisor receives the return reason');
+select throws_ok($$select public.return_weekly_plan((select rev from sample where name='limited_review'),3,'Correct the date')$$,
+  '40001',null,'A repeated return cannot send another reason');
+select pg_temp.actor(3);
+insert into sample(name,rev) select 'limited_retry',id from public.revise_returned_weekly_plan(
+  (select rev from sample where name='limited_review'),4);
+select public.submit_weekly_plan((select rev from sample where name='limited_retry'),1);
+select throws_ok($$select public.submit_weekly_plan((select rev from sample where name='limited_retry'),1)$$,
+  '40001',null,'A repeated resubmission cannot send another notification');
+select results_eq($$select recipient_id from public.notifications where weekly_revision_id=(select rev from sample where name='limited_retry')
+  and notification_type='weekly_plan_resubmitted'$$,$$select pg_temp.wid(5)$$,'The resubmission notifies exactly one eligible reviewer');
+select throws_ok($$select public.submit_weekly_plan((select rev from sample where name='routine_review'),2)$$,
+  '40001',null,'An initial submission retry cannot notify management again');
+select pg_temp.actor(8);
+set local role authenticated;
+select is((select count(*) from public.notifications where weekly_revision_id in (select rev from sample)),0::bigint,
+  'Supervisor of another department cannot read the plan notifications');
+reset role;
+insert into public.goal_approvers(profile_id,created_by) values(pg_temp.wid(9),pg_temp.wid(5));
+select pg_temp.actor(5);
+select pg_temp.publish('limited_retry',2);
+select pg_temp.actor(9);
+set local role authenticated;
+select is((select count(*) from public.notifications n join public.goals g on g.id=n.goal_id
+  where n.notification_type='goal_approved' and g.start_date='2026-04-04' and g.owner_id=auth.uid()),1::bigint,
+  'An explicitly authorized employee owner can read both their approval notification and its goal');
+reset role;
+delete from public.goal_approvers where profile_id=pg_temp.wid(9);
+set local role authenticated;
+select is((select count(*) from public.notifications where notification_type='goal_approved'),0::bigint,
+  'Losing goal access also hides the old approval link from the recipient inbox');
+reset role;
+rollback to recipient_settings;
+\else
 select is((select count(*) from published_goals g join public.notifications n on n.goal_id=g.id and n.notification_type='goal_approved'
   where name='full' and n.recipient_id in (pg_temp.wid(3),pg_temp.wid(9))),2::bigint,'Goal approval notifications reach author and owner');
+\endif
 select is((select count(*) from published_goals g join public.notifications n on n.goal_id=g.id
   where g.name='full' and n.notification_type='goal_approval_submitted'),0::bigint,'Unified approval leaves no obsolete pending-review notification');
 select ok((select bool_and(e.created_at = case when e.event_type='submitted' then g.submitted_at else g.approved_at end)
