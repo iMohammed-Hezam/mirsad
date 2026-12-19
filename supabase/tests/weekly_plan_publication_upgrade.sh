@@ -52,6 +52,11 @@ SQL
   echo "Phase 2.D migration owner: $migration_role"
   "${psql_cmd[@]}" -U "$migration_role" -d "$clone" -f "$migration"
   check_tap "$tests/fixtures/weekly_publication_upgrade.sql"
+  # Verify the original upgrade above, then exercise the current RPC contracts
+  # under the same migration owner, including the mixed-owner configuration.
+  for followup in 202612190002_weekly_plan_notifications.sql 202612190004_weekly_plan_version_conflict.sql; do
+    "${psql_cmd[@]}" -U "$migration_role" -d "$clone" -f "$tests/../migrations/$followup"
+  done
   for suite in "$tests"/*_test.sql; do
     case ${suite##*/} in
       demo_cleanup_hardening_test.sql|deletion_audit_expand_compatibility_test.sql|deletion_audit_foundation_test.sql)

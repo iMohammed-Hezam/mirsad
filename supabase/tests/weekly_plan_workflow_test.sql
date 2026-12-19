@@ -92,7 +92,7 @@ select is(pg_temp.save('source',2,jsonb_build_array(jsonb_build_object('id',pg_t
    pg_temp.routine('Friday and Saturday',13,'weekdays',null,96))),3::bigint,'Full save updates existing rows and removes the omitted routine');
 select is((select title from public.weekly_plan_items where id=pg_temp.handle('old-task')),'Updated linked task','Item identity survives editing and reopening');
 select is((select count(*) from public.weekly_plan_items where revision_id=pg_temp.handle('source')),5::bigint,'Exactly the requested content survives');
-select throws_ok($$select pg_temp.save('source',2,'[]','[]')$$,'40001',null,'Stale writer cannot erase a newer save');
+select throws_ok($$select pg_temp.save('source',2,'[]','[]')$$,'PT409','WEEKLY_PLAN_VERSION_CONFLICT','Stale writer cannot erase a newer save');
 select throws_ok($$select pg_temp.save('source',3,'[]',null)$$,'22023',null,'Missing collection is not interpreted as a deletion');
 select pg_temp.new_plan('empty-nearer',1,'2025-12-27');
 select throws_ok($$select pg_temp.save('empty-nearer',1,jsonb_build_array(jsonb_build_object(
@@ -129,7 +129,7 @@ select pg_temp.save('target',1,'[]',jsonb_build_array(pg_temp.routine('Fix date'
 select throws_ok($$select public.submit_weekly_plan(pg_temp.handle('target'),2)$$,'23514',null,'An uncorrected single date cannot be submitted');
 select pg_temp.save('target',2,'[]',jsonb_build_array(pg_temp.routine('Every valid day',13,'daily')));
 select is((select version from public.submit_weekly_plan(pg_temp.handle('target'),3)),4::bigint,'Routine-only submission succeeds');
-select throws_ok($$select public.submit_weekly_plan(pg_temp.handle('target'),3)$$,'40001',null,'Duplicate submission with previous version refused');
+select throws_ok($$select public.submit_weekly_plan(pg_temp.handle('target'),3)$$,'PT409','WEEKLY_PLAN_VERSION_CONFLICT','Duplicate submission with previous version refused');
 select throws_ok($$select pg_temp.save('target',4,'[]','[]')$$,'42501',null,'Submitted revision frozen for current-version saves');
 select pg_temp.actor(13);
 select throws_ok($$select public.return_weekly_plan(pg_temp.handle('target'),4,'Return')$$,'42501',null,'Employee cannot return a plan');

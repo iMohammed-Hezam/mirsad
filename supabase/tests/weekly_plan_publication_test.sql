@@ -29,14 +29,14 @@ select throws_ok($$select pg_temp.publish('full')$$,'42501',null,'Preparing supe
 select pg_temp.actor(4);
 select throws_ok($$select pg_temp.publish('full')$$,'42501',null,'Employee cannot publish');
 select pg_temp.actor(5);
-select throws_ok($$select pg_temp.publish('full',2)$$,'40001',null,'Stale version rejected');
+select throws_ok($$select pg_temp.publish('full',2)$$,'PT409','WEEKLY_PLAN_VERSION_CONFLICT','Stale version rejected');
 select throws_ok($$select public.approve_weekly_plan(rev,3,null) from pg_temp.sample where name='full'$$,'22023',null,'Request ID required');
 explain (analyze,costs off,timing off) update pg_temp.sample set receipt=pg_temp.publish(name) where name='full';
 select is(pg_temp.publish('full'),(select receipt from pg_temp.sample where name='full'),'Lost response retry returns original receipt');
 select throws_ok($$select pg_temp.publish('full',4)$$,'23505',null,'Reused request cannot change expected version');
 select throws_ok($$select public.approve_weekly_plan(a.rev,3,b.request) from pg_temp.sample a,pg_temp.sample b
   where a.name='partial' and b.name='full'$$,'23505',null,'Reused request cannot target a second revision');
-select throws_ok($$select public.approve_weekly_plan(rev,3,gen_random_uuid()) from pg_temp.sample where name='full'$$,'23514',null,'Second request ID cannot republish');
+select throws_ok($$select public.approve_weekly_plan(rev,3,gen_random_uuid()) from pg_temp.sample where name='full'$$,'PT409','WEEKLY_PLAN_VERSION_CONFLICT','New request with an old version cannot republish');
 select pg_temp.actor(6);
 select throws_ok($$select pg_temp.publish('full')$$,'23505',null,'Another reviewer cannot replay the original receipt');
 reset role;
@@ -106,17 +106,17 @@ select results_eq($$select recipient_id, position('Correct the date' in message)
   where weekly_revision_id=(select rev from sample where name='limited_review') and notification_type='weekly_plan_returned'$$,
   $$select pg_temp.wid(3),true$$,'Exactly the designated supervisor receives the return reason');
 select throws_ok($$select public.return_weekly_plan((select rev from sample where name='limited_review'),3,'Correct the date')$$,
-  '40001',null,'A repeated return cannot send another reason');
+  'PT409','WEEKLY_PLAN_VERSION_CONFLICT','A repeated return cannot send another reason');
 select pg_temp.actor(3);
 insert into sample(name,rev) select 'limited_retry',id from public.revise_returned_weekly_plan(
   (select rev from sample where name='limited_review'),4);
 select public.submit_weekly_plan((select rev from sample where name='limited_retry'),1);
 select throws_ok($$select public.submit_weekly_plan((select rev from sample where name='limited_retry'),1)$$,
-  '40001',null,'A repeated resubmission cannot send another notification');
+  'PT409','WEEKLY_PLAN_VERSION_CONFLICT','A repeated resubmission cannot send another notification');
 select results_eq($$select recipient_id from public.notifications where weekly_revision_id=(select rev from sample where name='limited_retry')
   and notification_type='weekly_plan_resubmitted'$$,$$select pg_temp.wid(5)$$,'The resubmission notifies exactly one eligible reviewer');
 select throws_ok($$select public.submit_weekly_plan((select rev from sample where name='routine_review'),2)$$,
-  '40001',null,'An initial submission retry cannot notify management again');
+  'PT409','WEEKLY_PLAN_VERSION_CONFLICT','An initial submission retry cannot notify management again');
 select pg_temp.actor(8);
 set local role authenticated;
 select is((select count(*) from public.notifications where weekly_revision_id in (select rev from sample)),0::bigint,

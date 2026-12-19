@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Run against the migrated, disposable local pgTAP database. Two actual
-# authenticated sessions save the same revision while the first holds its lock.
+# Run against the migrated, disposable local pgTAP database. Two authenticated
+# writers at different isolation levels contend with the first writer’s row lock.
 set -euo pipefail
 socket=${PGHOST:-/var/run/postgresql}
 database=${PGDATABASE:-postgres}
@@ -12,7 +12,9 @@ first="weekly-first-$dept"
 second="weekly-second-$dept"
 writer_pid=
 reader_pid=
+serial_pid=
 cleanup() {
+  if [[ -n $serial_pid ]]; then kill "$serial_pid" 2>/dev/null || true; fi
   if [[ -n $reader_pid ]]; then kill "$reader_pid" 2>/dev/null || true; fi
   if [[ -n $writer_pid ]]; then kill "$writer_pid" 2>/dev/null || true; fi
   "${psql[@]}" -v dept="$dept" -v actor="$actor" <<'SQL'
@@ -81,19 +83,37 @@ commit;
 SQL
 reader_pid=$!
 wait_for "select exists(select 1 from pg_stat_activity a join pg_stat_activity b on b.pid=any(pg_blocking_pids(a.pid)) where a.application_name='$second' and b.application_name='$first')"
+# This writer takes a repeatable-read snapshot before the winner commits.
+# PostgreSQL itself must still report a serialization failure.
+PGAPPNAME="$second-rr" "${session[@]}" 3>&- >"$scratch/serialization.log" 2>&1 <<'SQL' &
+\set VERBOSITY verbose
+begin isolation level repeatable read;
+set local statement_timeout='20s';
+set local role authenticated;
+set local request.jwt.claim.role = 'authenticated';
+set local request.jwt.claim.sub = :'actor';
+select version from public.save_weekly_plan_draft(:'rev',1,'[]','[]');
+commit;
+SQL
+serial_pid=$!
+wait_for "select exists(select 1 from pg_stat_activity where application_name='$second-rr' and wait_event_type='Lock')"
 printf 'commit;\n\\q\n' >&3
 wait "$writer_pid"
 writer_pid=
 if wait "$reader_pid"; then echo 'Stale concurrent save succeeded' >&2; exit 1; fi
 reader_pid=
-if ! grep -Eq '40001:[[:space:]]+Weekly plan version conflict' "$scratch/second.log"; then
+if ! grep -Eq 'PT409:[[:space:]]+WEEKLY_PLAN_VERSION_CONFLICT' "$scratch/second.log"; then
   cat "$scratch/second.log" >&2
   exit 1
 fi
+if wait "$serial_pid"; then echo 'Repeatable-read writer unexpectedly committed' >&2; exit 1; fi
+serial_pid=
+grep -Eq '40001:[[:space:]]+could not serialize access' "$scratch/serialization.log"
+echo 'ok - PostgreSQL repeatable-read conflict retains its native SQLSTATE 40001'
 persisted=$("${psql[@]}" -v rev="$revision" <<'SQL'
 select r.version,count(i.id),min(i.title) from public.weekly_plan_revisions r
 left join public.weekly_plan_items i on i.revision_id=r.id where r.id=:'rev' group by r.version;
 SQL
 )
 [[ $persisted == '2|1|First writer' ]]
-echo 'ok - overlapping saves serialize; one commits, stale writer gets 40001, committed content is intact'
+echo 'ok - overlapping saves serialize; one commits, stale writer gets PT409, committed content is intact'

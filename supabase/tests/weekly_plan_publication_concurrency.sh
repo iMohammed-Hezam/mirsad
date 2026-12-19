@@ -27,7 +27,11 @@ begin;
 insert into public.system_settings default values;
 \i :fixture
 select pg_temp.pending_plan(d::date,1) from unnest(array[
-  '2026-02-07','2026-02-14','2026-02-21','2026-02-28','2026-03-07','2026-03-14','2026-03-21']) d;
+  '2026-02-07','2026-02-14','2026-02-21','2026-02-28','2026-03-07','2026-03-14','2026-03-21','2026-03-28','2026-04-11']) d;
+select pg_temp.actor(3);
+select id as draft from public.create_weekly_plan(pg_temp.wid(1),'2026-04-04') \gset
+select public.save_weekly_plan_draft(:'draft',1,'[]',jsonb_build_array(jsonb_build_object(
+  'title','Concurrent submissions','assignee_id',pg_temp.wid(4),'schedule','daily')));
 commit;
 SQL
 supervisor=$("${sql[@]}" -c "select id from public.profiles where role='department_supervisor' and email='weekly-publication-3@example.invalid'")
@@ -57,6 +61,7 @@ race() {
   write_action() {
     local operation=$1 reviewer=$2 action
     case "$operation" in
+      submit) action="select public.submit_weekly_plan('$rev',2);"; reviewer=$supervisor ;;
       approve) action=$approval ;;
       return) action=$send_back ;;
       manual) action=$manual; reviewer=$supervisor ;;
@@ -95,9 +100,12 @@ race() {
   [[ $persisted == "$expected" ]] || { echo "Unexpected persisted rows: $persisted" >&2; return 1; }
   echo "ok - $left vs $right ($week), waited on lock, $expected_error, persisted $persisted"
 }
-race 2026-02-07 approve approve 23514 'approved|1|1|9|1'
-race 2026-02-14 return approve 23514 'returned|0|0|0|0'
-race 2026-02-21 approve return 40001 'approved|1|1|9|1'
+race 2026-02-07 approve approve PT409 'approved|1|1|9|1'
+race 2026-02-14 return approve PT409 'returned|0|0|0|0'
+race 2026-02-21 approve return PT409 'approved|1|1|9|1'
+race 2026-03-28 return return PT409 'returned|0|0|0|0'
+race 2026-04-04 submit submit PT409 'pending|0|0|0|0'
+race 2026-04-11 return submit PT409 'returned|0|0|0|0'
 # This is the real app insert shape (approval_status omitted). With goal
 # approval disabled, even this auto-approved manual insert must take the quota lock.
 "${sql[@]}" -c 'update public.system_settings set goal_approval_enabled=false,goal_limit_per_period=1 where singleton'
