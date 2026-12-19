@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import {
@@ -87,4 +88,16 @@ test("يرفض سنة أو شهرًا أو رقم أسبوع غير موجود",
   assert.throws(() => getMonthWeekDateRange(2026, 8, 12));
   assert.throws(() => getMonthWeeks(2026, 13));
   assert.throws(() => getMonthWeekPeriod("2026-02-31"));
+});
+
+test("مرجع تطابق SQL يغطي جميع فترات الأسابيع التشغيلية في النطاق المدعوم", () => {
+  const weeks = Array.from({ length: 81 }, (_, index) => getYearWeeks(2020 + index)).flat();
+  // Keep this fingerprint in sync with the executable pgTAP parity test.
+  const fingerprint = createHash("sha256")
+    .update(weeks.map(({ year, weekNumber, startDate, endDate }) =>
+      [year, weekNumber, startDate, endDate].join("|"),
+    ).join("\n"))
+    .digest("hex");
+  assert.equal(weeks.length, 4295);
+  assert.equal(fingerprint, "3e3dfaf49c862c7fecf0a21269fea903e88629af5ebca274120823cfb63f41b3");
 });
