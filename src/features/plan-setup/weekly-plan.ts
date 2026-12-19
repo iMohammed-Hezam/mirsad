@@ -39,11 +39,16 @@ const weeklyPlanSchema = z.object({
   departmentId: z.string().default(originalDepartmentId), author: z.string().default(originalAuthor),
   period: z.literal(weeklyPeriod), start: z.iso.date(),
   status: z.enum(["draft", "pending", "approved", "returned"]),
-  objectives: z.array(z.object({ id: z.string(), title: z.string(), tasks: z.array(taskSchema) })),
+  objectives: z.array(z.object({ id: z.string(), title: z.string(), ownerId: z.string().optional(), goalId: z.string().optional(), tasks: z.array(taskSchema) })),
   routines: z.array(routineSchema), reviewNote: z.string(),
 });
 export const previewPlansSchema = z.array(weeklyPlanSchema);
-export type WeeklyPlan = z.infer<typeof weeklyPlanSchema>;
+export type WeeklyPlan = z.infer<typeof weeklyPlanSchema> & {
+  revision?: { id: string; version: number; authorId?: string };
+  summary?: { objectives: number; tasks: number; routines: number };
+  progress?: { completed: number; total: number };
+};
+export type PlanPerson = { id: string; name: string };
 export type PlanTask = z.infer<typeof taskSchema>;
 const marketingMembers = [originalAuthor, "نورة الحربي"];
 
@@ -75,7 +80,7 @@ export function previousRoutinePlan(plans: WeeklyPlan[], departmentId: string, s
   let nearest: WeeklyPlan | undefined;
   for (const plan of plans) {
     if (plan.departmentId === departmentId && plan.period === "weekly" && plan.start < start &&
-        plan.routines.length && (!nearest || plan.start > nearest.start)) nearest = plan;
+        (plan.summary?.routines ?? plan.routines.length) && (!nearest || plan.start > nearest.start)) nearest = plan;
   }
   return nearest;
 }

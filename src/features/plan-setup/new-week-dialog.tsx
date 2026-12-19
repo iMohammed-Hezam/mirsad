@@ -60,7 +60,7 @@ export function NewWeekDialog({ departmentId, departmentPlans, timeZone, onCreat
           checked={Boolean(source && copyRoutines)} aria-describedby="plan-copy-source"
           onChange={event => setCopyRoutines(event.target.checked)} />
         <p id="plan-copy-source" aria-live="polite" className="ps-7 text-xs text-slate-600">
-          {source ? `المصدر: ${formatAnnualWeekLabel(getMonthWeekPeriod(source.start))} · عدد المهام الروتينية: ${source.routines.length}`
+          {source ? `المصدر: ${formatAnnualWeekLabel(getMonthWeekPeriod(source.start))} · عدد المهام الروتينية: ${source.summary?.routines ?? source.routines.length}`
             : "النسخ غير متاح. لا توجد خطة سابقة لهذا القسم تحتوي على مهام روتينية لهذا الاختيار."}
         </p>
       </div>

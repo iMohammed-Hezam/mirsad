@@ -993,6 +993,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const targetedTaskEditRoute = isTargetedTaskEditRoute(pathname);
   const targetedGoalDetailRoute = isDirectTargetedGoalDetailRoute(pathname);
   const suppressLegacyTaskSnapshot =
+    pathname === "/plan-setup" ||
     exactTargetedTaskListRoute ||
     directTargetedTaskDetailRoute ||
     targetedNewTaskRoute ||

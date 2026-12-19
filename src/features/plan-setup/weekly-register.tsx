@@ -61,7 +61,7 @@ export function WeeklyRegister({ management, onSwitch }: { management: boolean; 
   }
 
   return <>
-    <PageHeader title="وضع الخطة" icon={CalendarDays} description={management ? "مراجعة الخطط الأسبوعية للأقسام ومتابعة اعتمادها." : "إعداد أهداف القسم ومهامه الأسبوعية ومتابعة اعتمادها."}
+    <PageHeader title={management ? "خطط الأقسام" : "وضع الخطة"} icon={CalendarDays} description={management ? "مراجعة الخطط الأسبوعية للأقسام ومتابعة اعتمادها." : "إعداد أهداف القسم ومهامه الأسبوعية ومتابعة اعتمادها."}
       actions={<>
         {management && !overview && <Button size="sm" variant="outline" leadingIcon={<ArrowRight size={15} />}
           onClick={() => setView({ kind: "overview" })}>العودة إلى الأقسام</Button>}

@@ -1,3 +1,4 @@
+import { canAccessRoute, canViewGoalWithApproval } from "./permissions";
 import type {
   AppNotificationType,
   Goal,
@@ -67,7 +68,9 @@ export function buildGoalNotificationDrafts(input: {
   const forApprovers = ["goal_approval_submitted", "goal_approval_resubmitted"].includes(type);
   const recipientIds = forApprovers
     ? getGoalApproverRecipientIds(users, settings, actor.id)
-    : getGoalOutcomeRecipientIds(goal, users, actor.id);
+    : getGoalOutcomeRecipientIds(goal, type === "goal_approved"
+      ? users.filter((user) => canAccessRoute(user, `/goals/${goal.id}`) && canViewGoalWithApproval(user, goal, settings))
+      : users, actor.id);
 
   const copy: Record<GoalNotificationType, { title: string; message: string }> = {
     goal_approval_submitted: {

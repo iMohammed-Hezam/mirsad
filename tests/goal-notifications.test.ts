@@ -44,6 +44,18 @@ test("قرار الإعادة يصل إلى منشئ الهدف مع السبب 
   assert.match(drafts[0].message, /أضف مؤشر قياس واضح/);
 });
 
+test("إشعار اعتماد الهدف يحترم صلاحية مالكه لفتح تفاصيله", () => {
+  const employee = seed.users.find((user) => user.role === "employee" && user.isActive)!;
+  const input = {
+    type: "goal_approved" as const, goal: { ...goal, ownerId: employee.id },
+    actor: management, users: seed.users,
+    settings: { ...seed.settings, goalApprovalEnabled: true, goalApproverMode: "specific_users" as const, goalApproverIds: [] as string[] },
+  };
+  assert.equal(buildGoalNotificationDrafts(input).some((n) => n.recipientId === employee.id), false);
+  const selected = { ...input.settings, goalApproverIds: [employee.id] };
+  assert.equal(buildGoalNotificationDrafts({ ...input, settings: selected }).filter((n) => n.recipientId === employee.id).length, 1);
+});
+
 test("Migration الإشعارات تقصر القراءة على المستلم وتولدها من سجل الاعتماد", () => {
   const approvalMigration = readFileSync(
     new URL("../supabase/migrations/202608080001_goal_approval_workflow.sql", import.meta.url),

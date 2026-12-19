@@ -14,9 +14,11 @@ export function PlanRegisterList({ plans, title, management, queue, departmentNa
   initialFilter: PlanStatus | "all"; departmentNames: Map<string, string>; onOpen: (plan: WeeklyPlan) => void;
 }) {
   const [filter, setFilter] = useState(initialFilter);
+  const [limit,setLimit] = useState(30);
   const all = [...plans].sort((a, b) => b.start.localeCompare(a.start));
   const visible = all.filter(plan => filter === "all" || plan.status === filter);
-  const months = [...new Set(visible.map(plan => plan.start.slice(0, 7)))];
+  const page = visible.slice(0, limit);
+  const months = [...new Set(page.map(plan => plan.start.slice(0, 7)))];
 
   return <Card className="overflow-hidden">
       <div className="space-y-3 px-4 py-4 sm:px-5">
@@ -25,7 +27,7 @@ export function PlanRegisterList({ plans, title, management, queue, departmentNa
         {!queue && <div role="group" aria-label="تصفية حسب حالة الخطة" className="flex flex-wrap gap-1.5">
           {(["all", ...statuses.filter(status => !management || status !== "draft")] as const).map(status =>
             <Button key={status} size="sm" variant={filter === status ? "secondary" : "ghost"}
-              aria-pressed={filter === status} onClick={() => setFilter(status)}>
+              aria-pressed={filter === status} onClick={() => {setFilter(status);setLimit(30);}}>
               {status === "all" ? "الكل" : statusLabels[status]}
               <span className="opacity-75">{status === "all" ? all.length : all.filter(plan => plan.status === status).length}</span>
             </Button>)}
@@ -36,10 +38,10 @@ export function PlanRegisterList({ plans, title, management, queue, departmentNa
       </div>
       {months.map(month => <section key={month}>
         <h3 className="flex items-center gap-2 bg-[var(--blue-soft)] px-4 py-1.5 text-xs font-bold text-navy sm:px-5"><CalendarDays size={14} />{formatArabicDate(month + "-01", "MMMM yyyy")}</h3>
-        {visible.filter(plan => plan.start.startsWith(month)).map(plan => {
+        {page.filter(plan => plan.start.startsWith(month)).map(plan => {
           const week = getMonthWeekPeriod(plan.start);
-          const counts = planCounts(plan);
-          return <button key={plan.departmentId + "/" + plan.start} type="button" onClick={() => onOpen(plan)}
+          const counts = plan.summary ?? planCounts(plan);
+          return <button key={plan.departmentId + "/" + plan.start} type="button" data-week-start={plan.start} onClick={() => onOpen(plan)}
             aria-label={`فتح خطة الأسبوع ${week.weekNumber}، ${statusLabels[plan.status]}${queue ? "، " + departmentNames.get(plan.departmentId) : ""}`}
             className={rowLayout + " focus-ring w-full border-b border-slate-100 px-4 py-2.5 text-start hover:bg-slate-50 sm:px-5"}>
             <span className="row-span-2 grid w-12 place-items-center rounded-lg bg-[var(--blue-soft)] py-1 text-navy sm:row-span-1">
@@ -53,6 +55,7 @@ export function PlanRegisterList({ plans, title, management, queue, departmentNa
           </button>;
         })}
       </section>)}
+      {page.length < visible.length && <Button className="m-3" size="sm" variant="outline" onClick={()=>setLimit(n=>n+30)}>عرض المزيد</Button>}
       {!visible.length && <EmptyState compact title={queue ? "لا توجد خطط بانتظار الاعتماد" : "لا توجد خطط بهذه الحالة"} description="" />}
     </Card>;
 }
