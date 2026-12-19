@@ -258,7 +258,8 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
   const notificationFailed = notificationLoadStatus === "error";
 
   const pageKey = pathname.split("/").filter(Boolean).at(-1) ?? "dashboard";
-  const pageTitle = title ?? titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
+  const planningTitle = currentUser?.role === "management" ? "خطط الأقسام" : "وضع الخطة";
+  const pageTitle = title ?? (pathname === "/plan-setup" ? planningTitle : undefined) ?? titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
   const systemName = settings.systemName?.trim() || "مُنجز";
 
   useEffect(() => {
@@ -418,9 +419,12 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
       : currentUser.role === "management"
         ? [...mainNav, deletionAuditNav]
         : mainNav;
-  const visibleMainNav = fullSnapshotReady && canApproveGoals(currentUser, settings)
-    ? roleMainNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
+  const planningNav = canAccessRoute(currentUser, "/plan-setup")
+    ? roleMainNav.flatMap(item => item.href === "/weekly" ? [{ label: planningTitle, href: "/plan-setup", icon: CalendarDays }, item] : [item])
     : roleMainNav;
+  const visibleMainNav = fullSnapshotReady && canApproveGoals(currentUser, settings)
+    ? planningNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
+    : planningNav;
   const navigationWithTaskApprovals = (currentUser.role === "super_admin" && Boolean(activeSupportSession)) || currentUser.role === "department_supervisor"
     ? visibleMainNav.flatMap((item, index) => index === 0 ? [item, taskApprovalNav] : [item])
     : visibleMainNav;

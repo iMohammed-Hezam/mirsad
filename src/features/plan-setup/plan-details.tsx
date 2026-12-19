@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { useState } from "react";
 import { CalendarDays, ChevronDown, Target } from "lucide-react";
 import { getMonthWeekPeriod } from "@/lib/calculations";
@@ -28,8 +29,8 @@ export function PlanSummary({ start, status, counts }: {
   </section>;
 }
 
-export function PlanTaskTable({ tasks, dates, routines = false, label }: {
-  tasks: (PlanTask | RoutineTask)[]; dates: string[]; routines?: boolean; label: string;
+export function PlanTaskTable({ tasks, dates, routines = false, label, names }: {
+  tasks: (PlanTask | RoutineTask)[]; dates: string[]; routines?: boolean; names?: Record<string,string>; label: string;
 }) {
   if (!tasks.length) return <p className="p-3 text-xs text-slate-500">لا توجد مهام مضافة</p>;
   const headers = routines ? ["المهمة", "التكرار", "مرات التنفيذ", "المنفذ"] : ["المهمة", "تاريخ التنفيذ", "المنفذ"];
@@ -49,14 +50,14 @@ export function PlanTaskTable({ tasks, dates, routines = false, label }: {
           <td className="break-words font-semibold text-navy">{task.title}</td>
           <td className="text-slate-600">{recurrence || "اختر موعدًا ضمن الأسبوع"}</td>
           {routine && <td className="text-center font-semibold tabular-nums">{occurrences.length}</td>}
-          <td className="whitespace-nowrap text-slate-700">{task.assignee.trim() || "لم يُحدد"}</td>
+          <td className="whitespace-nowrap text-slate-700">{(names ? names[task.assignee] : task.assignee.trim()) || "لم يُحدد"}</td>
         </tr>;
       })}</tbody>
     </table>
   </div>;
 }
 
-export function ObjectiveGroup({ objective, dates }: { objective: WeeklyPlan["objectives"][number]; dates: string[] }) {
+export function ObjectiveGroup({ objective, dates, names }: { objective: WeeklyPlan["objectives"][number]; names?: Record<string,string>; dates: string[] }) {
   const [expanded, setExpanded] = useState(true);
   return <section className="overflow-hidden rounded-xl border border-slate-200">
     <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
@@ -64,6 +65,8 @@ export function ObjectiveGroup({ objective, dates }: { objective: WeeklyPlan["ob
       <Target size={17} className="shrink-0" /><strong className="min-w-0 break-words text-start">{objective.title}</strong><span className="ms-auto shrink-0 text-xs">{objective.tasks.filter(task => completeTask(task, dates)).length} مهام</span>
       <ChevronDown size={16} className={expanded ? "" : "rotate-90"} />
     </button>
-    {expanded && <PlanTaskTable tasks={objective.tasks} dates={dates} label={objective.title} />}
+    {expanded && names && objective.ownerId && <p className="px-3 pt-2 text-xs">مسؤول الهدف · {names[objective.ownerId] ?? "غير متاح"}</p>}
+    {expanded && objective.goalId && <Link className="focus-ring inline-block px-3 py-2 text-xs text-primary underline" href={`/goals/${objective.goalId}`}>عرض الهدف وتقدم التنفيذ</Link>}
+    {expanded && <PlanTaskTable names={names} tasks={objective.tasks} dates={dates} label={objective.title} />}
   </section>;
 }

@@ -3,7 +3,7 @@ import { ChevronDown, Plus, Target, Trash2 } from "lucide-react";
 import { Button, Input, Select } from "@/components/ui";
 import { PlanSection } from "./plan-section";
 import { ExecutionDate, RoutineScheduleFields } from "./routine-schedule";
-import { completeTask, planDates, type PlanTask, type WeeklyPlan } from "./weekly-plan";
+import { completeTask, planDates, type PlanPerson, type PlanTask, type WeeklyPlan } from "./weekly-plan";
 
 type Objective = WeeklyPlan["objectives"][number];
 type ConfirmDelete = (title: string, description: string, remove: () => void) => void;
@@ -18,7 +18,7 @@ function DeleteIcon({ label, onClick }: { label: string; onClick: () => void }) 
 }
 
 function TaskFields({ members, task, onChange, onDelete, dateField, children }: {
-  members: string[]; task: PlanTask; onChange: (task: PlanTask) => void; onDelete: () => void;
+  members: (string | PlanPerson)[]; task: PlanTask; onChange: (task: PlanTask) => void; onDelete: () => void;
   dateField?: ReactNode; children?: ReactNode;
 }) {
   const assigneeId = useId();
@@ -33,7 +33,7 @@ function TaskFields({ members, task, onChange, onDelete, dateField, children }: 
         <label htmlFor={assigneeId}>المنفذ</label>
         <Select id={assigneeId} value={task.assignee} onChange={event => onChange({ ...task, assignee: event.target.value })}>
           <option value="" disabled>اختر المنفذ</option>
-          {members.map(name => <option key={name}>{name}</option>)}
+          {members.map(person => typeof person === "string" ? <option key={person}>{person}</option> : <option key={person.id} value={person.id}>{person.name}</option>)}
         </Select>
       </div>
       <div className="col-start-2 row-start-1 self-end sm:col-start-auto sm:row-start-auto"><DeleteIcon label="حذف المهمة" onClick={onDelete} /></div>
@@ -42,8 +42,8 @@ function TaskFields({ members, task, onChange, onDelete, dateField, children }: 
   </div>;
 }
 
-function ObjectiveEditor({ goal, index, members, dates, onChange, onDelete, confirmDelete }: {
-  goal: Objective; index: number; members: string[]; dates: string[];
+function ObjectiveEditor({ goal, index, members, owners, dates, onChange, onDelete, confirmDelete }: {
+  goal: Objective; index: number; owners?: PlanPerson[]; members: (string | PlanPerson)[]; dates: string[];
   onChange: (goal: Objective) => void; onDelete: () => void; confirmDelete: ConfirmDelete;
 }) {
   function updateTask(value: PlanTask) {
@@ -60,6 +60,10 @@ function ObjectiveEditor({ goal, index, members, dates, onChange, onDelete, conf
         <label className="grid min-w-0 grow gap-1 text-xs font-semibold text-slate-700">اسم الهدف {index + 1}
           <Input value={goal.title} onChange={event => onChange({ ...goal, title: event.target.value })} />
         </label>
+        {owners && <label className="grid min-w-0 grow gap-1 text-xs font-semibold text-slate-700">مسؤول الهدف
+          <Select value={goal.ownerId ?? ""} onChange={event => onChange({ ...goal, ownerId: event.target.value })}>
+            <option value="">اختر المسؤول</option>{owners.map(person => <option key={person.id} value={person.id}>{person.name}</option>)}
+          </Select></label>}
         <DeleteIcon label="حذف الهدف" onClick={onDelete} />
       </div>
       {goal.tasks.map(task => <TaskFields key={task.id} task={task} members={members} onChange={updateTask}
@@ -71,8 +75,8 @@ function ObjectiveEditor({ goal, index, members, dates, onChange, onDelete, conf
   </details>;
 }
 
-export function PlanEditor({ plan, members, onChange, confirmDelete }: {
-  plan: WeeklyPlan; members: string[]; onChange: (plan: WeeklyPlan) => void; confirmDelete: ConfirmDelete;
+export function PlanEditor({ plan, members, owners, onChange, confirmDelete }: {
+  plan: WeeklyPlan; owners?: PlanPerson[]; members: (string | PlanPerson)[]; onChange: (plan: WeeklyPlan) => void; confirmDelete: ConfirmDelete;
 }) {
   const dates = planDates(plan.start);
   function updateRoutine(updated: WeeklyPlan["routines"][number]) {
@@ -83,7 +87,7 @@ export function PlanEditor({ plan, members, onChange, confirmDelete }: {
       <Button variant="outline" size="sm" leadingIcon={<Plus size={15} />} onClick={() => onChange({
         ...plan, objectives: [...plan.objectives, { id: crypto.randomUUID(), title: "", tasks: [] }],
       })}>إضافة هدف</Button>}>
-      {plan.objectives.map((goal, index) => <ObjectiveEditor key={goal.id} goal={goal} index={index} dates={dates} members={members}
+      {plan.objectives.map((goal, index) => <ObjectiveEditor key={goal.id} goal={goal} index={index} dates={dates} members={members} owners={owners}
         onChange={value => onChange({ ...plan, objectives: plan.objectives.map(item => item.id === value.id ? value : item) })}
         confirmDelete={confirmDelete} onDelete={() => confirmDelete("حذف الهدف",
           goal.tasks.length ? "سيُحذف الهدف وجميع مهامه من المسودة." : "سيُحذف هذا الهدف من المسودة.",

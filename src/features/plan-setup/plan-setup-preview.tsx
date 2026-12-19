@@ -26,7 +26,7 @@ export function PlanSetupPreview() {
       </CardContent></Card>
     </main>;
   }
-  return <AppShell title="وضع الخطة">
+  return <AppShell title={management ? "خطط الأقسام" : "وضع الخطة"}>
     <WeeklyRegister key={role} management={management}
       onSwitch={() => switchView(management ? "department_supervisor" : "management")} />
   </AppShell>;

@@ -35,6 +35,10 @@ export type GoalApprovalEventTypeRow =
   | "rejected"
   | "withdrawn";
 export type AppNotificationTypeRow =
+  | "weekly_plan_submitted"
+  | "weekly_plan_resubmitted"
+  | "weekly_plan_returned"
+  | "weekly_plan_approved"
   | "goal_approval_submitted"
   | "goal_approval_resubmitted"
   | "goal_approved"
@@ -228,6 +232,7 @@ export type GoalApproverRow = {
 export type AppNotificationRow = {
   id: string;
   notification_type: AppNotificationTypeRow;
+  weekly_revision_id?: string | null;
   recipient_id: string;
   actor_id: string | null;
   goal_id: string | null;

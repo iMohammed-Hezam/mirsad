@@ -16,7 +16,7 @@ export function PendingSummary({ count, onOpen }: { count: number; onOpen: () =>
 }
 
 export function DepartmentOverview({ departments, plans, onOpen }: {
-  departments: Department[]; plans: WeeklyPlan[]; onOpen: (departmentId: string, filter: DepartmentFilter) => void;
+  departments: Pick<Department, "id" | "name">[]; plans: WeeklyPlan[]; onOpen: (departmentId: string, filter: DepartmentFilter) => void;
 }) {
   return <Card className="overflow-hidden">
     <h2 id="department-overview-heading" className="border-b border-slate-100 px-4 py-4 font-bold text-navy sm:px-5">خطط الأقسام</h2>

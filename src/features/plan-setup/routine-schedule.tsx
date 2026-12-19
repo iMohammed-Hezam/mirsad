@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Select } from "@/components/ui";
+import { Button, Select } from "@/components/ui";
 import { getWeekDayFromDate } from "@/lib/calculations";
 import { formatArabicDate } from "@/lib/date-utils";
 import { WEEK_DAY_LABELS } from "@/types";
@@ -50,7 +50,10 @@ export function RoutineScheduleFields({ task, dates, onChange }: {
     </div>
     {schedule.mode === "weekdays" && <fieldset>
       <legend className="mb-1 text-xs font-semibold text-slate-700">أيام التنفيذ</legend>
-      <div className="flex flex-wrap gap-2">{dates.map(date => {
+      <div className="flex flex-wrap gap-2">{schedule.days.filter(day => !dates.some(date => getWeekDayFromDate(date) === day)).map(day =>
+          <Button key={day} variant="outline" size="sm" onClick={() => onChange({...task,schedule:{mode:"weekdays",days:schedule.days.filter(d=>d!==day)}})}>
+            إزالة {WEEK_DAY_LABELS[day]} غير المتاح</Button>)}
+        {dates.map(date => {
         const day = getWeekDayFromDate(date);
         const checked = schedule.days.includes(day);
         return <label key={date} className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-navy">
