@@ -72,7 +72,7 @@ test("unnumbered drafts, named first submissions and stable public numbering thr
     assert.equal(draft.operational_week_number, 1);
     assert.equal(draft.display_name, draft.meeting_name ?? "مسودة اجتماع – الأسبوع 1");
     assert.equal(draft.meeting_name, meeting_name === "  مخصص  " ? "مخصص" : null);
-    assert.ok(matchesSearch(draft, draft.display_name));
+    assert.equal(matchesSearch(draft, draft.display_name), draft.meeting_name !== null);
     assert.ok(matchesSearch(draft, body.points[0].title));
     assert.equal(receipt.submission_no, 0);
     await assert.rejects(m.get(draft.id));

@@ -5,8 +5,8 @@ export type Status = "draft" | "pending" | "returned" | "approved";
 export const labels: Record<Status, string> = {
   draft: "مسودة", pending: "بانتظار الاعتماد", returned: "معاد للتعديل", approved: "معتمد",
 };
-export interface Department { id: string; name: string; supervisor: string }
-export interface Point { id: string; title: string; description: string }
+export interface Department { id: string; name: string; supervisor?: string; counts?: { total: number; pending: number; returned: number; approved: number }; currentWeekCount?: number }
+export interface Point { id: string; point_id?: string; title: string; description: string }
 export interface Copy { meeting_name?: string | null; date: string; points: Point[] }
 export interface Meeting extends Copy {
   id: string;
@@ -19,10 +19,16 @@ export interface Meeting extends Copy {
   operational_week_number: number;
   status: Status;
   version: number;
+  canEdit?: boolean;
+  submittedBy?: string;
   note?: string;
   comparison: MeetingComparison | null;
   approval?: { by: string; at: string };
 }
+export type MeetingCardRow = Pick<Meeting, "id" | "departmentId" | "status" | "kind" | "week" | "date" | "display_name" | "operational_week_number" | "canEdit"> & { pointCount: number };
+export interface ListFilters { departmentId: string; week?: string; date?: string; status?: Status; search?: string }
+export const pageSize = 25;
+export interface MeetingPageResult { rows: MeetingCardRow[]; nextOffset: number | null }
 export interface Context {
   role: Role;
   primaryDepartment: string | null;
@@ -37,32 +43,35 @@ export interface WriteReceipt {
 }
 export interface EditReceipt extends WriteReceipt {
   edit_version: number;
+  added_points?: Record<string, string>;
 }
 // The UI adapter orchestrates writes. Read methods return visible snapshots.
 export interface MeetingRepository {
+  readonly sessionSignal?: AbortSignal;
   context(): Promise<Context>;
-  departments(): Promise<Department[]>;
-  list(): Promise<Meeting[]>;
+  departments(week?: string): Promise<Department[]>;
+  page(filters: ListFilters, offset: number): Promise<MeetingPageResult>;
   get(id: string): Promise<Meeting>;
-  beginEdit(id: string): Promise<EditReceipt>;
-  create(week: string, copy: Copy, submit: boolean): Promise<EditReceipt>;
-  save(id: string, version: number, copy: Copy): Promise<EditReceipt>;
-  submit(id: string, version: number, copy: Copy): Promise<EditReceipt>;
-  review(id: string, version: number, decision: Review): Promise<WriteReceipt>;
+  beginEdit(id: string, version?: number): Promise<EditReceipt>;
+  create(week: string, copy: Copy, submit: boolean, intent?: object): Promise<EditReceipt>;
+  save(id: string, version: number, copy: Copy, intent?: object): Promise<EditReceipt>;
+  submit(id: string, version: number, copy: Copy, intent?: object): Promise<EditReceipt>;
+  review(id: string, version: number, decision: Review, intent?: object): Promise<WriteReceipt>;
   approved(id: string): Promise<Meeting>;
 }
 export class EditConflict extends Error {
-  constructor() { super("تغيّرت النسخة المحفوظة. بقيت تعديلاتك هنا ويمكنك حفظها كمسودة اجتماع مستقل."); }
+  meetingId?: string;
+  constructor(message = "تغيّرت النسخة المحفوظة. بقيت تعديلاتك هنا ويمكنك حفظها كمسودة اجتماع مستقل.") { super(message); }
 }
 // The adapter maps review_state "unsubmitted" to status "draft".
 export function isEditableWorkingCopy(meeting: Meeting) {
-  return meeting.kind === "working" && (meeting.status === "draft" || meeting.status === "returned");
+  return meeting.canEdit !== false && meeting.kind === "working" && (meeting.status === "draft" || meeting.status === "returned");
 }
 export class BeginEditConflict extends Error {
   constructor() { super("الاجتماع غير متاح لبدء نسخة تعديل جديدة."); }
 }
 
-export async function readMeetingDetails(repo: MeetingRepository, listed: Meeting) {
+export async function readMeetingDetails(repo: MeetingRepository, listed: Pick<Meeting, "id" | "status">) {
   if (listed.status === "approved") return repo.approved(listed.id);
   const latest = await repo.get(listed.id);
   return latest.status === "approved" ? repo.approved(listed.id) : latest;
@@ -73,9 +82,9 @@ export function createMeetingEditReader(repo: MeetingRepository, invalidateList:
   const opening = new Map<string, Promise<Meeting>>();
   async function read(id: string, stillRequested: () => boolean) {
     const latest = await repo.get(id);
-    if (latest.status !== "returned" || latest.kind !== "submitted" || !stillRequested()) return latest;
+    if (latest.status !== "returned" || latest.kind !== "submitted" || latest.canEdit === false || !stillRequested()) return latest;
     try {
-      await repo.beginEdit(id);
+      await repo.beginEdit(id, latest.version);
     } catch (error) {
       if (!(error instanceof BeginEditConflict)) throw error;
       invalidateList();
@@ -112,8 +121,8 @@ export function compare(previous: Copy, current: Copy) {
 }
 
 export function matchesSearch(meeting: Meeting, search: string) {
-  const query = search.trim().toLowerCase();
-  return !query || meeting.display_name.toLowerCase().includes(query) ||
+  const query = search.replace(/^ +| +$/g, "").toLowerCase();
+  return !query || !!meeting.meeting_name?.toLowerCase().includes(query) ||
     meeting.points.some(point => point.title.toLowerCase().includes(query) || point.description.toLowerCase().includes(query));
 }
 
@@ -123,3 +132,12 @@ export interface MeetingComparison {
   date: { before: string; after: string } | null;
   points: { kind: "added" | "modified" | "deleted"; point: Point; old?: Point }[];
 }
+
+export class TransportFailure extends Error {
+  retry?: () => Promise<WriteReceipt>;
+  constructor(message = "تعذّر تأكيد وصول الطلب. أعد المحاولة لاستكمال العملية نفسها.") { super(message); }
+}
+export class ReviewConflict extends Error {}
+// Denial or gateway failure can precede the database receipt lookup.
+export class ReceiptUnavailable extends Error {}
+export class RequestKeyConflict extends Error {}

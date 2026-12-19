@@ -1,6 +1,6 @@
 import { getMonthWeekPeriod } from "@/lib/calculations";
 import { departments, nextOrdinal, seed, type StoredMeeting } from "./fixtures";
-import { BeginEditConflict, compare, EditConflict, type MeetingComparison, type NameSnapshot, type Context, type Copy, type Meeting, type MeetingRepository, type Role } from "./model";
+import { BeginEditConflict, compare, EditConflict, matchesSearch, pageSize, type MeetingComparison, type NameSnapshot, type Context, type Copy, type Meeting, type MeetingRepository, type Role } from "./model";
 
 const ordinalWords = ["الأول", "الثاني", "الثالث", "الرابع", "الخامس", "السادس", "السابع", "الثامن", "التاسع", "العاشر"];
 // PostgreSQL meeting_name_normalize trims the Unicode White_Space set at both ends.
@@ -48,7 +48,7 @@ export function createMockWorkspace(today = new Intl.DateTimeFormat("en-CA", {
   const week = getMonthWeekPeriod(today).startDate;
   let rows = seed(today);
   let fail = false;
-  function forRole(role: Role): MeetingRepository {
+  function forRole(role: Role): MeetingRepository & { list(): Promise<Meeting[]> } {
     const primaryDepartment = role === "supervisor" ? "print" : null;
     const allowed = departments.filter(d => role === "management" || d.id === primaryDepartment);
     const visible = (row: StoredMeeting) => allowed.some(d => d.id === row.departmentId) &&
@@ -92,7 +92,23 @@ export function createMockWorkspace(today = new Intl.DateTimeFormat("en-CA", {
     }
     return {
       async context(): Promise<Context> { return { role, primaryDepartment, today, week }; },
-      async departments() { return structuredClone(allowed); },
+      async departments(currentWeek) {
+        if (fail) { fail = false; throw new Error("تعذر تحميل الاجتماعات التجريبية."); }
+        return allowed.map(d => {
+          const group = rows.filter(row => visible(row) && row.departmentId === d.id);
+          return { ...d, currentWeekCount: group.filter(row => row.week === currentWeek).length,
+            counts: { total: group.length, pending: group.filter(r => r.status === "pending").length,
+              approved: group.filter(r => r.status === "approved").length, returned: group.filter(r => r.status === "returned").length } };
+        });
+      },
+      async page(filter, offset) {
+        const all = rows.filter(visible).map(view).filter(m => m.departmentId === filter.departmentId &&
+          (!filter.week || m.week === filter.week) && (!filter.date || m.date === filter.date) &&
+          (!filter.status || m.status === filter.status) && matchesSearch(m, filter.search ?? ""))
+          .sort((a, b) => b.week.localeCompare(a.week));
+        return { rows: all.slice(offset, offset + pageSize).map(m => ({ ...m, pointCount: m.points.length })),
+          nextOffset: all.length > offset + pageSize ? offset + pageSize : null };
+      },
       async list() {
         if (fail) { fail = false; throw new Error("تعذر تحميل الاجتماعات التجريبية."); }
         return rows.filter(visible).map(view);

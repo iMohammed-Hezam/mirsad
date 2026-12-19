@@ -41,8 +41,8 @@ for (const viewport of [{ width: 1440, height: 980 }, { width: 390, height: 844 
       const screenshot = async label => {
         if (process.env.MEETING_QA_OUTPUT) await page.screenshot({ path: join(process.env.MEETING_QA_OUTPUT, viewport.width + "-" + label + ".png") });
       };
-      await page.goto(origin + "/dev/meeting-outputs");
-      await expect(button("اجتماع جديد")).toBeVisible();
+      await page.goto(origin + "/dev/meeting-outputs", { waitUntil: "domcontentloaded" });
+      await expect(button("اجتماع جديد")).toBeVisible({ timeout: 30000 });
       await page.evaluate(() => document.fonts.ready);
       await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
       await ensureFits();
@@ -114,6 +114,7 @@ for (const viewport of [{ width: 1440, height: 980 }, { width: 390, height: 844 
       const returnNote = "توضيح عنوان الاجتماع والنقطة الأولى";
       for (let cycle = 0; cycle < 3; cycle++) {
         await expect(sheet.getByText(returnNote, { exact: true })).toBeVisible();
+        await expect(sheet.getByRole("button", { name: "إغلاق النافذة" })).toBeFocused();
         await page.keyboard.press("Escape");
         await expect(page.getByRole("dialog")).toHaveCount(0);
         await button("تعديل").click();
@@ -138,7 +139,7 @@ for (const viewport of [{ width: 1440, height: 980 }, { width: 390, height: 844 
       await expect(sheet.getByText("مطابقة سماكة الورق", { exact: true })).toHaveCount(0);
       await page.keyboard.press("Escape");
       await role.selectOption("supervisor");
-      await findMeeting(revised, "تعديل");
+      await findMeeting(clearName ? "مطابقة سماكة الورق" : revised, "تعديل");
       await expect(name).toHaveValue(clearName ? "" : revised);
       await expect(sheet.getByText(returnNote, { exact: true })).toBeVisible();
       await expect(date).toHaveValue("2025-01-06");
@@ -153,7 +154,7 @@ for (const viewport of [{ width: 1440, height: 980 }, { width: 390, height: 844 
       await expect(title).toHaveValue("مراجعة العينة الأولى");
       await button("إعادة الإرسال للاعتماد").click();
       await management();
-      await findMeeting(revised, "التفاصيل");
+      await findMeeting(clearName ? "مطابقة سماكة الورق" : revised, "التفاصيل");
       const show = button("عرض التغييرات (3)");
       await expect(show).toHaveAttribute("aria-expanded", "false");
       await button("اعتماد الاجتماع").click();

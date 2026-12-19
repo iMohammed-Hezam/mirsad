@@ -1,19 +1,19 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Archive, CalendarDays, ChevronLeft, ListOrdered, Search, SlidersHorizontal } from "lucide-react";
 import { Badge, Button, Card, EmptyState, FormField, Input, Modal, Select } from "@/components/ui";
-import { labels, matchesSearch, weeksFor, type Context, type Meeting, type Status } from "@/data/meeting-outputs/model";
+import { labels, weeksFor, type Context, type MeetingCardRow, type MeetingPageResult, type MeetingRepository, type Status } from "@/data/meeting-outputs/model";
 import { formatAnnualWeekLabel, formatArabicDate } from "@/lib/date-utils";
 import { getMonthWeekPeriod } from "@/lib/calculations";
 import { StateBadge } from "./meeting-details";
 
-export function StatusSummary({ rows }: { rows: Meeting[] }) {
+export function StatusSummary({ rows }: { rows: MeetingCardRow[] }) {
   return <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">{(Object.keys(labels) as Status[]).map(status => {
     const count = rows.filter(m => m.status === status).length;
     return count ? <span key={status}>{labels[status]} · {count}</span> : null;
   })}</div>;
 }
-function MeetingCard({ meeting, editable, open }: { meeting: Meeting; editable: boolean; open(edit: boolean): void }) {
-  const count = meeting.points.length;
+function MeetingCard({ meeting, editable, open }: { meeting: MeetingCardRow; editable: boolean; open(edit: boolean): void }) {
+  const count = meeting.pointCount;
   const points = count === 1 ? "نقطة واحدة" : count === 2 ? "نقطتان" : count + (count < 11 ? " نقاط" : " نقطة");
   return <Card className="overflow-hidden px-4 py-2.5">
     <h3 className="break-words font-bold leading-6 text-navy">{meeting.display_name}</h3>
@@ -28,7 +28,11 @@ function MeetingCard({ meeting, editable, open }: { meeting: Meeting; editable: 
     </div>
   </Card>;
 }
-export function MeetingList({ rows, context, onOpen, onCloseArchive }: { rows: Meeting[]; context: Context; onCloseArchive(): void; onOpen(m: Meeting, edit: boolean): void }) {
+interface ListProps {
+  context: Context; repo: MeetingRepository; departmentId: string; revision: number;
+  onCloseArchive(): void; onOpen(m: MeetingCardRow, edit: boolean): void;
+}
+export function MeetingList({ repo, departmentId, revision, context, onOpen, onCloseArchive }: ListProps) {
   const [search, setSearch] = useState("");
   const [week, setWeek] = useState("");
   const [status, setStatus] = useState("");
@@ -37,12 +41,42 @@ export function MeetingList({ rows, context, onOpen, onCloseArchive }: { rows: M
   const [archive, setArchive] = useState("");
   const active = !!(week || status || date || search);
   const reset = () => { setWeek(""); setStatus(""); setDate(""); setSearch(""); };
-  const filtered = rows.filter(m => (!status || m.status === status) && (!week || m.week === week) && (!date || m.date === date) &&
-    matchesSearch(m, search));
+  const [offset, setOffset] = useState(0);
+  const [retry, setRetry] = useState(0);
+  const query = JSON.stringify([departmentId, week, date, status, search, revision]);
+  const [stored, setStored] = useState<{ query: string; page: MeetingPageResult } | null>(null);
+  const [failure, setFailure] = useState("");
+  const moreBusy = useRef(false);
+  const [requestedQuery, setRequestedQuery] = useState(query);
+  if (query !== requestedQuery) {
+    setRequestedQuery(query); setOffset(0); setStored(null); setFailure("");
+  }
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      repo.page({ departmentId, week, date, status: status as Status || undefined, search }, offset).then(page => {
+        if (!active) return;
+        setStored(last => {
+          const all = offset && last?.query === query ? [...last.page.rows, ...page.rows] : page.rows;
+          const rows = [...new Map(all.map(row => [row.id, row])).values()];
+          return { query, page: { ...page, rows } };
+        });
+        setFailure(""); moreBusy.current = false;
+      }).catch(error => {
+        if (active) { setFailure(error instanceof Error ? error.message : "تعذر تحميل الاجتماعات."); moreBusy.current = false; }
+      });
+    }, search && !offset ? 140 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [repo, query, departmentId, week, date, status, search, offset, retry]);
+  const page = stored?.query === query ? stored.page : null;
+  const filtered = page?.rows ?? [];
+  const more = page?.nextOffset != null && <Button variant="outline" onClick={() => {
+    if (!moreBusy.current) { moreBusy.current = true; setOffset(page.nextOffset!); }
+  }}>تحميل المزيد من الاجتماعات</Button>;
   const current = filtered.filter(m => m.week === context.week);
-  const previous = [...new Set(filtered.map(m => m.week).filter(w => w < context.week))].sort().reverse();
-  const card = (m: Meeting) => <MeetingCard key={m.id} meeting={m}
-    editable={context.role === "supervisor" && (m.status === "draft" || m.status === "returned")} open={edit => onOpen(m, edit)}/>;
+  const previous = [...new Set(filtered.map(m => m.week).filter(w => w !== context.week))].sort().reverse();
+  const card = (m: MeetingCardRow) => <MeetingCard key={m.id} meeting={m}
+    editable={m.canEdit !== false && context.role === "supervisor" && (m.status === "draft" || m.status === "returned")} open={edit => onOpen(m, edit)}/>;
   return <div className="space-y-6">
     <Card className="space-y-3 p-3 sm:p-4"><div className="flex flex-wrap items-center gap-2">
       <div className="min-w-36 flex-1"><Input aria-label="بحث في الاجتماعات والنقاط" placeholder="ابحث باسم الاجتماع أو في نقاطه" value={search}
@@ -56,29 +90,31 @@ export function MeetingList({ rows, context, onOpen, onCloseArchive }: { rows: M
       <FormField label="حالة الاعتماد" htmlFor="filter-state"><Select id="filter-state" value={status} onChange={e => setStatus(e.target.value)}>
         <option value="">كل الحالات</option>{Object.entries(labels).filter(([k]) => context.role === "supervisor" || k !== "draft").map(([k,v]) => <option key={k} value={k}>{v}</option>)}</Select></FormField>
     </div>}</Card>
-    {!filtered.length && active ? <EmptyState title="لا توجد نتائج مطابقة" description="جرّب تغيير البحث أو عوامل التصفية." action={<Button variant="outline" onClick={reset}>مسح التصفية</Button>}/> :
+    {failure ? <EmptyState title="تعذر تحميل الاجتماعات" description={failure} action={<Button onClick={() => { setFailure(""); setRetry(n => n + 1); }}>إعادة المحاولة</Button>}/> :
+      !page ? <p role="status">جارٍ تحميل الاجتماعات…</p> : !filtered.length && active ? <EmptyState title="لا توجد نتائج مطابقة" description="جرّب تغيير البحث أو عوامل التصفية." action={<Button variant="outline" onClick={reset}>مسح التصفية</Button>}/> :
     <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
       {(!week || week === context.week) && <section className="min-w-0 space-y-3">
         <div className="rounded-2xl bg-navy px-5 py-3 text-white"><div className="flex items-center gap-3"><CalendarDays size={22}/><h2 className="text-lg font-bold">اجتماعات الأسبوع الحالي</h2></div>
           <p className="mt-1 text-sm text-white/80">{formatAnnualWeekLabel(getMonthWeekPeriod(context.week))}</p></div>
-        {current.length ? current.map(card) : <EmptyState compact title="لا توجد اجتماعات لهذا الأسبوع" description=""/>}
+        {current.length ? current.map(card) : <EmptyState compact title={more ? "تابع تحميل النتائج لعرض بقية الاجتماعات" : "لا توجد اجتماعات لهذا الأسبوع"} description=""/>}
       </section>}
       {(!week || week !== context.week) && <section className="min-w-0"><Card className="p-4">
-        <h2 className="mb-3 flex items-center gap-2 font-bold text-navy"><Archive size={18}/>الأسابيع السابقة</h2>
+        <h2 className="mb-3 flex items-center gap-2 font-bold text-navy"><Archive size={18}/>{previous.some(w => w > context.week) ? "الأسابيع الأخرى" : "الأسابيع السابقة"}</h2>
         {previous.map(w => {
           const group = filtered.filter(m => m.week === w);
           const period = getMonthWeekPeriod(w);
           return <button key={w} type="button" className="focus-ring w-full space-y-2 rounded-xl border-t border-slate-100 p-3 text-start hover:bg-slate-50" onClick={() => setArchive(w)}>
-            <span className="flex items-center justify-between gap-2 font-bold text-navy">الأسبوع {period.weekNumber}<ChevronLeft size={16}/></span>
+            <span className="flex items-center justify-between gap-2 font-bold text-navy">الأسبوع {group[0].operational_week_number}<ChevronLeft size={16}/></span>
             <span className="block text-xs text-slate-600">{formatArabicDate(w,"d MMMM")} – {formatArabicDate(period.endDate)}</span>
-            <Badge variant="outline">{group.length === 1 ? "اجتماع واحد" : group.length === 2 ? "اجتماعان" : group.length + (group.length < 11 ? " اجتماعات" : " اجتماع")}</Badge><StatusSummary rows={group}/>
+            {more && filtered.at(-1)?.week === w ? <span>اجتماعات الأسبوع · نتائج جزئية</span> : <><Badge variant="outline">{group.length === 1 ? "اجتماع واحد" : group.length === 2 ? "اجتماعان" : group.length + (group.length < 11 ? " اجتماعات" : " اجتماع")}</Badge><StatusSummary rows={group}/></>}
           </button>;
         })}
-        {!previous.length && <p className="text-sm text-slate-500">لا توجد اجتماعات سابقة.</p>}
+        {!previous.length && !more && <p className="text-sm text-slate-500">لا توجد اجتماعات سابقة.</p>}
       </Card></section>}
     </div>}
+    {more}
     {archive && <Modal open placement="bottom" title={formatAnnualWeekLabel(getMonthWeekPeriod(archive))} onOpenChange={() => { onCloseArchive(); setArchive(""); }}>
-      <div className="space-y-3">{filtered.filter(m => m.week === archive).map(card)}</div>
+      <div className="space-y-3">{filtered.filter(m => m.week === archive).map(card)}{filtered.at(-1)?.week === archive && more}{failure && <button onClick={() => setRetry(n => n + 1)}>إعادة المحاولة</button>}</div>
     </Modal>}
   </div>;
 }
