@@ -98,6 +98,7 @@ import {
 } from "./snapshot";
 import {
   loadSupabaseDashboardCore,
+  loadSupabaseSupervisorOperationalDashboard,
   type DashboardCoreContext,
   type DashboardCoreRole,
   type DashboardCoreSnapshot,
@@ -623,6 +624,25 @@ export class SupabaseDataAdapter {
         new SupabaseValidationError(
           "load-dashboard-core",
           "هوية المستخدم لا تطابق دور لوحة البداية.",
+        ),
+    });
+  }
+
+  async loadSupervisorOperationalDashboard(
+    context: DashboardCoreContext,
+  ): Promise<DashboardCoreSnapshot> {
+    return loadSupabaseSupervisorOperationalDashboard({
+      client: this.client,
+      role: "department_supervisor",
+      context,
+      requireData,
+      membershipData,
+      dateAtLocalNoon,
+      mapSupportAccessSession,
+      createRoleMismatchError: () =>
+        new SupabaseValidationError(
+          "load-supervisor-operational-dashboard",
+          "هوية المستخدم لا تطابق دور لوحة القسم.",
         ),
     });
   }

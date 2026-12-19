@@ -12,6 +12,7 @@ import {
   getMonthWeekPeriod,
   recalculateStoreMetrics,
 } from "@/lib/calculations";
+import { logRuntimeDiagnostic } from "@/lib/runtime-diagnostics";
 import {
   AuthorizationError,
   assertPermission,
@@ -221,6 +222,8 @@ interface DashboardCoreLoadState {
   userId: string | null;
   role: DashboardCoreRole | null;
   error: string | null;
+  operationalStatus: "idle" | "pending" | "ready" | "error";
+  operationalError: string | null;
   secondaryStatus: "idle" | "pending" | "ready" | "error";
   secondaryError: string | null;
 }
@@ -237,6 +240,8 @@ const EMPTY_DASHBOARD_CORE_LOAD_STATE: DashboardCoreLoadState = {
   userId: null,
   role: null,
   error: null,
+  operationalStatus: "idle",
+  operationalError: null,
   secondaryStatus: "idle",
   secondaryError: null,
 };
@@ -659,6 +664,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const notificationLoadRef = useRef<NotificationLoadState>(EMPTY_NOTIFICATION_LOAD_STATE);
   const loadSequence = useRef(0);
   const dashboardCoreSequence = useRef(0);
+  const supervisorOperationalSequence = useRef(0);
+  const supervisorCoreMetricSequence = useRef(0);
   const notificationLoadSequence = useRef(0);
   const notificationRealtimeGeneration = useRef(0);
   const legacySnapshotMetricSequence = useRef(0);
@@ -915,6 +922,8 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         userId: user.id,
         role: isDashboardCoreRole(user.role) ? user.role : null,
         error: adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل",
+        operationalStatus: "idle",
+        operationalError: null,
         secondaryStatus: "idle",
         secondaryError: null,
       });
@@ -923,12 +932,26 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     if (!isDashboardCoreRole(user.role)) return;
 
     const sequence = ++dashboardCoreSequence.current;
+    const metricId = user.role === "department_supervisor"
+      ? ++supervisorCoreMetricSequence.current
+      : 0;
+    const startedAt = performance.now();
+    if (metricId) {
+      logRuntimeDiagnostic("[supervisor-bootstrap]", {
+        metricId,
+        event: "start",
+        durationMs: 0,
+        success: true,
+      });
+    }
     setDashboardCore(null);
     setDashboardCoreLoad({
       status: "pending",
       userId: user.id,
       role: user.role,
       error: null,
+      operationalStatus: "idle",
+      operationalError: null,
       secondaryStatus: "idle",
       secondaryError: null,
     });
@@ -941,8 +964,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         userId: user.id,
         role: user.role,
         error: null,
+        operationalStatus:
+          user.role === "department_supervisor" ? "idle" : "ready",
+        operationalError: null,
         secondaryStatus:
-          user.role === "management" || user.role === "department_supervisor"
+          user.role === "management"
             ? "pending"
             : isOperationalDashboardCoreRole(user.role)
               ? "ready"
@@ -950,8 +976,17 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         secondaryError: null,
       });
       setOperationError(null);
-      if (user.role === "management" || user.role === "department_supervisor") {
+      if (user.role === "management") {
         void loadDashboardSecondary(next, sequence);
+      }
+      if (metricId) {
+        logRuntimeDiagnostic("[supervisor-bootstrap]", {
+          metricId,
+          event: "finish",
+          durationMs: Math.round(performance.now() - startedAt),
+          rowCount: next.users.length + next.departments.length,
+          success: true,
+        });
       }
     } catch (error) {
       if (sequence !== dashboardCoreSequence.current) return;
@@ -961,16 +996,112 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         userId: user.id,
         role: user.role,
         error: errorMessage(error),
+        operationalStatus: "idle",
+        operationalError: null,
         secondaryStatus: "idle",
         secondaryError: null,
       });
+      if (metricId) {
+        logRuntimeDiagnostic("[supervisor-bootstrap]", {
+          metricId,
+          event: "finish",
+          durationMs: Math.round(performance.now() - startedAt),
+          rowCount: 0,
+          success: false,
+          errorCode: safeErrorCode(error),
+        });
+      }
     }
   }, [adapter, adapterResult.error, loadDashboardSecondary]);
+
+  const loadSupervisorOperationalData = useCallback(async (
+    user: User,
+  ): Promise<void> => {
+    if (!adapter || user.role !== "department_supervisor") return;
+    const sequence = ++supervisorOperationalSequence.current;
+    const coreSequence = dashboardCoreSequence.current;
+    const metricId = ++supervisorCoreMetricSequence.current;
+    const startedAt = performance.now();
+    logRuntimeDiagnostic("[supervisor-operational]", {
+      metricId,
+      event: "start",
+      durationMs: 0,
+      success: true,
+    });
+    setDashboardCoreLoad((current) =>
+      current.status === "ready" &&
+      current.userId === user.id &&
+      current.role === user.role
+        ? {
+            ...current,
+            operationalStatus: "pending",
+            operationalError: null,
+            secondaryStatus: "idle",
+            secondaryError: null,
+          }
+        : current,
+    );
+    try {
+      const next = await adapter.loadSupervisorOperationalDashboard({
+        currentUser: user,
+      });
+      if (
+        sequence !== supervisorOperationalSequence.current ||
+        coreSequence !== dashboardCoreSequence.current ||
+        authUserRef.current?.id !== user.id
+      ) return;
+      setDashboardCore(next);
+      setDashboardCoreLoad((current) =>
+        current.userId === user.id && current.role === user.role
+          ? {
+              ...current,
+              operationalStatus: "ready",
+              operationalError: null,
+              secondaryStatus: "pending",
+              secondaryError: null,
+            }
+          : current,
+      );
+      void loadDashboardSecondary(next, coreSequence);
+      logRuntimeDiagnostic("[supervisor-operational]", {
+        metricId,
+        event: "finish",
+        durationMs: Math.round(performance.now() - startedAt),
+        rowCount: next.tasks.length + next.goals.length + next.users.length,
+        success: true,
+      });
+    } catch (error) {
+      if (
+        sequence !== supervisorOperationalSequence.current ||
+        coreSequence !== dashboardCoreSequence.current
+      ) return;
+      setDashboardCoreLoad((current) =>
+        current.userId === user.id && current.role === user.role
+          ? {
+              ...current,
+              operationalStatus: "error",
+              operationalError: errorMessage(error),
+              secondaryStatus: "idle",
+              secondaryError: null,
+            }
+          : current,
+      );
+      logRuntimeDiagnostic("[supervisor-operational]", {
+        metricId,
+        event: "finish",
+        durationMs: Math.round(performance.now() - startedAt),
+        rowCount: 0,
+        success: false,
+        errorCode: safeErrorCode(error),
+      });
+    }
+  }, [adapter, loadDashboardSecondary]);
 
   useEffect(() => {
     const authUser = authUserRef.current;
     if (!authUser || !isDashboardCoreRole(authUser.role)) {
       dashboardCoreSequence.current += 1;
+      supervisorOperationalSequence.current += 1;
       queueMicrotask(() => {
         setDashboardCore(null);
         setDashboardCoreLoad(EMPTY_DASHBOARD_CORE_LOAD_STATE);
@@ -984,8 +1115,32 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     return () => {
       window.clearTimeout(timer);
       dashboardCoreSequence.current += 1;
+      supervisorOperationalSequence.current += 1;
     };
   }, [authUserId, authUserRole, loadDashboardCore]);
+
+  useEffect(() => {
+    const authUser = authUserRef.current;
+    if (
+      pathname !== "/department" ||
+      authUser?.role !== "department_supervisor" ||
+      dashboardCoreLoad.status !== "ready" ||
+      dashboardCoreLoad.userId !== authUser.id ||
+      dashboardCoreLoad.operationalStatus !== "idle"
+    ) return;
+    const timer = window.setTimeout(() => {
+      void loadSupervisorOperationalData(authUser);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUserId,
+    authUserRole,
+    dashboardCoreLoad.operationalStatus,
+    dashboardCoreLoad.status,
+    dashboardCoreLoad.userId,
+    loadSupervisorOperationalData,
+    pathname,
+  ]);
 
   const exactTargetedTaskListRoute = isExactTargetedTaskListRoute(pathname);
   const directTargetedTaskDetailRoute = isDirectTargetedTaskDetailRoute(pathname);
@@ -1006,6 +1161,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       !isDashboardCoreRole(authUser.role) ||
       dashboardCoreLoad.status !== "ready" ||
       dashboardCoreLoad.userId !== authUser.id ||
+      (authUser.role === "department_supervisor" && pathname === "/department") ||
       suppressLegacyTaskSnapshot
     ) return;
 
@@ -1022,6 +1178,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     authUserRole,
     dashboardCoreLoad.status,
     dashboardCoreLoad.userId,
+    pathname,
     suppressLegacyTaskSnapshot,
     refreshSnapshot,
   ]);
@@ -1472,6 +1629,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   async function logout(): Promise<void> {
     dashboardCoreSequence.current += 1;
+    supervisorOperationalSequence.current += 1;
     notificationLoadSequence.current += 1;
     setDashboardCore(null);
     setDashboardCoreLoad(EMPTY_DASHBOARD_CORE_LOAD_STATE);
@@ -2387,6 +2545,12 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
       );
     }
   }, [currentDashboardCore, loadDashboardSecondary]);
+  const retrySupervisorOperational = useCallback(() => {
+    const user = authUserRef.current;
+    if (user?.role === "department_supervisor") {
+      void loadSupervisorOperationalData(user);
+    }
+  }, [loadSupervisorOperationalData]);
   const retryNotifications = useCallback(() => {
     const userId = authUserRef.current?.id;
     if (userId) void loadNotificationsForUser(userId);
@@ -2397,14 +2561,18 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     userId: dashboardCoreLoad.userId,
     role: dashboardCoreLoad.role,
     error: dashboardCoreLoad.error,
+    operationalStatus: dashboardCoreLoad.operationalStatus,
+    operationalError: dashboardCoreLoad.operationalError,
     secondaryStatus: dashboardCoreLoad.secondaryStatus,
     secondaryError: dashboardCoreLoad.secondaryError,
     retry: retryDashboardCore,
+    retryOperational: retrySupervisorOperational,
     retrySecondary: retryDashboardSecondary,
   }), [
     authUserRole,
     dashboardCoreLoad,
     retryDashboardCore,
+    retrySupervisorOperational,
     retryDashboardSecondary,
   ]);
   const isLoading = loadingState.initialLoading;

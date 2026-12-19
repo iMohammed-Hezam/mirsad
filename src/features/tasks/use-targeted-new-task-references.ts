@@ -119,6 +119,8 @@ export function useTargetedNewTaskReferences({
   departmentId,
   executingDepartmentId,
   includeWorkspaceReferences,
+  includeGoals = includeWorkspaceReferences,
+  includeAssignees = includeWorkspaceReferences,
   preferredGoalId,
   preservePreferredGoal = false,
   preservedAssigneeIds,
@@ -127,6 +129,8 @@ export function useTargetedNewTaskReferences({
   departmentId: string;
   executingDepartmentId?: string;
   includeWorkspaceReferences: boolean;
+  includeGoals?: boolean;
+  includeAssignees?: boolean;
   preferredGoalId?: string;
   preservePreferredGoal?: boolean;
   preservedAssigneeIds?: readonly string[];
@@ -152,11 +156,12 @@ export function useTargetedNewTaskReferences({
     if (dataMode !== "mock") return null;
     return new SessionIsolatedNewTaskReferenceRepository(
       createMockNewTaskReferenceRepository({
+        departments: allDepartments,
         goals: allGoals,
         users: allUsers,
       }),
     );
-  }, [allGoals, allUsers, dataMode]);
+  }, [allDepartments, allGoals, allUsers, dataMode]);
   const repository = supabaseRepository ?? mockRepository;
 
   const identity = useMemo(() => currentUser
@@ -185,13 +190,18 @@ export function useTargetedNewTaskReferences({
     .sort()
     .join(",");
 
-  const reloadCoreDepartments = useCallback(() => undefined, []);
-  const departments = useMemo<NewTaskReferenceSection<Department[]>>(() => ({
-    status: enabled ? "loaded" : "idle",
-    data: enabled ? allDepartments : null,
-    error: null,
-    reload: reloadCoreDepartments,
-  }), [allDepartments, enabled, reloadCoreDepartments]);
+  const loadDepartments = useCallback(
+    () => repository?.listDepartments() ?? Promise.reject(
+      new Error("تعذر تجهيز قارئ أقسام نموذج المهمة."),
+    ),
+    [repository],
+  );
+  const departments = useReferenceSection<Department>({
+    enabled,
+    queryKey: `${identityKey}:departments`,
+    operation: "departments",
+    load: loadDepartments,
+  });
 
   const loadGoals = useCallback(
     () => repository?.listEligibleGoals(
@@ -204,7 +214,7 @@ export function useTargetedNewTaskReferences({
     [departmentId, preferredGoalId, preservePreferredGoal, repository],
   );
   const goals = useReferenceSection<Goal>({
-    enabled: enabled && includeWorkspaceReferences && Boolean(departmentId),
+    enabled: enabled && includeGoals && Boolean(departmentId),
     queryKey: `${identityKey}:goals:${departmentId}:${preferredGoalId ?? "none"}:${preservePreferredGoal ? "preserve" : "eligible"}`,
     operation: "goals",
     load: loadGoals,
@@ -222,7 +232,7 @@ export function useTargetedNewTaskReferences({
     [primaryAssigneeQuery, repository],
   );
   const assignees = useReferenceSection<User>({
-    enabled: enabled && includeWorkspaceReferences && Boolean(departmentId),
+    enabled: enabled && includeAssignees && Boolean(departmentId),
     queryKey: `${identityKey}:assignees:${assigneeScope}:${departmentId}:${primaryAssigneeQuery.preservedProfileIds?.join(",") ?? "none"}`,
     operation: "assignees",
     load: loadAssignees,

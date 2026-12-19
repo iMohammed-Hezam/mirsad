@@ -35,6 +35,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useData } from "@/data/providers/data-provider";
 import {
   getDashboardContentGate,
+  getWorkspaceRestorationContentGate,
   useDashboardCoreState,
 } from "@/data/providers/dashboard-core-state";
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
@@ -324,17 +325,34 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
         fullSnapshotError: dataError,
       })
     : null;
+  const restorationContentGate = getWorkspaceRestorationContentGate(
+    contentGate,
+    dashboardCoreState,
+  );
   const restorationPhase = getWorkspaceRestorationPhase({
     active: sessionRestoreActive,
     authLoading: initialLoading,
     isAuthenticated,
     currentUserId: currentUser?.id ?? null,
-    contentGate,
+    contentGate: restorationContentGate,
   });
 
   if (sessionRestoreActive && restorationPhase === "ready") {
     setSessionRestoreActive(false);
   }
+
+  const retryContentGate = () => {
+    if (contentGate?.source === "supervisor-bootstrap") {
+      dashboardCoreState.retry();
+    } else if (contentGate?.source === "operational-dashboard") {
+      dashboardCoreState.retryOperational();
+    } else if (contentGate?.source === "dashboard-core") {
+      dashboardCoreState.retry();
+    } else {
+      window.location.reload();
+    }
+  };
+  const dashboardContentSource = contentGate?.source !== "full-snapshot";
 
   useEffect(() => {
     if (!notificationOpen && !userOpen) return;
@@ -369,11 +387,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
       <WorkspaceRestorationScreen
         failed={restorationPhase === "restore-error"}
         onRetry={() => {
-          if (contentGate?.source === "dashboard-core") {
-            dashboardCoreState.retry();
-          } else {
-            window.location.reload();
-          }
+          retryContentGate();
         }}
         systemName={systemName}
       />
@@ -418,7 +432,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
       : currentUser.role === "management"
         ? [...mainNav, deletionAuditNav]
         : mainNav;
-  const visibleMainNav = fullSnapshotReady && canApproveGoals(currentUser, settings)
+  const visibleMainNav = canApproveGoals(currentUser, settings)
     ? roleMainNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
     : roleMainNav;
   const navigationWithTaskApprovals = (currentUser.role === "super_admin" && Boolean(activeSupportSession)) || currentUser.role === "department_supervisor"
@@ -721,7 +735,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
                 <Database className="h-5 w-5" />
               </span>
               <h1 className="mt-4 text-lg font-black text-[#123F5D]">
-                {contentGate.source === "dashboard-core"
+                {dashboardContentSource
                   ? "تعذر تحميل بيانات لوحة البداية"
                   : "تعذر تحميل بيانات مساحة العمل"}
               </h1>
@@ -731,11 +745,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
               <button
                 className="focus-ring mt-5 rounded-xl bg-[#123F5D] px-5 py-2.5 text-xs font-black text-white hover:bg-[#0d334d]"
                 onClick={() => {
-                  if (contentGate.source === "dashboard-core") {
-                    dashboardCoreState.retry();
-                  } else {
-                    window.location.reload();
-                  }
+                  retryContentGate();
                 }}
                 type="button"
               >
@@ -745,14 +755,14 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
           ) : (
             <div
               aria-label={
-                contentGate.source === "dashboard-core"
+                dashboardContentSource
                   ? dashboardCoreLoadingLabel
                   : "جارٍ تحميل بيانات مساحة العمل"
               }
               className="animate-pulse space-y-5"
             >
               <div className="h-24 rounded-2xl border border-slate-100 bg-white shadow-sm" />
-              {contentGate.source === "dashboard-core" ? (
+              {dashboardContentSource ? (
                 <p className="text-center text-xs font-bold text-slate-400">
                   {dashboardCoreLoadingLabel}...
                 </p>

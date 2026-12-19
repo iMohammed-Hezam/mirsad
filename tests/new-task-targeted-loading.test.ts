@@ -118,10 +118,10 @@ test("provider suppression includes both new and exact edit routes", () => {
   assert.match(providerSource, /window\.setInterval\(refreshInBackground, 30_000\)/);
 });
 
-test("new task references reuse Core departments and never query Tasks", () => {
+test("new task references load departments directly and never query Tasks", () => {
   assert.doesNotMatch(repositorySource, /\.from\("tasks"\)|\.from\("task_assignees"\)/);
-  assert.doesNotMatch(repositorySource, /\.from\("departments"\)/);
-  assert.match(hookSource, /data: enabled \? allDepartments : null/);
+  assert.match(repositorySource, /\.from\("departments"\)[\s\S]*?\.order\("display_order"\)/);
+  assert.match(hookSource, /repository\?\.listDepartments\(\)/);
   assert.match(repositorySource, /\.from\("goals"\)[\s\S]*?\.eq\("department_id", safeDepartmentId\)/);
   assert.match(repositorySource, /\.eq\("approval_status", "approved"\)/);
   assert.match(repositorySource, /\.is\("deleted_at", null\)/);
@@ -198,6 +198,7 @@ test("session coordinator deduplicates identical reads and resets on identity ch
     resolveGoals = resolve;
   });
   const source: NewTaskReferenceRepository = {
+    listDepartments: async () => [],
     listEligibleGoals: async () => {
       calls += 1;
       return pending;

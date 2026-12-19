@@ -30,16 +30,19 @@ function cooldownLabel(milliseconds: number): string {
 export function TaskReminderButton({
   task,
   compact = false,
+  users: targetedUsers,
 }: {
   task: TaskReminderTarget;
   compact?: boolean;
+  users?: ReturnType<typeof useData>["users"];
 }) {
   const {
     currentUser,
-    users,
+    users: workspaceUsers,
     taskActivityEvents,
     loadRecentTaskReminderEvents,
   } = useData();
+  const users = targetedUsers ?? workspaceUsers;
   const { sendTaskReminder } = useTaskListActions();
   const [open, setOpen] = useState(false);
   const [message, setMessage] = useState<string>(TASK_REMINDER_PRESETS[0]);

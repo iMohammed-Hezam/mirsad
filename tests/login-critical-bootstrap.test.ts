@@ -164,7 +164,8 @@ test("Login P2: المسار الافتراضي والتنقل المحمي يع
   assert.equal(canAccessRoute(user("hr"), "/dashboard"), false);
   assert.equal(canAccessRoute(user("super_admin"), "/dashboard"), false);
   assert.equal(canAccessRoute(user("super_admin", true), "/dashboard"), true);
-  assert.match(appShellSource, /fullSnapshotReady && canApproveGoals\(currentUser, settings\)/);
+  assert.match(appShellSource, /canApproveGoals\(currentUser, settings\)/);
+  assert.doesNotMatch(appShellSource, /fullSnapshotReady && canApproveGoals/);
 });
 
 test("Login P2: Full Snapshot باقٍ ويستمر بعد bootstrap دون تغيير الاستعلامات", () => {

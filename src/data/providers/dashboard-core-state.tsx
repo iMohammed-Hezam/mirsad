@@ -14,14 +14,21 @@ export interface DashboardCoreState {
   userId: string | null;
   role: DashboardCoreRole | null;
   error: string | null;
+  operationalStatus: DashboardCoreStatus;
+  operationalError: string | null;
   secondaryStatus?: DashboardCoreStatus;
   secondaryError?: string | null;
   retry: () => void;
+  retryOperational: () => void;
   retrySecondary?: () => void;
 }
 
 export type DashboardContentGate = {
-  source: "dashboard-core" | "full-snapshot";
+  source:
+    | "dashboard-core"
+    | "supervisor-bootstrap"
+    | "operational-dashboard"
+    | "full-snapshot";
   status: "pending" | "ready" | "error";
   error: string | null;
 };
@@ -32,9 +39,12 @@ const disabledDashboardCoreState: DashboardCoreState = {
   userId: null,
   role: null,
   error: null,
+  operationalStatus: "idle",
+  operationalError: null,
   secondaryStatus: "idle",
   secondaryError: null,
   retry: () => undefined,
+  retryOperational: () => undefined,
   retrySecondary: () => undefined,
 };
 
@@ -78,6 +88,22 @@ export function isTargetedDashboardCoreRoute(pathname: string): boolean {
   return isTargetedSnapshotSuppressedRoute(pathname);
 }
 
+export function getWorkspaceRestorationContentGate(
+  contentGate: DashboardContentGate | null,
+  dashboardCore: DashboardCoreState,
+): DashboardContentGate | null {
+  if (contentGate?.source !== "operational-dashboard") return contentGate;
+  return {
+    source: "supervisor-bootstrap",
+    status: dashboardCore.status === "error"
+      ? "error"
+      : dashboardCore.status === "ready"
+        ? "ready"
+        : "pending",
+    error: dashboardCore.error,
+  };
+}
+
 export function getDashboardContentGate({
   currentUser,
   pathname,
@@ -91,6 +117,52 @@ export function getDashboardContentGate({
   fullSnapshotReady: boolean;
   fullSnapshotError: string | null;
 }): DashboardContentGate {
+  const belongsToCurrentUser =
+    dashboardCore.userId === currentUser.id &&
+    dashboardCore.role === currentUser.role;
+  const supervisorTargetedRoute =
+    currentUser.role === "department_supervisor" &&
+    isTargetedDashboardCoreRoute(pathname);
+  const supervisorOperationalRoute =
+    currentUser.role === "department_supervisor" && pathname === "/department";
+
+  if (dashboardCore.enabled && supervisorTargetedRoute) {
+    if (!belongsToCurrentUser || dashboardCore.status === "idle" || dashboardCore.status === "pending") {
+      return { source: "supervisor-bootstrap", status: "pending", error: null };
+    }
+    if (dashboardCore.status === "error") {
+      return {
+        source: "supervisor-bootstrap",
+        status: "error",
+        error: dashboardCore.error,
+      };
+    }
+    return { source: "supervisor-bootstrap", status: "ready", error: null };
+  }
+
+  if (dashboardCore.enabled && supervisorOperationalRoute) {
+    if (!belongsToCurrentUser || ["idle", "pending"].includes(dashboardCore.status)) {
+      return { source: "operational-dashboard", status: "pending", error: null };
+    }
+    if (dashboardCore.status === "error") {
+      return {
+        source: "operational-dashboard",
+        status: "error",
+        error: dashboardCore.error,
+      };
+    }
+    if (dashboardCore.operationalStatus === "error") {
+      return {
+        source: "operational-dashboard",
+        status: "error",
+        error: dashboardCore.operationalError,
+      };
+    }
+    return dashboardCore.operationalStatus === "ready"
+      ? { source: "operational-dashboard", status: "ready", error: null }
+      : { source: "operational-dashboard", status: "pending", error: null };
+  }
+
   const useDashboardCore =
     dashboardCore.enabled && (
       isDashboardCoreLandingRoute(currentUser, pathname) ||
@@ -105,9 +177,6 @@ export function getDashboardContentGate({
         : { source: "full-snapshot", status: "pending", error: null };
   }
 
-  const belongsToCurrentUser =
-    dashboardCore.userId === currentUser.id &&
-    dashboardCore.role === currentUser.role;
   if (!belongsToCurrentUser) {
     return { source: "dashboard-core", status: "pending", error: null };
   }

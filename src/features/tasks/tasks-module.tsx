@@ -163,13 +163,15 @@ function TaskActivityTimeline({
   events,
   loadState,
   onRetry,
+  users,
 }: {
   task: Task;
   events: TaskActivityEvent[];
   loadState: TaskActivityLoadState;
   onRetry: () => void;
+  users: ReturnType<typeof useData>["users"];
 }) {
-  const { currentUser, users } = useData();
+  const { currentUser } = useData();
   const iconForEvent = (event: TaskActivityEvent) => {
     if (event.eventType === "assigned" || event.eventType === "unassigned") return UsersRound;
     if (event.eventType === "first_viewed") return Eye;
@@ -260,14 +262,15 @@ function TaskExecutionSummary({
   loadState,
   timeEntries,
   timePauses,
+  users,
 }: {
   task: Task;
   events: TaskActivityEvent[];
   loadState: TaskActivityLoadState;
   timeEntries: TaskTimeEntry[];
   timePauses: TaskPauseEntry[];
+  users: ReturnType<typeof useData>["users"];
 }) {
-  const { users } = useData();
   const [now, setNow] = useState(() => new Date());
   const taskEntries = timeEntries.filter((entry) => entry.taskId === task.id);
   const taskPauses = timePauses.filter((pause) => pause.taskId === task.id);
@@ -691,7 +694,10 @@ function DebouncedTaskSearch({
 }
 
 export function AllTasksPage() {
-  const { currentUser, departments, users } = useData();
+  const {
+    currentUser,
+    departments: workspaceDepartments,
+  } = useData();
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -710,6 +716,24 @@ export function AllTasksPage() {
     [departmentIdsKey, routeState],
   );
   const taskList = useTargetedTaskList(query);
+  const pageAssigneeIds = useMemo(
+    () => [...new Set(
+      (taskList.data?.items ?? []).flatMap((task) => task.assigneeIds),
+    )],
+    [taskList.data?.items],
+  );
+  const listReferences = useTargetedNewTaskReferences({
+    enabled: Boolean(currentUser),
+    departmentId: currentUser?.departmentId ?? currentUser?.departmentIds[0] ?? "",
+    includeWorkspaceReferences: true,
+    includeGoals: false,
+    preservedAssigneeIds: pageAssigneeIds,
+  });
+  const departments = listReferences.departments.data ?? workspaceDepartments;
+  const users = useMemo(
+    () => listReferences.assignees.data ?? (currentUser ? [currentUser] : []),
+    [currentUser, listReferences.assignees.data],
+  );
   const canCreate = hasPermission(currentUser, "tasks:create");
 
   const replaceRouteState = useCallback((next: TaskListRouteState) => {
@@ -956,13 +980,15 @@ function TaskDelegationPanel({
   detailTasks,
   createDetailTask,
   onCreated,
+  users,
 }: {
   task: Task;
   detailTasks: TaskListItem[];
   createDetailTask?: TaskDetailActions["createDetailTask"];
   onCreated?: () => void;
+  users: ReturnType<typeof useData>["users"];
 }) {
-  const { currentUser, users, settings, createTask: createWorkspaceTask } = useData();
+  const { currentUser, settings, createTask: createWorkspaceTask } = useData();
   const [open, setOpen] = useState(false);
   const team = users.filter(
     (user) =>
@@ -1682,12 +1708,48 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const router = useRouter();
   const {
     currentUser,
-    departments,
-    users,
+    departments: workspaceDepartments,
     taskActivityEvents,
     loadTaskActivityEvents,
   } = useData();
   const detail = useTargetedTaskDetail(taskId);
+  const task = detail.task;
+  const relatedProfileIds = useMemo(
+    () => task
+      ? [
+          task.createdBy,
+          ...task.assigneeIds,
+          ...(task.responsibleSupervisorId ? [task.responsibleSupervisorId] : []),
+          ...(task.reviewedBy ? [task.reviewedBy] : []),
+          ...(task.routingReviewedBy ? [task.routingReviewedBy] : []),
+        ]
+      : [],
+    [task],
+  );
+  const taskReferences = useTargetedNewTaskReferences({
+    enabled: Boolean(task),
+    departmentId: task?.executingDepartmentId ?? currentUser?.departmentId ?? "",
+    includeWorkspaceReferences: true,
+    includeGoals: false,
+    preservedAssigneeIds: relatedProfileIds,
+  });
+  const users = useMemo(
+    () => [...new Map(
+      [...(currentUser ? [currentUser] : []), ...(taskReferences.assignees.data ?? [])]
+        .map((user) => [user.id, user]),
+    ).values()],
+    [currentUser, taskReferences.assignees.data],
+  );
+  const departments = useMemo(
+    () => [...new Map(
+      [...workspaceDepartments, ...(taskReferences.departments.data ?? [])]
+        .map((department) => [
+        department.id,
+        department,
+      ]),
+    ).values()],
+    [taskReferences.departments.data, workspaceDepartments],
+  );
   const detailActions = useTaskDetailActions();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [activityLoadResult, setActivityLoadResult] = useState<{
@@ -1702,7 +1764,6 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
       : "loading";
   const activityLoaderRef = useRef(loadTaskActivityEvents);
   const firstViewAttemptRef = useRef<string | null>(null);
-  const task = detail.task;
   const parentTask = detail.parent.data;
   const childTasks = detail.children.data?.items ?? [];
   const execution = detail.execution.data ?? {
@@ -1832,7 +1893,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
         title={task.title}
         description={task.notes || "لا توجد ملاحظات إضافية لهذه المهمة."}
         icon={ListChecks}
-        actions={<><TaskReminderButton task={task} />{canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "super_admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await detailActions.archiveTask(task); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button></> : deletable ? <><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف المهمة</Button>{task.approvalStatus === "pending" ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href={`/task-approvals?taskId=${encodeURIComponent(task.id)}`}>مراجعة الطلب</Link> : null}</> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "super_admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}</>}
+        actions={<><TaskReminderButton task={task} users={users} />{canSetupReturnedTask ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#D99A1E] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تجهيز داخل القسم</Link> : task.routingStatus === "pending_management" && (currentUser?.role === "super_admin" || currentUser?.role === "management") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-routing"><Route className="h-4 w-4" /> مراجعة التوجيه</Link> : editable ? <><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل</Link><Button variant="outline" leadingIcon={<Archive className="h-4 w-4" />} onClick={async () => { try { await detailActions.archiveTask(task); toast.success("تمت الأرشفة"); router.push("/archive"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الأرشفة"); } }}>أرشفة</Button></> : deletable ? <><Button variant="danger" leadingIcon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>حذف المهمة</Button>{task.approvalStatus === "pending" ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href={`/task-approvals?taskId=${encodeURIComponent(task.id)}`}>مراجعة الطلب</Link> : null}</> : canEditReturnedSubmission ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href={`/tasks/${task.id}/edit`}><Edit3 className="h-4 w-4" /> تعديل وإعادة إرسال</Link> : awaitingApproval && (currentUser?.role === "department_supervisor" || currentUser?.role === "super_admin") ? <Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#123F5D] px-4 text-xs font-bold text-white" href="/task-approvals">مراجعة الطلب</Link> : awaitingApproval ? <TaskApprovalBadge status={task.approvalStatus} /> : <Badge variant={task.routingStatus === "routed_external" ? "purple" : isAssignedExecutor ? "blue" : "outline"}>{task.routingStatus === "routed_external" ? "مهمة مشتركة موجهة" : isAssignedExecutor ? "مهمة مسندة لك" : "عرض فقط"}</Badge>}</>}
       />
 
       {awaitingApproval ? (
@@ -1944,6 +2005,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
               loadState={executionLoadState}
               timeEntries={execution.timeEntries}
               timePauses={execution.timePauses}
+              users={users}
             />
           ) : null}
           {!awaitingApproval && !awaitingRouting && task.parentTaskId === null ? (
@@ -1952,6 +2014,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
                 task={task}
                 detailTasks={childTasks}
                 createDetailTask={detailActions.createDetailTask}
+                users={users}
                 onCreated={() => {
                   detail.core.reload();
                   detail.children.reload();
@@ -1971,6 +2034,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
               events={taskEvents}
               loadState={activityLoadState}
               onRetry={() => setActivityReloadKey((value) => value + 1)}
+              users={users}
             />
           ) : null}
           {!awaitingApproval && !awaitingRouting ? (
@@ -1982,6 +2046,7 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
               loadState={detail.conversation.status}
               onMessageCreated={() => detail.conversation.reload()}
               onRetry={detail.conversation.reload}
+              users={users}
             />
           ) : null}
 

@@ -72,7 +72,10 @@ function readyCore(currentUser: User): DashboardCoreState {
     userId: currentUser.id,
     role: currentUser.role,
     error: null,
+    operationalStatus: "ready",
+    operationalError: null,
     retry: () => undefined,
+    retryOperational: () => undefined,
   };
 }
 
@@ -160,7 +163,7 @@ test("migrated task list, detail, new and edit readiness are Core-only", () => {
     fullSnapshotReady: false,
     fullSnapshotError: "legacy snapshot failed",
   });
-  assert.deepEqual(exact, { source: "dashboard-core", status: "ready", error: null });
+  assert.deepEqual(exact, { source: "supervisor-bootstrap", status: "ready", error: null });
 
   assert.deepEqual(getDashboardContentGate({
     currentUser,
@@ -168,7 +171,7 @@ test("migrated task list, detail, new and edit readiness are Core-only", () => {
     dashboardCore: core,
     fullSnapshotReady: false,
     fullSnapshotError: "legacy snapshot failed",
-  }), { source: "dashboard-core", status: "ready", error: null });
+  }), { source: "supervisor-bootstrap", status: "ready", error: null });
 
   assert.deepEqual(getDashboardContentGate({
     currentUser,
@@ -176,7 +179,7 @@ test("migrated task list, detail, new and edit readiness are Core-only", () => {
     dashboardCore: core,
     fullSnapshotReady: false,
     fullSnapshotError: "legacy snapshot failed",
-  }), { source: "dashboard-core", status: "ready", error: null });
+  }), { source: "supervisor-bootstrap", status: "ready", error: null });
 
   assert.deepEqual(getDashboardContentGate({
     currentUser,
@@ -184,7 +187,7 @@ test("migrated task list, detail, new and edit readiness are Core-only", () => {
     dashboardCore: core,
     fullSnapshotReady: false,
     fullSnapshotError: "legacy snapshot failed",
-  }), { source: "dashboard-core", status: "ready", error: null });
+  }), { source: "supervisor-bootstrap", status: "ready", error: null });
 
   for (const pathname of ["/goals"]) {
     assert.deepEqual(getDashboardContentGate({
