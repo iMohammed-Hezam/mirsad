@@ -1,0 +1,34 @@
+/* The shared PDF exporter captures at 1180px before fitting the page to A4. */
+.meeting-output-report[data-pdf-rendering] {
+  padding: 28px;
+  font-size: 28px;
+  line-height: 1.65;
+}
+.meeting-output-report[data-pdf-rendering] h3 {
+  font-size: 30px;
+  line-height: 1.5;
+}
+.meeting-output-report[data-pdf-rendering] :is(.text-sm, .text-xs) {
+  font-size: 22px;
+  line-height: 1.65;
+}
+.meeting-output-report[data-pdf-rendering] li {
+  padding-block: 16px;
+}
+.meeting-output-report[data-pdf-rendering] li > span {
+  width: 38px;
+  height: 38px;
+}
+
+/* Native browser printing uses the same approved surface as the print button. */
+@media print {
+  body:has([data-meeting-outputs-preview]) {
+    overflow: visible !important;
+  }
+  body:has([data-meeting-outputs-preview]) :has([data-approved-meeting]) {
+    display: contents !important;
+  }
+  body:has([data-meeting-outputs-preview]) :not(:has([data-approved-meeting])):not([data-approved-meeting], [data-approved-meeting] *) {
+    display: none !important;
+  }
+}
