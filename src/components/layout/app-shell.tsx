@@ -136,6 +136,7 @@ const titleMap: Record<string, string> = {
   department: "لوحة القسم",
   goals: "الأهداف",
   weekly: "المهام الأسبوعية",
+  "meeting-outputs": "مخرجات الاجتماعات",
   tasks: "جميع المهام",
   calendar: "التقويم",
   reports: "التقارير",
@@ -284,10 +285,12 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
   }, [notificationReady, notifications]);
 
   useEffect(() => {
-    pendingNotificationReadsRef.current.clear();
+    const pendingForSession = new Set<string>();
+    pendingNotificationReadsRef.current = pendingForSession;
     latestNotificationIdRef.current = null;
     notificationSoundReadyRef.current = false;
-  }, [currentUser?.id]);
+    return () => pendingForSession.clear();
+  }, [currentUser?.id, currentUser?.role, currentUser?.departmentId, currentUser?.isActive]);
 
   const supervisorDepartment = useMemo(
     () => departments.find((department) => department.id === currentUser?.departmentId),
@@ -422,9 +425,12 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
   const planningNav = canAccessRoute(currentUser, "/plan-setup")
     ? roleMainNav.flatMap(item => item.href === "/weekly" ? [{ label: planningTitle, href: "/plan-setup", icon: CalendarDays }, item] : [item])
     : roleMainNav;
-  const visibleMainNav = fullSnapshotReady && canApproveGoals(currentUser, settings)
-    ? planningNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
+  const meetingNav = canAccessRoute(currentUser, "/meeting-outputs")
+    ? planningNav.flatMap(item => item.href === "/weekly" ? [item, { label: "مخرجات الاجتماعات", href: "/meeting-outputs", icon: ClipboardList }] : [item])
     : planningNav;
+  const visibleMainNav = fullSnapshotReady && canApproveGoals(currentUser, settings)
+    ? meetingNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
+    : meetingNav;
   const navigationWithTaskApprovals = (currentUser.role === "super_admin" && Boolean(activeSupportSession)) || currentUser.role === "department_supervisor"
     ? visibleMainNav.flatMap((item, index) => index === 0 ? [item, taskApprovalNav] : [item])
     : visibleMainNav;
@@ -630,15 +636,16 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
 
                           event.preventDefault();
                           if (pendingNotificationReadsRef.current.has(notification.id)) return;
-                          pendingNotificationReadsRef.current.add(notification.id);
+                          const pendingForSession = pendingNotificationReadsRef.current;
+                          pendingForSession.add(notification.id);
                           void (async () => {
                             try {
                               await Promise.resolve(markNotificationRead(notification.id));
                             } catch {
                               // The provider exposes the operation error; navigation remains available.
                             } finally {
-                              pendingNotificationReadsRef.current.delete(notification.id);
-                              router.push(notificationHref);
+                              // A read from the previous session must not navigate the new one.
+                              if (pendingForSession.delete(notification.id)) router.push(notificationHref);
                             }
                           })();
                         }}

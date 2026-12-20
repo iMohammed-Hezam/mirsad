@@ -225,7 +225,17 @@ interface DashboardCoreLoadState {
   secondaryError: string | null;
 }
 
+function meetingInboxScope(user: User | null | undefined) {
+  if (!user?.isActive) return null;
+  if (user.role === "management") return JSON.stringify([user.id, user.role]);
+  if (user.role === "department_supervisor" && user.departmentId)
+    return JSON.stringify([user.id, user.role, user.departmentId]);
+  return null;
+}
+const isMeetingNotice = (notice: AppNotification) => notice.type.startsWith("meeting_output_");
+
 export interface NotificationLoadState {
+  meetingScope?: string | null;
   status: NotificationLoadStatus;
   userId: string | null;
   notifications: AppNotification[];
@@ -394,13 +404,17 @@ export function applyNotificationLoadSuccess(
   state: NotificationLoadState,
   userId: string,
   notifications: readonly AppNotification[],
+  meetingScope?: string | null,
 ): NotificationLoadState {
   if (state.userId !== userId) return state;
+  const visibleIds = new Set(notifications.map(row => row.id));
   return {
     status: "ready",
     userId,
+    meetingScope,
     notifications: mergeNotificationsPreservingConfirmedReads(
-      state.notifications,
+      // A full RLS-filtered inbox read can revoke a previously visible meeting notice.
+      state.notifications.filter(row => !isMeetingNotice(row) || visibleIds.has(row.id)),
       notifications,
     ),
     error: null,
@@ -414,6 +428,7 @@ export function applyRealtimeNotificationInsert(
 ): NotificationLoadState {
   if (state.userId !== userId || notification.recipientId !== userId) return state;
   return {
+    ...state,
     status: "ready",
     userId,
     notifications: mergeNotificationsPreservingConfirmedReads(
@@ -450,7 +465,8 @@ export function applyReadNotificationLoadReconciliation(
   if (state.userId !== userId || notification.recipientId !== userId) return state;
   return {
     ...state,
-    notifications: upsertById(state.notifications, notification),
+    notifications: isMeetingNotice(notification) && !state.notifications.some(row => row.id === notification.id)
+      ? state.notifications : upsertById(state.notifications, notification),
   };
 }
 
@@ -646,6 +662,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const authUserRef = useRef(auth.user);
   const authUserId = auth.user?.id ?? null;
   const authUserRole = auth.user?.role ?? null;
+  const inboxScope = meetingInboxScope(auth.user);
   const [snapshot, setSnapshot] = useState<SupabaseDataSnapshot | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
@@ -749,7 +766,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
         (notification) => notification.recipientId === userId,
       );
       updateNotificationLoad((current) =>
-        applyNotificationLoadSuccess(current, userId, scopedNotifications),
+        applyNotificationLoadSuccess(current, userId, scopedNotifications, inboxScope),
       );
     } catch (error) {
       if (
@@ -764,7 +781,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
           : current,
       );
     }
-  }, [adapter, adapterResult.error, updateNotificationLoad]);
+  }, [adapter, adapterResult.error, inboxScope, updateNotificationLoad]);
 
   const refreshSnapshot = useCallback(async (
     options: {
@@ -816,7 +833,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
                   ...current,
                   notifications: mergeNotificationsPreservingConfirmedReads(
                     current.notifications,
-                    next.notifications,
+                    next.notifications.filter(row => !isMeetingNotice(row)),
                   ),
                 }
               : current,
@@ -993,6 +1010,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const targetedTaskEditRoute = isTargetedTaskEditRoute(pathname);
   const targetedGoalDetailRoute = isDirectTargetedGoalDetailRoute(pathname);
   const suppressLegacyTaskSnapshot =
+    pathname === "/meeting-outputs" ||
     pathname === "/plan-setup" ||
     exactTargetedTaskListRoute ||
     directTargetedTaskDetailRoute ||
@@ -1150,12 +1168,14 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
 
   const currentUser = useMemo(() => {
     if (!auth.user) return null;
+    // A previous full snapshot can predate an auth profile's role or primary-department change.
+    if (pathname === "/meeting-outputs") return auth.user;
     return (
       currentSnapshot?.currentUser ??
       currentSnapshot?.users.find((user) => user.id === auth.user?.id && user.isActive) ??
       auth.user
     );
-  }, [auth.user, currentSnapshot]);
+  }, [auth.user, currentSnapshot, pathname]);
 
   const currentNotificationLoad =
     currentUser && notificationLoad.userId === currentUser.id
@@ -1314,7 +1334,14 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     ? currentNotificationLoad.notifications
     : source.notifications;
   const notifications = notificationSource
-    .filter((notification) => notification.recipientId === currentUser?.id)
+    .filter((notification) => {
+      if (notification.recipientId !== currentUser?.id) return false;
+      if (!isMeetingNotice(notification)) return true;
+      if (!inboxScope || currentNotificationLoad.status !== "ready" ||
+          currentNotificationLoad.meetingScope !== inboxScope || meetingInboxScope(currentUser) !== inboxScope) return false;
+      const forManagement = notification.type === "meeting_output_submitted" || notification.type === "meeting_output_resubmitted";
+      return currentUser?.role === (forManagement ? "management" : "department_supervisor");
+    })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const unreadNotificationCount = notifications.filter((notification) => !notification.readAt).length;
   const relatedTaskUserIds = getTaskRelatedUserIds(allTasks);
@@ -1846,7 +1873,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
               ...current,
               notifications: mergeNotificationsPreservingConfirmedReads(
                 current.notifications,
-                updatedNotifications,
+                updatedNotifications.filter(row => !isMeetingNotice(row) || current.notifications.some(known => known.id === row.id)),
               ),
               error: null,
             }

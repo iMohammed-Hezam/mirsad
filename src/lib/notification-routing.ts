@@ -2,10 +2,15 @@ import type { AppNotification } from "@/types";
 
 type NotificationDestination = Pick<
   AppNotification,
-  "type" | "taskId" | "taskMessageId" | "goalId" | "weeklyRevisionId"
+  "type" | "taskId" | "taskMessageId" | "goalId" | "weeklyRevisionId" | "meetingId" | "submissionNo"
 >;
 
 export function getNotificationHref(notification: NotificationDestination): string {
+  if (notification.type.startsWith("meeting_output_")) {
+    if (!notification.meetingId || !notification.submissionNo) return "/meeting-outputs";
+    const query = new URLSearchParams({ meeting: notification.meetingId, submission: String(notification.submissionNo) });
+    return "/meeting-outputs?" + query.toString();
+  }
   if (notification.type.startsWith("weekly_plan_")) {
     return notification.weeklyRevisionId
       ? `/plan-setup?revision=${encodeURIComponent(notification.weeklyRevisionId)}`
