@@ -9,8 +9,8 @@ import { planCounts, statusLabels, weekRange, type PlanStatus, type WeeklyPlan }
 const rowLayout = "grid grid-cols-[3rem_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 sm:grid-cols-[4rem_minmax(0,1.4fr)_minmax(5rem,.8fr)_minmax(7rem,.8fr)_1rem]";
 const statuses = Object.keys(statusLabels) as PlanStatus[];
 
-export function PlanRegisterList({ plans, title, management, queue, departmentNames, initialFilter, onOpen }: {
-  plans: WeeklyPlan[]; title: string; management: boolean; queue: boolean;
+export function PlanRegisterList({ plans, title, supervisorName, management, queue, departmentNames, initialFilter, onOpen }: {
+  plans: WeeklyPlan[]; title: string; supervisorName?: string; management: boolean; queue: boolean;
   initialFilter: PlanStatus | "all"; departmentNames: Map<string, string>; onOpen: (plan: WeeklyPlan) => void;
 }) {
   const [filter, setFilter] = useState(initialFilter);
@@ -24,6 +24,7 @@ export function PlanRegisterList({ plans, title, management, queue, departmentNa
       <div className="space-y-3 px-4 py-4 sm:px-5">
         <div className="flex items-center justify-between gap-2"><h2 className="font-bold text-navy">{title}</h2>
           <span className="shrink-0 text-xs text-slate-500">{queue ? all.length : visible.length + " من " + all.length} خطط</span></div>
+        {supervisorName && <p className="text-sm text-slate-600">المشرف المسؤول · {supervisorName}</p>}
         {!queue && <div role="group" aria-label="تصفية حسب حالة الخطة" className="flex flex-wrap gap-1.5">
           {(["all", ...statuses.filter(status => !management || status !== "draft")] as const).map(status =>
             <Button key={status} size="sm" variant={filter === status ? "secondary" : "ghost"}
