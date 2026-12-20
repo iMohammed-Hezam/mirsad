@@ -5,13 +5,14 @@ import { ArrowRight, Building2, ChevronLeft, ClipboardList, Plus, UserRound } fr
 import { Button, Card, CardSkeleton, EmptyState, Select } from "@/components/ui";
 import { PageHeader } from "@/components/page-header";
 import { createMeetingEditReader, isEditableWorkingCopy, readMeetingDetails, type Context, type Department, type MeetingCardRow, type Meeting, type MeetingRepository } from "@/data/meeting-outputs/model";
+import { LinkedMeeting, type MeetingLink } from "./linked-meeting";
 import { MeetingEditor } from "./editor";
 import { MeetingDetails, StatusCounter } from "./meeting-details";
 import { MeetingList } from "./meeting-list";
 
 type Sheet = { type: "new" } | { type: "edit" | "details"; meeting: Meeting };
 interface Data { context: Context; departments: Department[] }
-interface PageProps { repo: MeetingRepository; refreshIndex?: number; editorTools?(id: string): ReactNode }
+interface PageProps { expectedDepartment?: string | null; linked?: MeetingLink; dismissLink?(): void; repo: MeetingRepository; refreshIndex?: number; editorTools?(id: string): ReactNode }
 export function MeetingPage(props: PageProps) {
   const signal = props.repo.sessionSignal;
   const subscribe = useCallback((notify: () => void) => {
@@ -27,24 +28,35 @@ export function MeetingPage(props: PageProps) {
   if (expired) return <EmptyState title="انتهت جلسة الاجتماعات" description="أعد فتح الصفحة بالحساب الحالي."/>;
   return <BoundMeetingPage key={binding.key} {...props}/>;
 }
-function BoundMeetingPage({ repo, editorTools, refreshIndex = 0 }: PageProps) {
+function BoundMeetingPage({ repo, editorTools, expectedDepartment, linked, dismissLink, refreshIndex = 0 }: PageProps) {
   const [data, setData] = useState<Data | null>(null);
   const [reload, setReload] = useState(0);
   const [failure, setFailure] = useState("");
   const [feedback, setFeedback] = useState("");
   const [dept, setDept] = useState("");
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [closedLink, setClosedLink] = useState<MeetingLink | null>(null);
+  if (closedLink && (closedLink.id !== linked?.id || closedLink.submission !== linked.submission)) setClosedLink(null);
+  function closeLink() {
+    setClosedLink(linked ?? null);
+    dismissLink?.();
+  }
   const contextRef = useRef<Promise<Context> | null>(null);
   useEffect(() => {
     let active = true;
     const contextRead = contextRef.current ??= repo.context().catch(error => { contextRef.current = null; throw error; });
     Promise.resolve(contextRead).then(async context => {
       if (!active) return;
+      if (expectedDepartment !== undefined && (expectedDepartment === null
+        ? context.role !== "management"
+        : context.role !== "supervisor" || context.primaryDepartment !== expectedDepartment)) {
+        throw new Error("تغيّر نطاق الوصول إلى الاجتماعات. أعد فتح الصفحة.");
+      }
       const departments = await repo.departments(context.role === "management" ? context.week : undefined);
       if (active) { setData({ context, departments }); setFailure(""); }
     }).catch(e => { if (active) setFailure(e instanceof Error ? e.message : "تعذر تحميل الاجتماعات."); });
     return () => { active = false; };
-  }, [repo, reload, refreshIndex]);
+  }, [repo, reload, refreshIndex, expectedDepartment]);
   const openRequest = useRef(0);
   const editTarget = useRef<string | null>(null);
   const [listRevision, setListRevision] = useState(0);
@@ -103,7 +115,10 @@ function BoundMeetingPage({ repo, editorTools, refreshIndex = 0 }: PageProps) {
             </span>
           </button></Card>;
         })}</div></section>}
-    {sheet && department && (sheet.type === "details" ? <MeetingDetails key={sheet.meeting.id} meeting={sheet.meeting} department={department} role={context.role} repo={repo} onClose={() => setSheet(null)} onSaved={saved}/> :
+    {linked && !closedLink && dismissLink && <LinkedMeeting key={JSON.stringify([linked.id, linked.submission])}
+      repo={repo} context={context} departments={departments} link={linked}
+      onClose={closeLink} onSaved={message => { closeLink(); saved(message); }}/>}
+    {!linked && sheet && department && (sheet.type === "details" ? <MeetingDetails key={sheet.meeting.id} meeting={sheet.meeting} department={department} role={context.role} repo={repo} onClose={() => setSheet(null)} onSaved={saved}/> :
       <MeetingEditor repo={repo} context={context} department={department} meeting={sheet.type === "edit" ? sheet.meeting : undefined}
         previewTools={sheet.type === "edit" ? editorTools?.(sheet.meeting.id) : undefined} onClose={() => setSheet(null)} onSaved={saved}/>)}
   </>;

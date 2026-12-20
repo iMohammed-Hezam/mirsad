@@ -46,6 +46,7 @@ export function isTargetedTaskSnapshotSuppressedRoute(pathname: string): boolean
 
 export function isTargetedSnapshotSuppressedRoute(pathname: string): boolean {
   return (
+    pathname === "/meeting-outputs" ||
     pathname === "/plan-setup" ||
     isTargetedTaskSnapshotSuppressedRoute(pathname) ||
     isDirectTargetedGoalDetailRoute(pathname)

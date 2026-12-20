@@ -69,3 +69,10 @@ test("لا يتيح البناء مسار معاينة وضع الخطة حتى 
   const response = await render("/dev/plan-setup");
   assert.equal(response.status, 404);
 });
+
+test("يحجب البناء معاينة الاجتماعات على localhost ويتيح مسار التطبيق", async () => {
+  assert.equal((await render("/dev/meeting-outputs")).status, 404);
+  const response = await render("/meeting-outputs");
+  assert.equal(response.status, 200);
+  assert.doesNotMatch(await response.text(), /أدوات المعاينة|إعادة ضبط بيانات التبويب/);
+});

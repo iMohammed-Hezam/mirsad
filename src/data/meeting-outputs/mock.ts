@@ -65,7 +65,7 @@ export function createMockWorkspace(today = new Intl.DateTimeFormat("en-CA", {
       if (!copy) throw denied();
       const weekNumber = getMonthWeekPeriod(row.week).weekNumber;
       return structuredClone({ ...copy, ...nameSnapshot(copy, row.public_ordinal, weekNumber), kind, id: row.id, departmentId: row.departmentId, week: row.week,
-        public_ordinal: row.public_ordinal, operational_week_number: weekNumber, status: row.status, version: role === "supervisor" ? row.editVersion : row.submission,
+        public_ordinal: row.public_ordinal, operational_week_number: weekNumber, status: row.status, submissionNo: row.submission, version: role === "supervisor" ? row.editVersion : row.submission,
         note: row.note, comparison: submittedComparison(row, weekNumber), approval: row.approval });
     }
     function editable(id: string) {

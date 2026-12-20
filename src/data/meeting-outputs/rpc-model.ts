@@ -51,7 +51,7 @@ function comparison(diff: Diff | null): MeetingComparison | null {
 }
 export function mapDetails(row: DetailRow): Meeting {
   return { ...visible(row), meeting_name: row.meeting_name, public_ordinal: row.public_ordinal,
-    version: row.edit_version ?? row.submission_no, points: row.points.map(point), note: row.return_note ?? undefined,
+    submissionNo: row.submission_no, version: row.edit_version ?? row.submission_no, points: row.points.map(point), note: row.return_note ?? undefined,
     comparison: comparison(row.comparison), submittedBy: row.submitted_by_name ?? undefined,
     approval: row.kind === "approved" && row.reviewed_at ? { by: row.reviewed_by_name ?? "", at: row.reviewed_at } : undefined };
 }

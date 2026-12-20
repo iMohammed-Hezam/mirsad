@@ -178,6 +178,7 @@ export function mapAppNotificationRow(row: AppNotificationRow): AppNotification 
   return {
     id: row.id,
     type: row.notification_type,
+    ...(row.meeting_id && row.submission_no ? { meetingId: row.meeting_id, submissionNo: row.submission_no } : {}),
     ...(row.weekly_revision_id ? { weeklyRevisionId: row.weekly_revision_id } : {}),
     recipientId: row.recipient_id,
     actorId: row.actor_id,

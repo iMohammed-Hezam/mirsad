@@ -21,6 +21,7 @@ export interface Meeting extends Copy {
   version: number;
   canEdit?: boolean;
   submittedBy?: string;
+  submissionNo?: number;
   note?: string;
   comparison: MeetingComparison | null;
   approval?: { by: string; at: string };

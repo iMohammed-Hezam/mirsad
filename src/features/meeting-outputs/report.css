@@ -22,13 +22,13 @@
 
 /* Native browser printing uses the same approved surface as the print button. */
 @media print {
-  body:has([data-meeting-outputs-preview]) {
+  body:has([data-meeting-outputs-preview], [data-meeting-outputs-workspace]) {
     overflow: visible !important;
   }
-  body:has([data-meeting-outputs-preview]) :has([data-approved-meeting]) {
+  body:has([data-meeting-outputs-preview], [data-meeting-outputs-workspace]) :has([data-approved-meeting]) {
     display: contents !important;
   }
-  body:has([data-meeting-outputs-preview]) :not(:has([data-approved-meeting])):not([data-approved-meeting], [data-approved-meeting] *) {
+  body:has([data-meeting-outputs-preview], [data-meeting-outputs-workspace]) :not(:has([data-approved-meeting])):not([data-approved-meeting], [data-approved-meeting] *) {
     display: none !important;
   }
 }

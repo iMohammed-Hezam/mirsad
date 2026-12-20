@@ -15,6 +15,10 @@ const conflicts: Record<string, string> = {
   REQUEST_KEY_REUSED: "تعارض معرّف الطلب مع عملية سابقة. أعد فتح الاجتماع.",
 };
 function failure(name: string, status: number, code: string, message: string): Error {
+  if (status === 409 && code === "PT409" && message === "MEETING_NOTIFICATION_NO_RECIPIENT")
+    return new Error("تعذر إتمام الإجراء لعدم وجود مستلم مؤهل للإشعار. راجع تعيين المشرف أو حسابات الإدارة.");
+  if (message === "MEETING_NOTIFICATION_DELIVERY_FAILED" && code === "P0001")
+    return new Error("تعذر إيصال إشعار الاجتماع. لم يكتمل الإجراء.");
   if (!status || status >= 500 || status === 408) return new TransportFailure();
   if (status === 409 && code === "PT409" && message in conflicts) {
     if (message === "REQUEST_KEY_REUSED") return new RequestKeyConflict(conflicts[message]);

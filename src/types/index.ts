@@ -64,6 +64,10 @@ export const GOAL_APPROVAL_EVENT_TYPES = [
 export type GoalApprovalEventType = (typeof GOAL_APPROVAL_EVENT_TYPES)[number];
 
 export const APP_NOTIFICATION_TYPES = [
+  "meeting_output_submitted",
+  "meeting_output_resubmitted",
+  "meeting_output_returned",
+  "meeting_output_approved",
   "weekly_plan_submitted",
   "weekly_plan_resubmitted",
   "weekly_plan_returned",
@@ -277,6 +281,8 @@ export interface AppNotification {
   id: string;
   type: AppNotificationType;
   weeklyRevisionId?: string;
+  meetingId?: string;
+  submissionNo?: number;
   recipientId: string;
   actorId: string | null;
   goalId: string | null;
