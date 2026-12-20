@@ -5,6 +5,7 @@ import { ArrowRight, CalendarDays, CircleAlert, Plus, Users } from "lucide-react
 import { toast } from "sonner";
 import { PageHeader } from "@/components/page-header";
 import { Button } from "@/components/ui";
+import { getSupervisorDepartmentIds } from "@/lib/permissions";
 import { NewWeekDialog } from "./new-week-dialog";
 import { useData } from "@/data/providers/data-provider";
 import { DepartmentOverview, PendingSummary, type DepartmentFilter } from "./department-overview";
@@ -37,6 +38,8 @@ export function WeeklyRegister({ management, onSwitch }: { management: boolean; 
   const queue = management && view.kind === "pending";
   const overview = management && (view.kind === "overview" || (view.kind === "department" && !departmentNames.has(view.id)));
   const registerPlans = queue ? pending : available.filter(plan => plan.departmentId === departmentId);
+  const supervisors = management && view.kind === "department"
+    ? users.filter(user => getSupervisorDepartmentIds(user).includes(view.id)) : [];
   const registerTitle = queue ? "الخطط بانتظار الاعتماد" : management
     ? "سجل الخطط الأسبوعية · " + departmentNames.get(departmentId ?? "") : "سجل الخطط الأسبوعية";
   const actionable = registerPlans.filter(plan => plan.status === "draft" || plan.status === "returned")
@@ -79,8 +82,9 @@ export function WeeklyRegister({ management, onSwitch }: { management: boolean; 
       <Button className="ms-auto" size="sm" variant="outline" onClick={() => setSelected(actionable.find(plan => plan.status === "returned") ?? actionable[0])}>متابعة الخطة</Button>
     </div>}
     {overview
-      ? <DepartmentOverview departments={departments} plans={available} onOpen={(id, initialFilter) => setView({ kind: "department", id, initialFilter })} />
+      ? <DepartmentOverview timeZone={settings.timezone} departments={departments} plans={available} onOpen={(id, initialFilter) => setView({ kind: "department", id, initialFilter })} />
       : <PlanRegisterList key={queue ? "queue" : departmentId} plans={registerPlans} title={registerTitle}
+          supervisorName={supervisors.length === 1 ? supervisors[0].fullName : undefined}
           initialFilter={view.kind === "department" ? view.initialFilter : "all"}
           management={management} queue={queue} departmentNames={departmentNames} onOpen={setSelected} />}
     {creating && currentUser && departmentId && <NewWeekDialog departmentId={departmentId} departmentPlans={registerPlans} timeZone={settings.timezone} onClose={() => setCreating(false)} onCreate={(start, source) => {

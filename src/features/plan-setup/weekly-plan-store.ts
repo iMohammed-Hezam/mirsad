@@ -168,12 +168,21 @@ export class WeeklyPlanStore {
     return job;
   }
   departments(ids: string[]) {
-    return this.read("departments", () =>
-      pages(z.object({ id: z.string(), name: z.string() }), (a, b) => {
-        const q = this.client.from("departments").select("id,name").eq("is_active", true);
+    const fields = this.management
+      ? "id,name,designation:weekly_plan_supervisors(supervisor:profiles!supervisor_id(full_name))"
+      : "id,name";
+    const row = z.object({
+      id: z.string(), name: z.string(),
+      designation: z.object({ supervisor: label }).nullish(),
+    });
+    return this.read("departments", async () => {
+      const departments = await pages(row, (a, b) => {
+        const q = this.client.from("departments").select(fields).eq("is_active", true);
         return (this.management ? q : q.in("id", ids)).order("display_order").order("id").range(a, b);
-      }),
-    );
+      });
+      // The left embed can be null under RLS. A revision author is not a designation.
+      return departments.map(({ id, name, designation }) => ({ id, name, supervisorName: designation?.supervisor?.full_name }));
+    });
   }
   register(departments: string[], start?: string) {
     return this.read("register/" + departments.join(",") + "/" + (start ?? ""), async () => {

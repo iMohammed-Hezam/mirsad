@@ -70,7 +70,7 @@ function PlanningRegister({
   const [scope] = useState(() => [
     ...new Set([...user.departmentIds, ...(user.departmentId ? [user.departmentId] : [])]),
   ]);
-  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([]);
+  const [departments, setDepartments] = useState<Awaited<ReturnType<WeeklyPlanStore["departments"]>>>([]);
   const [view, setView] = useState<View>(
     management
       ? { kind: "overview" }
@@ -354,6 +354,7 @@ function PlanningRegister({
           )}
           {view.kind === "overview" ? (
             <DepartmentOverview
+              timeZone={timezone}
               departments={departments}
               plans={visible}
               onOpen={(id, filter) => setView({ kind: "department", id, filter })}
@@ -363,6 +364,8 @@ function PlanningRegister({
               key={view.kind + department}
               plans={register}
               title={title}
+              supervisorName={management && view.kind === "department"
+                ? departments.find(d => d.id === view.id)?.supervisorName : undefined}
               initialFilter={view.kind === "department" ? view.filter : "pending"}
               management={management}
               queue={view.kind === "queue"}
