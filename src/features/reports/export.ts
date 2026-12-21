@@ -22,6 +22,7 @@ export interface ExcelExportOptions<T> {
 }
 
 export interface PdfExportOptions {
+  cloneDocument?: (element: HTMLElement) => HTMLElement;
   fileName?: string;
   orientation?: "portrait" | "landscape";
   pageFormat?: "a4" | "a3" | "letter";
@@ -33,6 +34,7 @@ export interface PdfExportOptions {
 }
 
 export interface PrintOptions {
+  cloneDocument?: (element: HTMLElement) => HTMLElement;
   title?: string;
   extraCss?: string;
   closeAfterPrint?: boolean;
@@ -263,6 +265,7 @@ export async function exportElementToPdf(
     backgroundColor = "#FFFFFF",
     imageQuality = 0.96,
     onProgress,
+    cloneDocument,
   }: PdfExportOptions = {},
 ): Promise<void> {
   if (typeof window === "undefined") {
@@ -270,6 +273,7 @@ export async function exportElementToPdf(
   }
   if (!element) throw new Error("تعذر العثور على محتوى التقرير المطلوب تصديره.");
 
+  const documentSnapshot = cloneDocument?.(element);
   onProgress?.("preparing");
   await waitForImages(element);
   await document.fonts?.ready;
@@ -294,7 +298,7 @@ export async function exportElementToPdf(
     background: backgroundColor,
     zIndex: "-1",
   });
-  const isolatedReport = element.cloneNode(true) as HTMLElement;
+  const isolatedReport = documentSnapshot ?? element.cloneNode(true) as HTMLElement;
   isolatedReport.dataset.pdfRendering = "true";
   isolatedReport.style.width = `${sourceWidth}px`;
   isolatedReport.style.maxWidth = "none";
@@ -463,6 +467,7 @@ export async function printElement(
     title = "تقرير مِرصد",
     extraCss = "",
     closeAfterPrint = true,
+    cloneDocument,
   }: PrintOptions = {},
 ): Promise<void> {
   if (typeof window === "undefined") {
@@ -496,7 +501,7 @@ export async function printElement(
   `;
   printDocument.head.appendChild(printStyles);
 
-  const printableContent = element.cloneNode(true) as HTMLElement;
+  const printableContent = cloneDocument?.(element) ?? element.cloneNode(true) as HTMLElement;
   printableContent.setAttribute("dir", "rtl");
   printDocument.body.appendChild(printableContent);
 

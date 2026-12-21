@@ -35,10 +35,12 @@ function executionStatePresentation(state: TaskExecutionState) {
 export function LiveExecutionPanel({
   tasks,
   showDepartment = false,
+  refreshRevision = 0,
   description = "حالة الموظفين والمهام الجارية، مع تمييز الوقت الفعلي عن المدة التقديرية.",
 }: {
   tasks: Task[];
   showDepartment?: boolean;
+  refreshRevision?: number;
   description?: string;
 }) {
   const {
@@ -65,7 +67,7 @@ export function LiveExecutionPanel({
     () => activeTaskIdsKey ? activeTaskIdsKey.split(":") : [],
     [activeTaskIdsKey],
   );
-  const activityRequestKey = `${activeTaskIdsKey}:${activityReloadKey}`;
+  const activityRequestKey = `${activeTaskIdsKey}:${refreshRevision}:${activityReloadKey}`;
   const activityState = activeTaskIds.length === 0
     ? "loaded"
     : activityLoadResult?.key === activityRequestKey

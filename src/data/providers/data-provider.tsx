@@ -28,6 +28,7 @@ import {
   canDeletePendingGoal,
   canDeletePendingTask,
   canApproveGoals,
+  canAccessRoute,
   canEditOwnTaskSubmission,
   canEditArchivedData,
   canEditGoal,
@@ -131,6 +132,7 @@ import type {
 import { canUseTaskTimer } from "../../lib/task-timer";
 import { createSeedData, demoAccounts } from "../mock/seed";
 import { listMockDeletionAuditLogs } from "../mock/deletion-audit";
+import { GoalApprovalAccessContext } from "./goal-approval-access";
 import { DataContext } from "./context";
 import { DataProviderError, GoalLimitError, ValidationError } from "./errors";
 import { applyGoalFilters, applyTaskFilters } from "./filters";
@@ -700,6 +702,7 @@ export function DataProvider({
 }: DataProviderProps) {
   const initialStore = useMemo(() => normalizeStore(createSeedData()), []);
   const [store, setStore] = useState<DataStore>(initialStore);
+  const [restoreFailed, setRestoreFailed] = useState(false);
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -736,6 +739,7 @@ export function DataProvider({
         const fallback = normalizeStore(createSeedData());
         storeRef.current = fallback;
         setStore(fallback);
+        setRestoreFailed(true);
         setError(`تعذر تحميل البيانات المحلية: ${errorMessage(caughtError)}`);
       } finally {
         setIsHydrated(true);
@@ -748,7 +752,7 @@ export function DataProvider({
   }, [sessionStorageKey, storageKey]);
 
   useEffect(() => {
-    if (!isHydrated) return;
+    if (!isHydrated || restoreFailed) return;
     try {
       window.localStorage.setItem(storageKey, JSON.stringify(store));
     } catch (caughtError) {
@@ -756,7 +760,7 @@ export function DataProvider({
         setError(`تعذر حفظ البيانات المحلية: ${errorMessage(caughtError)}`),
       );
     }
-  }, [isHydrated, storageKey, store]);
+  }, [isHydrated, restoreFailed, storageKey, store]);
 
   const baseCurrentUser =
     store.users.find((user) => user.id === sessionUserId && user.isActive) ?? null;
@@ -3340,6 +3344,10 @@ export function DataProvider({
     dataMode: configuredDataMode,
     connectionStatus,
     currentUser,
+    sessionAccess: {
+      status: isLoading ? "pending" : restoreFailed ? "error" : currentUser ? "allowed" : "unauthenticated",
+      user: currentUser, retry: () => window.location.reload(),
+    },
     isAuthenticated: Boolean(currentUser),
     users,
     departments,
@@ -3471,7 +3479,9 @@ export function DataProvider({
   return (
     <TaskListActionsProvider value={taskListActions}>
       <TaskDetailActionsProvider value={taskDetailActions}>
-        <DataContext.Provider value={value}>{children}</DataContext.Provider>
+        <GoalApprovalAccessContext.Provider value={{ status: currentUserCanApproveGoals && canAccessRoute(currentUser, "/goal-approvals") ? "allowed" : "denied" }}>
+          <DataContext.Provider value={value}>{children}</DataContext.Provider>
+        </GoalApprovalAccessContext.Provider>
       </TaskDetailActionsProvider>
     </TaskListActionsProvider>
   );

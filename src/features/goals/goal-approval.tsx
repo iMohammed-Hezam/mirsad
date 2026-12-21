@@ -14,6 +14,7 @@ import {
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import { useGoalApprovalAccess } from "@/data/providers/goal-approval-access";
 import { useData } from "@/data/providers/data-provider";
 import { PageHeader } from "@/components/page-header";
 import {
@@ -27,10 +28,7 @@ import {
   Textarea,
 } from "@/components/ui";
 import { formatArabicDate } from "@/lib/date-utils";
-import {
-  canApproveGoals,
-  canDeletePendingGoal,
-} from "@/lib/permissions";
+import { canDeletePendingGoal } from "@/lib/permissions";
 import { getPendingGoalDeletionRelationshipError } from "@/lib/goal-deletion";
 import { PendingGoalDeletionDialog } from "@/features/goals/pending-goal-deletion-dialog";
 import {
@@ -63,7 +61,6 @@ export function GoalApprovalsPage() {
     allTasks,
     departments,
     users,
-    settings,
     goalApprovalEvents,
     reviewGoalApproval,
   } = useData();
@@ -71,7 +68,7 @@ export function GoalApprovalsPage() {
   const [deletionTarget, setDeletionTarget] = useState<Goal | null>(null);
   const [note, setNote] = useState("");
   const [workingId, setWorkingId] = useState<string | null>(null);
-  const allowed = canApproveGoals(currentUser, settings);
+  const allowed = useGoalApprovalAccess();
   const pendingGoals = useMemo(
     () => goals
       .filter((goal) => !goal.deletedAt && !goal.archivedAt && goal.approvalStatus === "pending")

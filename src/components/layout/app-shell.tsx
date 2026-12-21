@@ -29,11 +29,11 @@ import {
   BriefcaseBusiness,
   X,
 } from "lucide-react";
-import { useApplicationSeasons } from "@/features/seasons/application-provider";
+import { useApplicationSeasons, useSeasonsManagementDecision } from "@/features/seasons/application-provider";
 import { canManageSeasons } from "@/features/seasons/data-source";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useData } from "@/data/providers/data-provider";
 import {
   getDashboardContentGate,
@@ -42,11 +42,13 @@ import {
 import { formatArabicDate, getWeekLabel } from "@/lib/date-utils";
 import { getNotificationHref } from "@/lib/notification-routing";
 import { cn, initials } from "@/lib/utils";
-import { canAccessRoute, canApproveGoals, getDefaultRouteForUser } from "@/lib/permissions";
+import { useGoalApprovalAccess, useGoalApprovalDecision } from "@/data/providers/goal-approval-access";
+import { canAccessRoute, getDefaultRouteForUser } from "@/lib/permissions";
 import {
   getWorkspaceRestorationPhase,
   WorkspaceRestorationScreen,
 } from "@/features/auth/workspace-restoration";
+import { Card, CardContent } from "@/components/ui";
 import { ROLE_LABELS } from "@/types";
 
 type NavItem = {
@@ -234,8 +236,10 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
   const pathname = usePathname();
   const router = useRouter();
   const dashboardCoreState = useDashboardCoreState();
+  const canShowGoalApprovals = useGoalApprovalAccess();
+  const goalDecision = useGoalApprovalDecision();
   const {
-    currentUser,
+    sessionAccess,
     isAuthenticated,
     isLoading: initialLoading,
     isHydrated: fullSnapshotReady,
@@ -267,14 +271,34 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
     notificationLoadStatus === "idle" || notificationLoadStatus === "pending";
   const notificationFailed = notificationLoadStatus === "error";
 
+  const seasonsDecision = useSeasonsManagementDecision();
+  const seasonsRuntime = useApplicationSeasons();
+  const seasonsPending = pathname === "/seasons" &&
+    (seasonsDecision === null || (seasonsDecision && !seasonsRuntime));
+  const currentUser = sessionAccess.user;
+  const sessionAllowed = sessionAccess.status === "allowed" && isAuthenticated && !!currentUser;
+  let redirect: string | null = null;
+  if (sessionAccess.status === "unauthenticated" || sessionAccess.status === "denied") {
+    redirect = "/login";
+  } else if (sessionAllowed && !seasonsPending) {
+    if (!canAccessRoute(currentUser, pathname, seasonsDecision === true)) redirect = getDefaultRouteForUser(currentUser);
+    else if (currentUser.role === "department_supervisor" && pathname === "/dashboard") redirect = "/department";
+    else if (currentUser.role === "management" && (/\/(new|edit)$/.test(pathname) || pathname.includes("/edit/"))) {
+      redirect = pathname.startsWith("/tasks") ? "/tasks" : "/goals";
+    }
+  }
+  const approvalRoute = pathname === "/goal-approvals";
+  const routeAllowed = sessionAllowed && !seasonsPending && !redirect && (!approvalRoute || canShowGoalApprovals);
+  const goalDenied = sessionAllowed && approvalRoute && goalDecision.status === "denied";
   const pageKey = pathname.split("/").filter(Boolean).at(-1) ?? "dashboard";
   const planningTitle = currentUser?.role === "management" ? "خطط الأقسام" : "وضع الخطة";
   const pageTitle = title ?? (pathname === "/plan-setup" ? planningTitle : undefined) ?? titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
   const systemName = settings.systemName?.trim() || "مُنجز";
 
-  useEffect(() => {
-    document.title = `${pageTitle} | ${systemName}`;
-  }, [pageTitle, systemName]);
+  useLayoutEffect(() => {
+    document.title = routeAllowed ? `${pageTitle} | ${systemName}` : "مُنجز";
+    return () => { document.title = "مُنجز"; };
+  }, [pageTitle, routeAllowed, systemName]);
 
   useEffect(() => {
     if (!notificationReady) return;
@@ -307,27 +331,8 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
   );
 
   useEffect(() => {
-    if (initialLoading) return;
-    if (!isAuthenticated || !currentUser) {
-      router.replace("/login");
-      return;
-    }
-    // The Seasons route resolves its session-scoped management decision independently.
-    if (pathname !== "/seasons" && !canAccessRoute(currentUser, pathname)) {
-      router.replace(getDefaultRouteForUser(currentUser));
-      return;
-    }
-    if (currentUser.role === "department_supervisor" && pathname === "/dashboard") {
-      router.replace("/department");
-      return;
-    }
-    if (
-      currentUser.role === "management" &&
-      (/\/(new|edit)$/.test(pathname) || pathname.includes("/edit/"))
-    ) {
-      router.replace(pathname.startsWith("/tasks") ? "/tasks" : "/goals");
-    }
-  }, [currentUser, initialLoading, isAuthenticated, pathname, router]);
+    if (redirect) router.replace(redirect);
+  }, [redirect, router]);
 
   const contentGate = currentUser
     ? getDashboardContentGate({
@@ -378,7 +383,15 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
     };
   }, [notificationOpen, userOpen]);
 
-  if (restorationPhase !== "ready") {
+  if (redirect) return null;
+  if (!routeAllowed && !goalDenied) {
+    return <WorkspaceRestorationScreen
+      failed={sessionAccess.status === "error" || (sessionAllowed && goalDecision.status === "error")}
+      systemName={systemName}
+      onRetry={sessionAllowed && approvalRoute ? () => goalDecision.retry?.() : sessionAccess.retry}
+    />;
+  }
+  if (restorationPhase !== "ready" && !goalDenied) {
     return (
       <WorkspaceRestorationScreen
         failed={restorationPhase === "restore-error"}
@@ -438,8 +451,8 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
   const meetingNav = canAccessRoute(currentUser, "/meeting-outputs")
     ? planningNav.flatMap(item => item.href === "/weekly" ? [item, { label: "مخرجات الاجتماعات", href: "/meeting-outputs", icon: ClipboardList }] : [item])
     : planningNav;
-  const visibleMainNav = fullSnapshotReady && canApproveGoals(currentUser, settings)
-    ? meetingNav.flatMap((item, index) => index === 0 ? [item, goalApprovalNav] : [item])
+  const visibleMainNav = canShowGoalApprovals
+    ? [...meetingNav.slice(0, 1), goalApprovalNav, ...meetingNav.slice(1)]
     : meetingNav;
   const navigationWithTaskApprovals = (currentUser.role === "super_admin" && Boolean(activeSupportSession)) || currentUser.role === "department_supervisor"
     ? visibleMainNav.flatMap((item, index) => index === 0 ? [item, taskApprovalNav] : [item])
@@ -540,7 +553,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
           </button>
 
           <div className="min-w-0">
-            <p className="truncate text-sm font-black text-[#123F5D] sm:text-base">{pageTitle}</p>
+            <p className="truncate text-sm font-black text-[#123F5D] sm:text-base">{routeAllowed ? pageTitle : systemName}</p>
             <p className="mt-0.5 hidden text-[10px] text-slate-400 sm:block">{getWeekLabel(new Date())}</p>
           </div>
 
@@ -737,7 +750,15 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
         </header>
 
         <main className="page-enter mx-auto w-full max-w-[1700px] p-4 sm:p-6 lg:p-8">
-          {contentGate.status === "ready" ? children : contentGate.status === "error" ? (
+          {goalDenied ? (
+            <Card>
+              <CardContent className="py-20 text-center">
+                <ShieldCheck className="mx-auto h-11 w-11 text-slate-300" />
+                <h1 className="mt-4 text-lg font-black text-[#123F5D]">لا تملك صلاحية اعتماد الأهداف</h1>
+                <p className="mt-2 text-sm text-slate-500">يحدد مدير النظام جهة الاعتماد من إعدادات النظام.</p>
+              </CardContent>
+            </Card>
+          ) : contentGate.status === "ready" ? children : contentGate.status === "error" ? (
             <div className="mx-auto mt-10 max-w-xl rounded-2xl border border-red-100 bg-white p-8 text-center shadow-sm">
               <span className="mx-auto grid h-12 w-12 place-items-center rounded-xl bg-red-50 text-[#D64545]">
                 <Database className="h-5 w-5" />

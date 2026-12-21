@@ -13,6 +13,7 @@ import {
   isDepartmentScopedRole,
   normalizeUserDepartmentIds,
 } from "../../lib/user-departments";
+import { supabaseSessionKey } from "../../lib/auth-session";
 import { isGoalLimitOnlyUpdate } from "../../lib/permissions";
 import {
   getPendingGoalDeletionReasonError,
@@ -355,6 +356,18 @@ function uniqueIds(ids: readonly string[]): string[] {
   return [...new Set(ids.filter(Boolean))];
 }
 
+// Date.parse normalizes timezone offsets but drops PostgreSQL's sub-millisecond
+// digits. Compare those digits before breaking equal instants by UUID.
+function compareNonCompletionReports(a: TaskNonCompletionReportRow, b: TaskNonCompletionReportRow) {
+  const milliseconds = Date.parse(b.created_at) - Date.parse(a.created_at);
+  if (milliseconds) return milliseconds;
+  const fraction = (timestamp: string) =>
+    (timestamp.match(/\.(\d+)/)?.[1] ?? "").padEnd(6, "0").slice(3, 6);
+  const microseconds = Number(fraction(b.created_at)) - Number(fraction(a.created_at));
+  if (microseconds) return microseconds;
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -685,17 +698,122 @@ export class SupabaseDataAdapter {
 
   async getTaskNonCompletionReports(
     taskIds: readonly string[],
+    managementDashboard?: {
+      user: Pick<User, "id" | "role" | "isActive">;
+      sessionKey: string;
+      isCurrent: () => boolean;
+    },
   ): Promise<TaskNonCompletionReport[]> {
-    const scopedTaskIds = uniqueIds(taskIds);
-    if (scopedTaskIds.length === 0) return [];
-    const response = await this.client
-      .from("task_non_completion_reports")
-      .select("*")
-      .in("task_id", scopedTaskIds)
-      .order("created_at", { ascending: false });
-    return requireData("load-task-non-completion-reports", response).map(
-      (row: TaskNonCompletionReportRow) => mapTaskNonCompletionReportRow(row),
-    );
+    const ids = uniqueIds(taskIds.map((id) => id.toLowerCase()));
+    if (!ids.length) return [];
+    const operation = "load-task-non-completion-reports";
+    const client = this.client;
+    const endpoint = client.from("task_non_completion_reports").url;
+    const encoder = new TextEncoder();
+    const cursorReserve = "00000000-0000-0000-0000-000000000000";
+    const maxUrlBytes = 4000;
+    const maxBatchIds = 96;
+
+    // Task IDs and report cursors come from PostgreSQL UUID columns. Restrict the
+    // IN list to UUIDs before constructing the PostgREST filter.
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+    if (ids.some((id) => !uuid.test(id))) {
+      throw new SupabaseValidationError(operation, "معرّف المهمة غير صالح.");
+    }
+
+    // The management Core contains the complete readable task set. The inner
+    // join applies task RLS on every page. Intersect with this Core generation
+    // too, since a new task could become visible while its reports are loading.
+    const coreIds = managementDashboard ? new Set(ids) : null;
+    const joinedReports = "*,tasks!inner()";
+    function pageUrl(batch: string[] | null, cursor?: string): URL {
+      const url = new URL(endpoint);
+      url.searchParams.set("select", batch ? "*" : joinedReports);
+      if (batch) url.searchParams.set("task_id", `in.(${batch.join(",")})`);
+      url.searchParams.set("order", "id.asc");
+      url.searchParams.set("limit", "200");
+      if (cursor) url.searchParams.set("id", `gt.${cursor}`);
+      return url;
+    }
+
+    function taskBatches() {
+      const batches: string[][] = [];
+      let batch: string[] = [];
+      for (const id of ids) {
+        const candidate = [...batch, id];
+        if (candidate.length > maxBatchIds ||
+            encoder.encode(pageUrl(candidate, cursorReserve).href).length > maxUrlBytes) {
+          if (!batch.length) throw new SupabaseValidationError(operation, "رابط التقارير طويل جدًا.");
+          batches.push(batch);
+          batch = [];
+        }
+        batch.push(id);
+      }
+      batches.push(batch);
+      return batches;
+    }
+
+    async function currentToken() {
+      const { data, error } = await client.auth.getSession();
+      const session = data.session;
+      if (error || !session?.access_token) throw new SupabaseAuthenticationError();
+      if (managementDashboard && (
+        !managementDashboard.isCurrent() || !managementDashboard.user.isActive ||
+        managementDashboard.user.role !== "management" || session.user.id !== managementDashboard.user.id ||
+        supabaseSessionKey(session.access_token) !== managementDashboard.sessionKey
+      )) throw new SupabaseAuthenticationError();
+      return session.access_token;
+    }
+    const queue = (managementDashboard ? [null] : taskBatches()).values();
+    const token = await currentToken();
+    const controller = new AbortController();
+    const rows = new Map<string, TaskNonCompletionReportRow>();
+    async function readBatches() {
+      for (const batchIds of queue) {
+        let cursor: string | undefined;
+        while (true) {
+          if (await currentToken() !== token) throw new SupabaseAuthenticationError();
+          controller.signal.throwIfAborted();
+          const url = pageUrl(batchIds, cursor);
+          if (encoder.encode(url.href).length > maxUrlBytes) {
+            throw new SupabaseValidationError(operation, "رابط التقارير طويل جدًا.");
+          }
+          // A fresh builder per page keeps its URL and headers local to this worker.
+          const relation = client.from("task_non_completion_reports");
+          relation.url = url;
+          // Pin requests to the initiating session even if auth changes during fetch.
+          const query = batchIds ? relation.select("*") : relation.select(joinedReports);
+          const result = await query
+            .setHeader("Authorization", `Bearer ${token}`)
+            .abortSignal(controller.signal)
+            .retry(false);
+          if (result.error || !result.data) {
+            // Gateway and SDK error details can contain the full request URL.
+            throw new SupabaseAdapterError(operation, "تعذر تحميل تقارير عدم الإنجاز.");
+          }
+          const page = result.data;
+          if (!page.length) break;
+          const lastId = page[page.length - 1].id;
+          if (!uuid.test(lastId) || (cursor && lastId <= cursor)) {
+            throw new SupabaseAdapterError(operation, "تعذرت متابعة صفحات التقارير.");
+          }
+          for (const row of page) {
+            if (!coreIds || coreIds.has(row.task_id)) rows.set(row.id, row);
+          }
+          cursor = lastId;
+        }
+      }
+    }
+
+    try {
+      await Promise.all([readBatches(), readBatches()]);
+      if (await currentToken() !== token) throw new SupabaseAuthenticationError();
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
+
+    return [...rows.values()].sort(compareNonCompletionReports).map(mapTaskNonCompletionReportRow);
   }
 
   async getRecentTaskReminderEvents(

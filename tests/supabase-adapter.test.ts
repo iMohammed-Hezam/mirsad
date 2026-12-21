@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PostgrestClient } from "@supabase/postgrest-js";
 import type { PostgrestError, Session } from "@supabase/supabase-js";
 
 import {
@@ -187,6 +188,9 @@ function readClient(options: {
   additionalProfiles?: ProfileRow[];
   additionalDepartments?: DepartmentRow[];
   additionalMemberships?: ProfileDepartmentRow[];
+  pageCap?: number;
+  failAssignmentContinuation?: boolean;
+  sessionAtEnd?: Session;
   additionalTasks?: TaskRow[];
   additionalAssignees?: TaskAssigneeRow[];
   rpcResponses?: Partial<
@@ -221,7 +225,7 @@ function readClient(options: {
   const queryCalls: Array<{
     table: string;
     columns: string;
-    filters: Array<{ kind: "eq" | "in" | "gte" | "or"; column: string; value: unknown }>;
+    filters: Array<{ kind: "eq" | "in" | "gte" | "gt" | "or"; column: string; value: unknown }>;
     order: { column: string; ascending: boolean } | null;
   }> = [];
   const authCalls: string[] = [];
@@ -229,7 +233,7 @@ function readClient(options: {
     auth: {
       getSession: async () => {
         authCalls.push("getSession");
-        return { data: { session: options.session ?? null }, error: null };
+        return { data: { session: (authCalls.length > 1 ? options.sessionAtEnd : null) ?? options.session ?? null }, error: null };
       },
       getUser: async () => {
         authCalls.push("getUser");
@@ -242,7 +246,7 @@ function readClient(options: {
         table,
         columns: "*",
         filters: [] as Array<{
-          kind: "eq" | "in" | "gte" | "or";
+          kind: "eq" | "in" | "gte" | "gt" | "or";
           column: string;
           value: unknown;
         }>,
@@ -263,12 +267,21 @@ function readClient(options: {
               return Boolean(eqMatch && String((row as Record<string, unknown>)[eqMatch[1]]) === eqMatch[2]);
             });
         }
+        if (filter.kind === "gt") return String(rowValue) > String(filter.value);
         if (filter.kind === "eq") return rowValue === filter.value;
         if (filter.kind === "in") return (filter.value as unknown[]).includes(rowValue);
         return String(rowValue) >= String(filter.value);
       });
+      let limit = Infinity;
+      let countRequested = false;
       const query = {
-        select: (columns = "*") => {
+        setHeader: () => query,
+        gt: (column: string, value: unknown) => {
+          call.filters.push({ kind: "gt", column, value });
+          return query;
+        },
+        select: (columns = "*", options?: { count?: string }) => {
+          countRequested = options?.count === "exact";
           call.columns = columns;
           return query;
         },
@@ -292,7 +305,9 @@ function readClient(options: {
           call.order = { column, ascending: options?.ascending ?? true };
           return query;
         },
-        limit: () => query,
+        abortSignal: () => query,
+        retry: () => query,
+        limit: (max: number) => { limit = max; return query; },
         maybeSingle: async () => {
           const error = options.tableErrors?.[table] ?? null;
           if (error) return { data: null, error };
@@ -303,7 +318,13 @@ function readClient(options: {
           const error = options.tableErrors?.[table] ?? null;
           if (error) return Promise.resolve({ data: null, error }).then(resolve, reject);
           const rows = tables[table].filter(matches);
-          return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+          if (options.failAssignmentContinuation && table === "task_assignees" &&
+              call.filters.some(f => f.kind === "gt") && call.filters.some(f => f.column === "task_id")) {
+            return Promise.resolve({ data: null, error: postgrestError("57014", "timeout") }).then(resolve, reject);
+          }
+          if (call.order?.column === "id") rows.sort((a, b) => a.id.localeCompare(b.id));
+          return Promise.resolve({ data: rows.slice(0, Math.min(limit, options.pageCap ?? Infinity)),
+            count: countRequested ? rows.length : null, error: null }).then(resolve, reject);
         },
       };
       return query;
@@ -327,7 +348,11 @@ function readClient(options: {
                 name === "delete_pending_task"
               ? true
             : 0;
-      return Promise.resolve({ data, error: null });
+      const response = Object.assign(Promise.resolve({ data, error: null }), {
+        setHeader: () => response,
+        abortSignal: () => response,
+      });
+      return response;
     },
   };
   return {
@@ -461,7 +486,9 @@ test("Dashboard core supports P3A and operational roles with verified role conte
 });
 
 test("Management dashboard core loads only the nine operational landing sources", async () => {
-  const { client, rpcCalls, tableCalls } = readClient();
+  const { client, rpcCalls, tableCalls } = readClient({
+    session: { user: { id: profile.id }, access_token: "fixture-token" } as Session,
+  });
   const currentUser = mapProfileRow({ ...profile, role: "management" }, []);
 
   const core = await createSupabaseDataAdapter(client).loadDashboardCore(
@@ -529,6 +556,7 @@ test("Department Supervisor core scopes landing work by verified membership and 
     created_by: otherProfile.id,
   };
   const { client, rpcCalls, tableCalls, queryCalls } = readClient({
+    session: { access_token: "fixture", user: { id: profile.id } } as Session,
     additionalDepartments: [otherDepartment],
     additionalProfiles: [otherProfile],
     additionalTasks: [sharedTask, unrelatedTask],
@@ -559,7 +587,10 @@ test("Department Supervisor core scopes landing work by verified membership and 
   assert.equal(tableCalls.includes("task_messages"), false);
   assert.equal(tableCalls.includes("task_routing_events"), false);
   assert.equal(tableCalls.includes("task_activity_events"), false);
-  assert.equal(tableCalls.length, 8);
+  const assigneeCalls = queryCalls.filter(call => call.table === "task_assignees");
+  assert.equal(assigneeCalls.length, 2);
+  assert.ok(assigneeCalls[0].filters.some(f => f.column === "profile_id" && f.value === profile.id));
+  assert.ok(assigneeCalls[1].filters.some(f => f.column === "task_id" && f.kind === "in"));
   assert.deepEqual(rpcCalls, ["app_current_date"]);
 
   const taskQuery = queryCalls.find((call) => call.table === "tasks");
@@ -1122,4 +1153,201 @@ test("non-admin snapshot refresh does not invoke admin-only mutation RPCs", asyn
   } finally {
     profile.role = "admin";
   }
+});
+
+function managementPagingFixture() {
+  // Both collections have timestamp ties. A single task's assignments span
+  // several server-limited pages, independently of the task page boundaries.
+  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const tasks = Array.from({ length: 1103 }, (_, i) => ({
+    ...task, id: id(i), created_at: i % 2 ? now : "2026-07-14T08:00:00.000001Z",
+  }));
+  const assignments = Array.from({ length: 1483 }, (_, i) => ({
+    ...assignee, id: id(i), task_id: tasks[i < 381 ? 0 : i - 380].id, profile_id: id(i),
+  }));
+  const compare = (a: TaskRow | TaskAssigneeRow, b: TaskRow | TaskAssigneeRow) =>
+    a.created_at === b.created_at ? a.id.localeCompare(b.id) :
+      a.created_at === now ? -1 : 1;
+  const tables = {
+    tasks: tasks.sort(compare), task_assignees: assignments.sort(compare), goals: [goal],
+    profiles: [profile], profile_departments: [profileDepartment], departments: [department],
+    system_settings: [settings], goal_approvers: [],
+  };
+  const cap = 137;
+  const controls = {
+    withCount: true, countDelta: 0, sessionId: "one", revision: 0, currentScope: true,
+    onPage: null as ((table: string, offset: number) => void) | null,
+  };
+  const token = () => `fixture.${btoa(JSON.stringify({ session_id: controls.sessionId, iat: controls.revision }))}.fixture`;
+  const headersUsed = new Set<string | null>();
+  const pages: Array<{ table: string; offset: number }> = [];
+  let inFlight = 0;
+  let peak = 0;
+  const client = new PostgrestClient("https://fixture.invalid/rest/v1", {
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const table = url.pathname.split("/").at(-1) as keyof typeof tables;
+      const headers = new Headers(init?.headers);
+      headersUsed.add(headers.get("Authorization"));
+      if (table !== "tasks" && table !== "task_assignees") {
+        if (url.pathname.endsWith("/app_current_date")) return Response.json("2026-07-14");
+        return Response.json(tables[table]);
+      }
+      inFlight++;
+      peak = Math.max(peak, inFlight);
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        assert.equal(url.searchParams.get("order"), "created_at.asc,id.asc");
+        const filter = url.searchParams.get("or");
+        let offset = 0;
+        if (filter) {
+          const key = tables[table].findIndex(row => filter ===
+            `(created_at.gt.${row.created_at},and(created_at.eq.${row.created_at},id.gt.${row.id}))`);
+          assert.notEqual(key, -1);
+          offset = key + 1;
+        }
+        pages.push({ table, offset });
+        controls.onPage?.(table, offset);
+        const limit = Math.min(Number(url.searchParams.get("limit")), cap);
+        const page = tables[table].slice(offset, offset + limit);
+        const counted = headers.get("Prefer")?.includes("count=exact");
+        assert.equal(Boolean(counted), !offset);
+        const responseHeaders = controls.withCount && counted
+          ? { "Content-Range": `${offset}-${offset + page.length - 1}/${tables[table].length + controls.countDelta}` } : undefined;
+        return Response.json(page, { headers: responseHeaders });
+      } finally {
+        inFlight--;
+      }
+    },
+  });
+  const authenticated = Object.assign(client, { auth: { getSession: async () => ({
+    data: { session: { user: { id: profile.id }, access_token: token() } }, error: null,
+  }) } });
+  const adapter = createSupabaseDataAdapter(authenticated as unknown as MirsadSupabaseClient);
+  const user = mapProfileRow({ ...profile, role: "management" });
+  return {
+    controls, tasks, assignments, pages, headersUsed, token, peak: () => peak,
+    read: () => adapter.loadDashboardCore("management", { currentUser: user, isCurrent: () => controls.currentScope }),
+  };
+}
+
+test("Management Core returns every task and assignment across timestamp ties and a smaller server cap", async () => {
+  for (const withCount of [true, false]) {
+    const f = managementPagingFixture();
+    f.controls.withCount = withCount;
+    const initial = f.token();
+    f.controls.onPage = () => { f.controls.revision++; };
+    const core = await f.read();
+    assert.deepEqual(core.tasks.map(t => t.id), f.tasks.map(t => t.id));
+    for (const t of core.tasks) {
+      assert.deepEqual(t.assigneeIds, f.assignments.filter(row => row.task_id === t.id).map(row => row.profile_id));
+    }
+    assert.equal(f.peak(), 2);
+    assert.deepEqual([...f.headersUsed], [`Bearer ${initial}`]);
+    for (const [name, total] of [["tasks", 1103], ["task_assignees", 1483]] as const) {
+      assert.equal(f.pages.filter(page => page.table === name).length, Math.ceil(total / 137) + Number(!withCount));
+    }
+  }
+});
+
+test("Management Core rejects a failed continuation and starts the retry from the beginning", async () => {
+  const f = managementPagingFixture();
+  f.controls.onPage = (table, offset) => {
+    if (table === "task_assignees" && offset === 137) throw Error("fixture transport failure");
+  };
+  await assert.rejects(f.read());
+  f.controls.onPage = null;
+  const core = await f.read();
+  assert.equal(core.tasks.length, 1103);
+  assert.equal(core.tasks.reduce((n, t) => n + t.assigneeIds.length, 0), 1483);
+  assert.equal(f.pages.filter(p => p.table === "task_assignees" && !p.offset).length, 2);
+});
+
+test("Management Core rejects a session replacement or a revoked visit scope between pages", async () => {
+  for (const change of ["session", "scope"]) {
+    const f = managementPagingFixture();
+    f.controls.onPage = () => {
+      if (change === "session") f.controls.sessionId = "two";
+      else f.controls.currentScope = false;
+    };
+    await assert.rejects(f.read(), SupabaseValidationError);
+    assert.ok(f.pages.every(p => !p.offset));
+  }
+});
+
+test("Management Core rejects an empty continuation before the server's exact total", async () => {
+  const f = managementPagingFixture();
+  f.controls.countDelta = 1;
+  await assert.rejects(f.read(), /تغيّرت نتائج لوحة الإدارة/);
+});
+
+test("Management Core rechecks the owner after both scans even if the final page completes", async () => {
+  const f = managementPagingFixture();
+  f.controls.onPage = (table, offset) => {
+    if (table === "task_assignees" && offset + 137 >= f.assignments.length) {
+      f.controls.currentScope = false;
+    }
+  };
+  await assert.rejects(f.read(), SupabaseValidationError);
+  assert.equal(f.pages.filter(p => p.table === "task_assignees").length, Math.ceil(1483 / 137));
+});
+
+test("Supervisor Core exhausts capped pages, including shared and personally assigned external tasks", async () => {
+  const currentUser = mapProfileRow({ ...profile, role: "department_supervisor", department_id: department.id });
+  const session = { access_token: "fixture", user: { id: currentUser.id } } as Session;
+  const additionalTasks = Array.from({ length: 1581 }, (_, i) => {
+    const external = i % 3 === 0;
+    return { ...task, id: `extra-${String(i).padStart(4, "0")}`,
+      department_id: external ? "other" : department.id,
+      requesting_department_id: external ? "other" : department.id };
+  });
+  const additionalAssignees = additionalTasks.map((row, i) => ({
+    ...assignee, id: `personal-${String(i).padStart(4, "0")}`, task_id: row.id,
+  }));
+  for (let i = 0; i < 1005; i++) {
+    additionalAssignees.push({ ...assignee, id: `co-${String(i).padStart(4, "0")}`, profile_id: `co-worker-${i}` });
+  }
+  const options = { session, pageCap: 43, additionalTasks, additionalAssignees };
+  const { client, queryCalls } = readClient(options);
+  const core = await createSupabaseDataAdapter(client).loadDashboardCore("department_supervisor", { currentUser });
+  assert.deepEqual(new Set(core.tasks.map(t => t.id)), new Set([task.id, ...additionalTasks.map(t => t.id)]));
+  const pairs = core.tasks.flatMap(t => t.assigneeIds.map(id => [t.id, id]));
+  assert.deepEqual(pairs.sort(), [assignee, ...additionalAssignees].map(row => [row.task_id, row.profile_id]).sort());
+  for (const call of queryCalls.filter(c => ["tasks", "task_assignees"].includes(c.table))) {
+    for (const filter of call.filters.filter(f => f.kind === "in")) {
+      assert.ok((filter.value as string[]).length <= 128);
+    }
+  }
+  assert.ok(core.tasks.filter(t => t.departmentId === department.id).length > 1000);
+  assert.ok(core.tasks.find(t => t.id === task.id)!.assigneeIds.length > 1000);
+  for (const failure of [
+    { failAssignmentContinuation: true },
+    { sessionAtEnd: { ...session, access_token: "different-login" } },
+    { session: { ...session, user: { ...session.user, id: "other-supervisor" } } },
+  ]) {
+    const failing = readClient({ ...options, ...failure });
+    await assert.rejects(createSupabaseDataAdapter(failing.client).loadDashboardCore("department_supervisor", { currentUser }));
+  }
+});
+
+
+test("Supervisor pagination continues without a count and fails on an incomplete or repeating page", async () => {
+  const { supervisorPages, supervisorSessionKey } = await import("../src/data/supabase/supervisor-dashboard-work");
+  async function consume(pages: Array<{ ids: string[]; count: number | null }>) {
+    return supervisorPages<{ id: string }>("fixture", () => {
+      const page = pages.shift();
+      if (!page) throw Error("Unexpected continuation");
+      const result = Promise.resolve({ data: page.ids.map(id => ({ id })), count: page.count, error: null });
+      const query = Object.assign(result, { gt: () => query });
+      return query;
+    }, (_, result) => result.data!);
+  }
+  const sessionToken = (session: string, renewal: number) =>
+    `fixture.${Buffer.from(JSON.stringify({ session_id: session, renewal })).toString("base64url")}.fixture`;
+  assert.equal(supervisorSessionKey(sessionToken("same", 0)), supervisorSessionKey(sessionToken("same", 1)));
+  assert.notEqual(supervisorSessionKey(sessionToken("first", 0)), supervisorSessionKey(sessionToken("second", 0)));
+  assert.deepEqual(await consume([{ ids: ["a"], count: null }, { ids: ["b"], count: null }, { ids: [], count: null }]),
+    [{ id: "a" }, { id: "b" }]);
+  await assert.rejects(consume([{ ids: ["a"], count: 2 }, { ids: [], count: null }]));
+  await assert.rejects(consume([{ ids: ["a"], count: 2 }, { ids: ["a"], count: null }]));
 });

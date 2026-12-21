@@ -498,6 +498,7 @@ export function ManagementDashboard() {
 
       <LiveExecutionPanel
         tasks={visibleTasks}
+        refreshRevision={dashboardCoreState.refreshRevision}
         showDepartment
         description="متابعة التنفيذ الحي عبر جميع الأقسام ضمن الفلاتر الحالية، مع إظهار الموظف والمهمة والقسم."
       />

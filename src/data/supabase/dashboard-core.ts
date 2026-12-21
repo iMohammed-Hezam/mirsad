@@ -1,5 +1,7 @@
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 
+import { supabaseSessionKey } from "../../lib/auth-session";
+import { creationOrder, loadSupervisorWork, supervisorBatches, supervisorPages, supervisorSessionKey, SUPERVISOR_PAGE_SIZE } from "./supervisor-dashboard-work";
 import { recalculateStoreMetrics } from "../../lib/calculations";
 import type {
   AssigneePerformance,
@@ -47,6 +49,7 @@ export type DashboardCoreRole =
 
 export interface DashboardCoreContext {
   currentUser: User;
+  isCurrent?: () => boolean;
 }
 
 export interface DashboardCoreSnapshot {
@@ -201,39 +204,104 @@ function inFilterValues(ids: readonly string[]): string {
   return ids.join(",");
 }
 
+const MANAGEMENT_WORK_PAGE_SIZE = 1000;
+
+type ManagementPageResult<Row> = QueryResult<Row[]> & { count: number | null };
+type ManagementPageQuery<Row> = PromiseLike<ManagementPageResult<Row>> & {
+  or(filter: string): PromiseLike<ManagementPageResult<Row>>;
+};
+
 async function loadManagementCore({
   client,
   context,
   requireData,
   membershipData,
   dateAtLocalNoon,
+  createRoleMismatchError,
 }: SupabaseDashboardCoreDependencies): Promise<DashboardCoreSnapshot> {
+  async function currentSession() {
+    const { data, error } = await client.auth.getSession();
+    if (error || !data.session?.access_token || data.session.user.id !== context.currentUser.id ||
+        !context.currentUser.isActive || context.isCurrent?.() === false) {
+      throw createRoleMismatchError();
+    }
+    return data.session;
+  }
+
+  const session = await currentSession();
+  const sessionKey = supabaseSessionKey(session.access_token);
+  const controller = new AbortController();
+
+  async function verifyOwner() {
+    const current = await currentSession();
+    if (supabaseSessionKey(current.access_token) !== sessionKey) throw createRoleMismatchError();
+  }
+
+  function scoped<T extends {
+    setHeader(name: string, value: string): T;
+    abortSignal(signal: AbortSignal): T;
+  }>(query: T): T {
+    return query.setHeader("Authorization", `Bearer ${session.access_token}`).abortSignal(controller.signal);
+  }
+
+  // Two sequential keyset scans run alongside the seven fixed Core sources.
+  // PostgreSQL orders ties by the UUID primary key, including microsecond timestamps.
+  async function pages<Row extends { created_at: string; id: string }>(
+    operation: string,
+    select: (options: { count?: "exact" }) => ManagementPageQuery<Row>,
+  ): Promise<Row[]> {
+    const rows: Row[] = [];
+    const ids = new Set<string>();
+    let cursor: Row | undefined;
+    let expected: number | null = null;
+    for (;;) {
+      if (cursor) await verifyOwner();
+      controller.signal.throwIfAborted();
+      const query = select(cursor ? {} : { count: "exact" });
+      const result = await (cursor ? query.or(
+        `created_at.gt.${cursor.created_at},and(created_at.eq.${cursor.created_at},id.gt.${cursor.id})`,
+      ) : query);
+      const page = requireData(operation, result);
+      if (!cursor) expected = result.count;
+      for (const row of page) ids.add(row.id);
+      rows.push(...page);
+      const last = page.at(-1);
+      const countMismatch = expected !== null && (rows.length > expected || (!last && rows.length !== expected));
+      if (ids.size !== rows.length || countMismatch) {
+        throw new Error("تغيّرت نتائج لوحة الإدارة أثناء التحميل. أعد المحاولة.");
+      }
+      if (!last || rows.length === expected) return rows;
+      cursor = last;
+    }
+  }
+
   const [
     profilesResult,
     membershipsResult,
     departmentsResult,
     goalsResult,
-    tasksResult,
-    assigneesResult,
+    taskRows,
+    assigneeRows,
     settingsResult,
     goalApproversResult,
     currentDateResult,
   ] = await Promise.all([
-    client.from("profiles").select("*").order("full_name"),
-    client.from("profile_departments").select("*").order("created_at"),
-    client.from("departments").select("*").order("display_order"),
-    client.from("goals").select("*").order("created_at"),
-    client.from("tasks").select("*").order("created_at"),
-    client.from("task_assignees").select("*").order("created_at"),
-    client
-      .from("system_settings")
-      .select("*")
-      .eq("singleton", true)
-      .limit(1)
-      .maybeSingle(),
-    client.from("goal_approvers").select("*").order("created_at"),
-    client.rpc("app_current_date"),
-  ]);
+    scoped(client.from("profiles").select("*").order("full_name")),
+    scoped(client.from("profile_departments").select("*").order("created_at")),
+    scoped(client.from("departments").select("*").order("display_order")),
+    scoped(client.from("goals").select("*").order("created_at")),
+    pages<TaskRow>("load-dashboard-core-tasks", options =>
+      scoped(client.from("tasks").select("*", options).order("created_at").order("id").limit(MANAGEMENT_WORK_PAGE_SIZE).retry(false))),
+    pages<TaskAssigneeRow>("load-dashboard-core-task-assignees", options =>
+      scoped(client.from("task_assignees").select("*", options).order("created_at").order("id").limit(MANAGEMENT_WORK_PAGE_SIZE).retry(false))),
+    scoped(client.from("system_settings").select("*").eq("singleton", true).limit(1)).maybeSingle(),
+    scoped(client.from("goal_approvers").select("*").order("created_at")),
+    scoped(client.rpc("app_current_date")),
+  ]).catch(error => {
+    controller.abort();
+    throw error;
+  });
+  await verifyOwner();
   const profileRows = requireData("load-dashboard-core-profiles", profilesResult);
   const membershipRows = membershipData(
     "load-dashboard-core-profile-departments",
@@ -241,8 +309,6 @@ async function loadManagementCore({
   );
   const departmentRows = requireData("load-dashboard-core-departments", departmentsResult);
   const goalRows = requireData("load-dashboard-core-goals", goalsResult);
-  const taskRows = requireData("load-dashboard-core-tasks", tasksResult);
-  const assigneeRows = requireData("load-dashboard-core-task-assignees", assigneesResult);
   const settingsRow = requireData("load-dashboard-core-settings", settingsResult);
   const goalApproverRows = requireData(
     "load-dashboard-core-goal-approvers",
@@ -294,72 +360,42 @@ async function loadSupervisorCore({
     throw createRoleMismatchError();
   }
 
-  // RLS restricts this collection to readable tasks. Reuse one scoped result
-  // to discover personal cross-department assignments and map assignees.
-  const [assigneesResult, settingsResult, goalApproversResult, currentDateResult] =
-    await Promise.all([
-      client.from("task_assignees").select("*").order("created_at"),
-      client
-        .from("system_settings")
-        .select("*")
-        .eq("singleton", true)
-        .limit(1)
-        .maybeSingle(),
-      client.from("goal_approvers").select("*").order("created_at"),
-      client.rpc("app_current_date"),
-    ]);
-  const visibleAssigneeRows = requireData(
-    "load-dashboard-core-task-assignees",
-    assigneesResult,
-  );
-  const settingsRow = requireData("load-dashboard-core-settings", settingsResult);
-  const goalApproverRows = requireData(
-    "load-dashboard-core-goal-approvers",
-    goalApproversResult,
-  );
-  const settings = mapSystemSettingsRow(
-    settingsRow,
-    goalApproverRows.map((row) => row.profile_id),
-  );
-  const applicationDate = requireData(
-    "load-dashboard-core-application-date",
-    currentDateResult,
-  );
-  const personallyAssignedTaskIds = visibleAssigneeRows
-    .filter((row) => row.profile_id === context.currentUser.id)
-    .map((row) => row.task_id);
-  const taskVisibilityFilter = [
-    `department_id.eq.${primaryDepartmentId}`,
-    `requesting_department_id.eq.${primaryDepartmentId}`,
-    ...(personallyAssignedTaskIds.length
-      ? [`id.in.(${inFilterValues(personallyAssignedTaskIds)})`]
-      : []),
-  ].join(",");
-  const goalsQuery = client.from("goals").select("*").order("created_at");
+  const readSession = async () => {
+    const { data, error } = await client.auth.getSession();
+    if (error || !context.currentUser.isActive || !data.session?.access_token ||
+        data.session.user.id !== context.currentUser.id) throw createRoleMismatchError();
+    return data.session;
+  };
+  const owner = await readSession();
+  function authorized<T extends { setHeader(name: string, value: string): T }>(query: T): T {
+    return query.setHeader("Authorization", `Bearer ${owner.access_token}`);
+  }
 
-  const [membershipsResult, goalsResult, tasksResult] = await Promise.all([
-    client
-      .from("profile_departments")
-      .select("*")
-      .in("department_id", verifiedDepartmentIds)
-      .order("created_at"),
-    canCurrentUserApproveGoals(context.currentUser, settings)
-      ? goalsQuery
-      : goalsQuery.in("department_id", verifiedDepartmentIds),
-    client
-      .from("tasks")
-      .select("*")
-      .or(taskVisibilityFilter)
-      .order("created_at"),
+  async function loadSettingsAndGoals() {
+    const [settingsResult, approvers] = await Promise.all([
+      authorized(client.from("system_settings").select("*").eq("singleton", true).limit(1)).maybeSingle(),
+      supervisorPages("load-dashboard-core-goal-approvers", options =>
+        authorized(client.from("goal_approvers").select("*", options).order("id").limit(SUPERVISOR_PAGE_SIZE)), requireData),
+    ]);
+    const settings = mapSystemSettingsRow(requireData("load-dashboard-core-settings", settingsResult),
+      approvers.sort(creationOrder).map(row => row.profile_id));
+    const allGoals = canCurrentUserApproveGoals(context.currentUser, settings);
+    const goalRows = await supervisorPages("load-dashboard-core-goals", options => {
+      const query = client.from("goals").select("*", options).order("id").limit(SUPERVISOR_PAGE_SIZE);
+      return authorized(allGoals ? query : query.in("department_id", verifiedDepartmentIds));
+    }, requireData);
+    return { settings, goalRows: goalRows.sort(creationOrder) };
+  }
+  const [{ taskRows, assigneeRows }, { settings, goalRows }, membershipRows, dateResult] = await Promise.all([
+    loadSupervisorWork({ client, context, requireData }, primaryDepartmentId, authorized),
+    loadSettingsAndGoals(),
+    supervisorBatches(verifiedDepartmentIds, ids => supervisorPages<ProfileDepartmentRow>(
+      "load-dashboard-core-profile-departments", options => authorized(client.from("profile_departments")
+        .select("*", options).in("department_id", ids).order("id").limit(SUPERVISOR_PAGE_SIZE)), membershipData)),
+    authorized(client.rpc("app_current_date")),
   ]);
-  const membershipRows = membershipData(
-    "load-dashboard-core-profile-departments",
-    membershipsResult,
-  );
-  const goalRows = requireData("load-dashboard-core-goals", goalsResult);
-  const taskRows = requireData("load-dashboard-core-tasks", tasksResult);
-  const taskIds = new Set(taskRows.map((row) => row.id));
-  const assigneeRows = assigneesForTasks(visibleAssigneeRows, taskIds);
+  membershipRows.sort(creationOrder);
+  const applicationDate = requireData("load-dashboard-core-application-date", dateResult);
   const relatedProfileIds = new Set<string>([
     context.currentUser.id,
     ...membershipRows.map((row) => row.profile_id),
@@ -377,20 +413,20 @@ async function loadSupervisorCore({
       row.executing_department_id,
     ]),
   ]);
-  const [profilesResult, departmentsResult] = await Promise.all([
-    client
-      .from("profiles")
-      .select("*")
-      .in("id", [...relatedProfileIds])
-      .order("full_name"),
-    client
-      .from("departments")
-      .select("*")
-      .in("id", [...relatedDepartmentIds])
-      .order("display_order"),
+  const [profileRows, departmentRows] = await Promise.all([
+    supervisorBatches([...relatedProfileIds], ids => supervisorPages("load-dashboard-core-profiles", options =>
+      authorized(client.from("profiles").select("*", options).in("id", ids)
+        .order("id").limit(SUPERVISOR_PAGE_SIZE)), requireData)),
+    supervisorBatches([...relatedDepartmentIds], ids => supervisorPages("load-dashboard-core-departments", options =>
+      authorized(client.from("departments").select("*", options).in("id", ids)
+        .order("id").limit(SUPERVISOR_PAGE_SIZE)), requireData)),
   ]);
-  const profileRows = requireData("load-dashboard-core-profiles", profilesResult);
-  const departmentRows = requireData("load-dashboard-core-departments", departmentsResult);
+  profileRows.sort((a, b) => a.full_name.localeCompare(b.full_name, "ar"));
+  departmentRows.sort((a, b) => a.display_order - b.display_order);
+  const current = await readSession();
+  if (supervisorSessionKey(current.access_token) !== supervisorSessionKey(owner.access_token)) {
+    throw createRoleMismatchError();
+  }
   const work = mapOperationalWork(
     goalRows,
     taskRows,

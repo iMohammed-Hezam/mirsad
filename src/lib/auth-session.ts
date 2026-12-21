@@ -16,3 +16,17 @@ export function shouldRefreshSessionInBackground(
     (event === "SIGNED_IN" || event === "TOKEN_REFRESHED"),
   );
 }
+
+export function supabaseSessionKey(token: string | undefined): string | null {
+  if (!token) return null;
+  // Compare session identity across token renewals. Authorization still comes
+  // from the validated profile and the authenticated Supabase client.
+  try {
+    const payload = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
+    const { session_id } = JSON.parse(atob(payload));
+    if (typeof session_id === "string" && session_id) return session_id;
+  } catch {
+    // An opaque token can only be matched to the exact same credential.
+  }
+  return token;
+}

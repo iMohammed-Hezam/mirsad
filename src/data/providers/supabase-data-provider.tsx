@@ -1,7 +1,9 @@
 "use client";
 
+import { WorkspaceRestorationScreen } from "@/features/auth/workspace-restoration";
+import { supabaseSessionKey } from "@/lib/auth-session";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { supabaseLoginId } from "@/lib/supabase-login-id";
 import { SupabaseApplicationSeasons } from "@/features/seasons/supabase-application";
@@ -18,6 +20,7 @@ import {
   AuthorizationError,
   assertPermission,
   canApproveGoals,
+  canAccessRoute,
   canCreateGoalInDepartment,
   canCreateTaskInDepartment,
   canDeletePendingGoal,
@@ -101,12 +104,13 @@ import {
   isDashboardCoreRole,
   isOperationalDashboardCoreRole,
 } from "@/data/supabase/dashboard-core";
-import { useSupabaseAuth } from "@/data/supabase/auth";
+import { consumeValidatedSupabaseIdentity, useSupabaseAuth } from "@/data/supabase/auth";
 import {
   getSupabaseBrowserClient,
   isSupabaseConfigured,
 } from "@/data/supabase/client";
 import { subscribeToNotificationInserts } from "@/data/supabase/notification-realtime";
+import { GoalApprovalAccessContext, useSupabaseGoalApprovalAccess } from "./goal-approval-access";
 import { DataContext } from "./context";
 import {
   DashboardCoreStateProvider,
@@ -218,7 +222,28 @@ interface SupabaseLoadingStateInput {
   snapshotLoading: boolean;
 }
 
+interface ScheduledRefreshVisit {
+  pathname: string;
+  pendingReads: number;
+}
+
+function trackVisitRead<T>(visit: ScheduledRefreshVisit | null, read: Promise<T>): Promise<T> {
+  if (!visit) return read;
+  visit.pendingReads++;
+  return read.finally(() => { visit.pendingReads--; });
+}
+
+interface ManagementCoreContext {
+  owner: { sessionKey: string | null; scope: string | null };
+  landing: boolean;
+}
+
+type SupervisorOwner = { session: string; scope: string };
+
 interface DashboardCoreLoadState {
+  managementContext?: ManagementCoreContext;
+  supervisorOwner?: SupervisorOwner | null;
+  refreshRevision?: number;
   status: "idle" | "pending" | "ready" | "error";
   userId: string | null;
   role: DashboardCoreRole | null;
@@ -595,6 +620,14 @@ function sortedActivityEvents(events: TaskActivityEvent[]): TaskActivityEvent[] 
   return [...events].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
 }
 
+function executionReadScope(user: User | null): string | null {
+  if (!user?.isActive) return null;
+  return JSON.stringify([
+    user.id, user.role, user.departmentId, [...user.departmentIds].sort(),
+    Boolean(user.supportAccessActive),
+  ]);
+}
+
 export function replaceTaskActivityEventsForTasks<
   T extends Pick<SupabaseDataSnapshot, "taskActivityEvents">,
 >(state: T, taskIds: readonly string[], events: TaskActivityEvent[]): T {
@@ -661,11 +694,36 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   pathnameRef.current = pathname;
   const fallbackSettings = useMemo<SystemSettings>(() => createSeedData().settings, []);
   const auth = useSupabaseAuth();
+  const { reconcileVerifiedProfile } = auth;
   const authUserRef = useRef(auth.user);
   const authUserId = auth.user?.id ?? null;
   const authUserRole = auth.user?.role ?? null;
-  const inboxScope = meetingInboxScope(auth.user);
+  const accessToken = auth.session?.access_token;
+  const sessionKey = useMemo(() => supabaseSessionKey(accessToken), [accessToken]);
+  const meetingScope = meetingInboxScope(auth.user);
+  const inboxScope = meetingScope && sessionKey ? JSON.stringify([sessionKey, meetingScope]) : null;
+  const authScope = executionReadScope(auth.user);
+  const supervisorSession = authUserRole === "department_supervisor" ? sessionKey : null;
+  const supervisorScope = authUserRole === "department_supervisor" && auth.session?.user.id === authUserId
+    ? authScope : null;
+  const supervisorOwner = useMemo(() => supervisorSession && supervisorScope
+    ? { session: supervisorSession, scope: supervisorScope } : null, [supervisorSession, supervisorScope]);
+  const activeSupervisorOwner = useRef(supervisorOwner);
+  const managementScope = authUserRole === "management" && auth.session?.user.id === authUserId ? authScope : null;
+  const managementSession = authUserRole === "management" ? sessionKey : null;
+  const managementOwner = useMemo(() => authUserRole === "management"
+    ? { sessionKey: managementSession, scope: managementScope }
+    : null, [authUserRole, managementScope, managementSession]);
+  const managementLanding = authUserRole === "management" && (pathname === "/dashboard" || pathname === "/login");
+  const managementContext = useMemo(() => managementOwner
+    ? { owner: managementOwner, landing: managementLanding }
+    : null, [managementOwner, managementLanding]);
+  const activeManagementContext = useRef(managementContext);
+  const readyManagementOwner = useRef<ManagementCoreContext["owner"] | null>(null);
+  const managementCoreFlight = useRef<Promise<void> | null>(null);
+  const refreshProfileRef = useRef(auth.refreshProfile);
   const [snapshot, setSnapshot] = useState<SupabaseDataSnapshot | null>(null);
+  const [snapshotSupervisorOwner, setSnapshotSupervisorOwner] = useState<SupervisorOwner | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [loadedUserId, setLoadedUserId] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
@@ -676,15 +734,50 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   const [notificationLoad, setNotificationLoad] =
     useState<NotificationLoadState>(EMPTY_NOTIFICATION_LOAD_STATE);
   const notificationLoadRef = useRef<NotificationLoadState>(EMPTY_NOTIFICATION_LOAD_STATE);
+  const activeRefreshVisit = useRef<ScheduledRefreshVisit | null>(null);
   const loadSequence = useRef(0);
   const dashboardCoreSequence = useRef(0);
+  const publishedCoreSequence = useRef<number | null>(null);
+  const secondarySequence = useRef(0);
   const notificationLoadSequence = useRef(0);
   const notificationRealtimeGeneration = useRef(0);
   const legacySnapshotMetricSequence = useRef(0);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     authUserRef.current = auth.user;
-  }, [auth.user]);
+    refreshProfileRef.current = auth.refreshProfile;
+  }, [auth.user, auth.refreshProfile]);
+
+  // Login and dashboard share a visit. A different route or authorization
+  // scope ends it before pending reads can publish into the next view.
+  useLayoutEffect(() => {
+    activeManagementContext.current = managementContext;
+    if (!managementContext) return;
+    return () => {
+      activeManagementContext.current = null;
+      managementCoreFlight.current = null;
+      publishedCoreSequence.current = null;
+      dashboardCoreSequence.current += 1;
+      loadSequence.current += 1;
+      setSnapshot(null);
+      setLoadedUserId(null);
+      setSnapshotLoading(false);
+    };
+  }, [managementContext]);
+
+  useLayoutEffect(() => {
+    activeSupervisorOwner.current = supervisorOwner;
+    if (!supervisorOwner) return;
+    return () => {
+      activeSupervisorOwner.current = null;
+      loadSequence.current++;
+      dashboardCoreSequence.current++;
+      publishedCoreSequence.current = null;
+      setSnapshot(null);
+      setLoadedUserId(null);
+      setSnapshotLoading(false);
+    };
+  }, [supervisorOwner]);
 
   const updateNotificationLoad = useCallback((
     updater:
@@ -713,6 +806,21 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     }
   }, []);
   const adapter = adapterResult.adapter;
+  const [signingOut, setSigningOut] = useState(false);
+  const approvalScope = !signingOut && !auth.isLoading && auth.session?.user.id === authUserId &&
+    canAccessRoute(auth.user, "/goal-approvals")
+    ? JSON.stringify([authScope, auth.user?.verifiedSupport?.id]) : null;
+  const approvalAccess = useSupabaseGoalApprovalAccess(
+    adapterResult.client, authUserId, sessionKey, approvalScope, authUserRole === "super_admin",
+  );
+
+  useEffect(() => {
+    // Core uses the validated login profile directly. A later legacy route must
+    // revalidate its own identity instead of consuming that old login handoff.
+    if (managementLanding && adapterResult.client && auth.session) {
+      consumeValidatedSupabaseIdentity(adapterResult.client, auth.session);
+    }
+  }, [managementLanding, adapterResult.client, auth.session, auth.user]);
 
   useEffect(() => {
     if (!adapter) return;
@@ -799,6 +907,15 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     }
 
     const sequence = ++loadSequence.current;
+    const initialProfile = authUserRef.current;
+    const owner = activeManagementContext.current;
+    const supervisor = activeSupervisorOwner.current;
+    const scheduled = options.trigger === "poll" || options.trigger === "focus";
+    const visit = scheduled ? activeRefreshVisit.current : null;
+    const isCurrent = () =>
+      sequence === loadSequence.current && owner === activeManagementContext.current &&
+      supervisor === activeSupervisorOwner.current &&
+      (!scheduled || visit === activeRefreshVisit.current);
     const snapshotId = ++legacySnapshotMetricSequence.current;
     const trigger = options.trigger ?? "mutation";
     const activeRoute = pathnameRef.current;
@@ -816,7 +933,20 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     if (!options.background) setSnapshotLoading(true);
     try {
       const next = await adapter.loadSnapshot();
-      if (sequence === loadSequence.current) {
+      if (initialProfile && isCurrent() && authUserRef.current === initialProfile &&
+          next.currentUser.id === initialProfile.id) {
+        const support = next.currentUser.supportAccessActive ? next.supportAccessSessions.find(
+          row => row.superAdminId === initialProfile.id && !row.endedAt && Date.parse(row.expiresAt) > Date.now(),
+        ) : undefined;
+        const verified = { ...next.currentUser, supportAccessActive: Boolean(support),
+          verifiedSupport: support ? { id: support.id, expiresAt: support.expiresAt } : undefined };
+        if (executionReadScope(verified) !== executionReadScope(initialProfile) ||
+            verified.verifiedSupport?.id !== initialProfile.verifiedSupport?.id) {
+          reconcileVerifiedProfile(initialProfile, verified);
+        }
+      }
+      if (supervisor && executionReadScope(next.currentUser) !== supervisor.scope) throw new AuthorizationError();
+      if (isCurrent() && next.currentUser.id === authUserRef.current?.id) {
         const notificationState = notificationLoadRef.current;
         const compatibleNext =
           notificationState.userId === next.currentUser.id
@@ -841,11 +971,11 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
               : current,
           );
         }
-        setSnapshot((current) =>
-          current
-            ? mergeSnapshotPreservingConfirmedNotificationReads(current, compatibleNext)
-            : compatibleNext,
-        );
+        setSnapshot((current) => {
+          if (!isCurrent()) return current;
+          return current ? mergeSnapshotPreservingConfirmedNotificationReads(current, compatibleNext) : compatibleNext;
+        });
+        setSnapshotSupervisorOwner(supervisor);
         setLoadedUserId(next.currentUser.id);
         setOperationError(null);
       }
@@ -853,7 +983,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       return next;
     } catch (error) {
       errorCode = safeErrorCode(error);
-      if (sequence === loadSequence.current) {
+      if (isCurrent()) {
         setLoadedUserId(auth.user?.id ?? null);
         if (!options.background || options.recordError) {
           setOperationError(errorMessage(error));
@@ -861,7 +991,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       }
       throw error;
     } finally {
-      if (sequence === loadSequence.current && !options.background) setSnapshotLoading(false);
+      if (isCurrent() && !options.background) setSnapshotLoading(false);
       const finishedAtMs = Date.now();
       logLegacySnapshotMetric({
         event: "finish",
@@ -875,7 +1005,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
         ...(errorCode ? { errorCode } : {}),
       });
     }
-  }, [adapter, adapterResult.error, auth.user?.id, updateNotificationLoad]);
+  }, [adapter, adapterResult.error, auth.user?.id, reconcileVerifiedProfile, updateNotificationLoad]);
 
   const loadDashboardSecondary = useCallback(async (
     core: DashboardCoreSnapshot,
@@ -885,9 +1015,19 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       !adapter ||
       (core.role !== "management" && core.role !== "department_supervisor")
     ) return;
+    if (sequence !== publishedCoreSequence.current) return;
+    const visit = activeRefreshVisit.current;
+    const dashboardVisit = core.role === "management" && visit?.pathname === "/dashboard" ? visit : null;
+    const request = ++secondarySequence.current;
+    const isCurrent = () => request === secondarySequence.current && sequence === publishedCoreSequence.current &&
+      (!dashboardVisit || activeRefreshVisit.current === dashboardVisit);
+    const management = activeManagementContext.current;
+    const reportScope = core.role === "management" && management?.landing && management.owner.sessionKey
+      ? { user: core.currentUser, sessionKey: management.owner.sessionKey, isCurrent }
+      : undefined;
     const taskIds = core.tasks.map((task) => task.id);
     setDashboardCoreLoad((current) =>
-      current.userId === core.currentUser.id && current.role === core.role
+      isCurrent() && current.userId === core.currentUser.id && current.role === core.role
         ? {
             ...current,
             secondaryStatus: "pending",
@@ -896,15 +1036,18 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
         : current,
     );
     try {
-      const reports = await adapter.getTaskNonCompletionReports(taskIds);
-      if (sequence !== dashboardCoreSequence.current) return;
+      const reports = await trackVisitRead(
+        dashboardVisit,
+        adapter.getTaskNonCompletionReports(taskIds, reportScope),
+      );
+      if (!isCurrent()) return;
       setDashboardCore((current) =>
-        current?.currentUser.id === core.currentUser.id && current.role === core.role
+        isCurrent() && current?.currentUser.id === core.currentUser.id && current.role === core.role
           ? { ...current, nonCompletionReports: reports }
           : current,
       );
       setDashboardCoreLoad((current) =>
-        current.userId === core.currentUser.id && current.role === core.role
+        isCurrent() && current.userId === core.currentUser.id && current.role === core.role
           ? {
               ...current,
               secondaryStatus: "ready",
@@ -913,9 +1056,9 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
           : current,
       );
     } catch (error) {
-      if (sequence !== dashboardCoreSequence.current) return;
+      if (!isCurrent()) return;
       setDashboardCoreLoad((current) =>
-        current.userId === core.currentUser.id && current.role === core.role
+        isCurrent() && current.userId === core.currentUser.id && current.role === core.role
           ? {
               ...current,
               secondaryStatus: "error",
@@ -926,69 +1069,113 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     }
   }, [adapter]);
 
-  const loadDashboardCore = useCallback(async (user: User): Promise<void> => {
-    if (!adapter) {
-      setDashboardCore(null);
-      setDashboardCoreLoad({
-        status: "error",
-        userId: user.id,
-        role: isDashboardCoreRole(user.role) ? user.role : null,
-        error: adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل",
-        secondaryStatus: "idle",
-        secondaryError: null,
-      });
-      return;
+  const loadDashboardCore = useCallback((
+    user: User, refresh = false, scheduledVisit?: ScheduledRefreshVisit,
+  ): Promise<void> => {
+    const context = managementContext;
+    if (user.role === "department_supervisor" && !supervisorOwner) return Promise.resolve();
+    if (context && (!context.owner.scope || !context.owner.sessionKey || context !== activeManagementContext.current)) {
+      return Promise.resolve();
     }
-    if (!isDashboardCoreRole(user.role)) return;
-
+    const hasManagementCore = context && readyManagementOwner.current === context.owner;
+    // Leaving the dashboard can reuse its Core for targeted routes. Legacy
+    // routes still run their own initial snapshot under the normal route policy.
+    if (hasManagementCore && !context.landing && !refresh) return Promise.resolve();
+    if (context && managementCoreFlight.current) return managementCoreFlight.current;
+    if (!isDashboardCoreRole(user.role)) return Promise.resolve();
+    const role = user.role;
     const sequence = ++dashboardCoreSequence.current;
-    setDashboardCore(null);
-    setDashboardCoreLoad({
-      status: "pending",
-      userId: user.id,
-      role: user.role,
-      error: null,
-      secondaryStatus: "idle",
-      secondaryError: null,
-    });
-    try {
-      const next = await adapter.loadDashboardCore(user.role, { currentUser: user });
-      if (sequence !== dashboardCoreSequence.current) return;
-      setDashboardCore(next);
-      setDashboardCoreLoad({
-        status: "ready",
-        userId: user.id,
-        role: user.role,
-        error: null,
-        secondaryStatus:
-          user.role === "management" || user.role === "department_supervisor"
-            ? "pending"
-            : isOperationalDashboardCoreRole(user.role)
-              ? "ready"
-              : "idle",
-        secondaryError: null,
-      });
-      setOperationError(null);
-      if (user.role === "management" || user.role === "department_supervisor") {
-        void loadDashboardSecondary(next, sequence);
+    const isCurrent = () => sequence === dashboardCoreSequence.current && context === activeManagementContext.current &&
+      supervisorOwner === activeSupervisorOwner.current &&
+      (!scheduledVisit || activeRefreshVisit.current === scheduledVisit);
+
+    async function read() {
+      const background = Boolean(refresh && hasManagementCore && context?.landing);
+      if (!background) {
+        publishedCoreSequence.current = null;
+        readyManagementOwner.current = null;
+        setDashboardCore(null);
+        setDashboardCoreLoad({
+          status: "pending", userId: user.id, role, error: null,
+          secondaryStatus: "idle", secondaryError: null,
+        });
       }
-    } catch (error) {
-      if (sequence !== dashboardCoreSequence.current) return;
-      setDashboardCore(null);
-      setDashboardCoreLoad({
-        status: "error",
-        userId: user.id,
-        role: user.role,
-        error: errorMessage(error),
-        secondaryStatus: "idle",
-        secondaryError: null,
+      let profileConfirmed = false;
+      try {
+        if (!adapter || !adapterResult.client) {
+          throw new DataProviderError(adapterResult.error ?? "إعداد الاتصال بقاعدة البيانات غير مكتمل");
+        }
+        let profile = user;
+        if (context?.landing && (refresh || hasManagementCore)) {
+          const identity = await adapterResult.client.auth.getUser();
+          if (!isCurrent()) return;
+          if (identity.error || identity.data.user?.id !== user.id) throw new AuthorizationError();
+          const validated = await refreshProfileRef.current({ background: true });
+          if (!isCurrent()) return;
+          if (!validated || executionReadScope(validated) !== context.owner.scope) throw new AuthorizationError();
+          profile = validated;
+        }
+        profileConfirmed = true;
+        const next = await adapter.loadDashboardCore(role, { currentUser: profile, isCurrent });
+        if (!isCurrent()) return;
+        publishedCoreSequence.current = sequence;
+        if (context) readyManagementOwner.current = context.owner;
+        if (context?.landing) activeExecutionReads.current?.latestByTask.clear();
+        setDashboardCore(current => {
+          if (!isCurrent()) return current;
+          if (!background || !current) return next;
+          return {
+            ...next,
+            nonCompletionReports: current.nonCompletionReports,
+            taskActivityEvents: current.taskActivityEvents,
+            timeEntries: current.timeEntries,
+            timePauses: current.timePauses,
+          };
+        });
+        setDashboardCoreLoad(current => isCurrent() ? {
+          managementContext: context ?? undefined, supervisorOwner,
+          refreshRevision: sequence,
+          status: "ready", userId: profile.id, role, error: null,
+          secondaryStatus: role === "management" || role === "department_supervisor"
+            ? "pending" : isOperationalDashboardCoreRole(role) ? "ready" : "idle",
+          secondaryError: null,
+        } : current);
+        setOperationError(null);
+        if (role === "management" || role === "department_supervisor") {
+          void loadDashboardSecondary(next, sequence);
+        }
+      } catch (error) {
+        if (!isCurrent()) return;
+        if (background && profileConfirmed) {
+          // A failed data refresh may keep the last ready view for this same
+          // validated scope. The next focus or poll retries it.
+          setOperationError(errorMessage(error));
+          return;
+        }
+        publishedCoreSequence.current = null;
+        readyManagementOwner.current = null;
+        setDashboardCore(null);
+        setDashboardCoreLoad({
+          status: "error", userId: user.id, role, error: errorMessage(error),
+          secondaryStatus: "idle", secondaryError: null,
+        });
+      }
+    }
+
+    const pending = read();
+    if (context) {
+      managementCoreFlight.current = pending;
+      void pending.finally(() => {
+        if (managementCoreFlight.current === pending) managementCoreFlight.current = null;
       });
     }
-  }, [adapter, adapterResult.error, loadDashboardSecondary]);
+    return pending;
+  }, [adapter, adapterResult.client, adapterResult.error, loadDashboardSecondary, managementContext, supervisorOwner]);
 
   useEffect(() => {
     const authUser = authUserRef.current;
     if (!authUser || !isDashboardCoreRole(authUser.role)) {
+      publishedCoreSequence.current = null;
       dashboardCoreSequence.current += 1;
       queueMicrotask(() => {
         setDashboardCore(null);
@@ -1002,9 +1189,23 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     }, 0);
     return () => {
       window.clearTimeout(timer);
+      publishedCoreSequence.current = null;
       dashboardCoreSequence.current += 1;
     };
   }, [authUserId, authUserRole, loadDashboardCore]);
+
+  const managementFollowUp = useRef<(() => Promise<void>) | null>(null);
+  useLayoutEffect(() => {
+    if (!managementContext?.landing) return;
+    managementFollowUp.current = async () => {
+      await managementCoreFlight.current;
+      const profile = authUserRef.current;
+      if (activeManagementContext.current === managementContext && profile?.role === "management") {
+        await loadDashboardCore(profile, true);
+      }
+    };
+    return () => { managementFollowUp.current = null; };
+  }, [managementContext, loadDashboardCore]);
 
   const exactTargetedTaskListRoute = isExactTargetedTaskListRoute(pathname);
   const directTargetedTaskDetailRoute = isDirectTargetedTaskDetailRoute(pathname);
@@ -1026,38 +1227,43 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   // this login did not already start it on its dashboard.
   const lastInitialLogin = useRef<string | null>(null);
   const wasSeasonsRoute = useRef(false);
-  const loginId = useMemo(() => auth.validatedSession?.user.id === authUserId
-    ? supabaseLoginId(auth.validatedSession) : null, [auth.validatedSession, authUserId]);
+  const verifiedSession = auth.verification === "allowed" && auth.session?.user.id === authUserId ? auth.session : null;
+  const loginId = useMemo(() => supabaseLoginId(verifiedSession), [verifiedSession]);
+  const initialScope = loginId && authScope ? JSON.stringify([loginId, authScope]) : null;
   useEffect(() => {
     const returningFromSeasons = wasSeasonsRoute.current && !seasonsRoute;
     wasSeasonsRoute.current = seasonsRoute;
-    if (returningFromSeasons && loginId && lastInitialLogin.current === loginId) return;
+    if (returningFromSeasons && initialScope && lastInitialLogin.current === initialScope) return;
     const authUser = authUserRef.current;
     if (
       !authUser ||
       !isDashboardCoreRole(authUser.role) ||
       dashboardCoreLoad.status !== "ready" ||
       dashboardCoreLoad.userId !== authUser.id ||
-      suppressLegacyTaskSnapshot
+      (authUser.role === "department_supervisor" && dashboardCoreLoad.supervisorOwner !== supervisorOwner) ||
+      suppressLegacyTaskSnapshot || managementLanding
     ) return;
 
     const timer = window.setTimeout(() => {
-      lastInitialLogin.current = loginId;
+      lastInitialLogin.current = initialScope;
       void refreshSnapshot({
         background: true,
         recordError: true,
         trigger: "initial",
-      }).catch(() => { if (lastInitialLogin.current === loginId) lastInitialLogin.current = null; });
+      }).catch(() => { if (lastInitialLogin.current === initialScope) lastInitialLogin.current = null; });
     }, 0);
     return () => window.clearTimeout(timer);
   }, [
-    loginId,
+    initialScope,
     seasonsRoute,
     authUserId,
     authUserRole,
     dashboardCoreLoad.status,
     dashboardCoreLoad.userId,
+    dashboardCoreLoad.supervisorOwner,
+    supervisorOwner,
     suppressLegacyTaskSnapshot,
+    managementLanding,
     refreshSnapshot,
   ]);
 
@@ -1167,19 +1373,28 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     return () => window.clearTimeout(timer);
   }, [authUserId, authUserRole, pathname, refreshSnapshot]);
 
+  const snapshotMatchesOwner = snapshot?.currentUser.role === authUserRole &&
+    executionReadScope(snapshot?.currentUser ?? null) === authScope &&
+    (authUserRole !== "department_supervisor" || Boolean(supervisorOwner && snapshotSupervisorOwner === supervisorOwner));
   const currentSnapshot = useMemo(
-    () => auth.user && snapshot?.currentUser.id === auth.user.id ? snapshot : null,
-    [auth.user, snapshot],
+    () => !managementLanding && snapshotMatchesOwner && auth.user && snapshot?.currentUser.id === auth.user.id ? snapshot : null,
+    [managementLanding, snapshotMatchesOwner, auth.user, snapshot],
   );
 
+  const supervisorCoreMatches = authUserRole !== "department_supervisor" ||
+    Boolean(supervisorOwner && supervisorOwner === dashboardCoreLoad.supervisorOwner);
+  const coreMatchesVisit = supervisorCoreMatches && (!managementContext || (
+    dashboardCoreLoad.managementContext?.owner === managementContext.owner &&
+    (!managementLanding || dashboardCoreLoad.managementContext === managementContext)
+  ));
   const currentDashboardCore = useMemo(
     () =>
       auth.user &&
       dashboardCore?.currentUser.id === auth.user.id &&
-      dashboardCore.role === auth.user.role
+      dashboardCore.role === auth.user.role && coreMatchesVisit
         ? dashboardCore
         : null,
-    [auth.user, dashboardCore],
+    [auth.user, dashboardCore, coreMatchesVisit],
   );
 
   const currentUser = useMemo(() => {
@@ -1193,6 +1408,36 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     );
   }, [auth.user, currentSnapshot, pathname]);
 
+  const executionScope = sessionKey && auth.session?.user.id === currentUser?.id &&
+    authScope === executionReadScope(currentUser) ? authScope : null;
+  const executionReads = useMemo(() => ({
+    scope: executionScope,
+    sessionKey,
+    pathname,
+    latestByTask: new Map<string, symbol>(),
+  }), [executionScope, sessionKey, pathname]);
+  const activeExecutionReads = useRef<typeof executionReads | null>(null);
+  useLayoutEffect(() => {
+    activeExecutionReads.current = executionReads;
+    return () => { activeExecutionReads.current = null; };
+  }, [executionReads]);
+
+  const coordinatesRefresh = authUserRole === "management" || authUserRole === "department_supervisor";
+  const validatedScope = coordinatesRefresh && !auth.isLoading && auth.session?.user.id === authUserId
+    ? authScope : null;
+  const currentScope = executionReadScope(currentUser);
+  // Allocate a new owner even when navigation returns to the same path.
+  const refreshVisit = useMemo<ScheduledRefreshVisit | null>(() =>
+    validatedScope && sessionKey && currentScope ? { pathname, pendingReads: 0 } : null,
+  [validatedScope, sessionKey, currentScope, pathname]);
+  useLayoutEffect(() => {
+    activeRefreshVisit.current = refreshVisit;
+    return () => {
+      activeRefreshVisit.current = null;
+      if (refreshVisit?.pathname === "/dashboard") managementCoreFlight.current = null;
+    };
+  }, [refreshVisit]);
+
   const currentNotificationLoad =
     currentUser && notificationLoad.userId === currentUser.id
       ? notificationLoad
@@ -1203,17 +1448,18 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       !auth.user ||
       !currentUser ||
       loadedUserId !== auth.user.id ||
-      suppressLegacyTaskSnapshot
+      suppressLegacyTaskSnapshot || managementLanding
     ) return;
 
-    const refreshInBackground = () => {
-      if (document.visibilityState !== "visible") return;
-      void refreshSnapshot({ background: true, trigger: "poll" }).catch(() => undefined);
+    const refreshIfVisible = (load: () => Promise<SupabaseDataSnapshot>) => {
+      if (document.visibilityState !== "visible" || refreshVisit !== activeRefreshVisit.current) return;
+      if (coordinatesRefresh && (!refreshVisit || refreshVisit.pendingReads > 0)) return;
+      void trackVisitRead(refreshVisit, load()).catch(() => undefined);
     };
-    const refreshSnapshotOnFocus = () => {
-      if (document.visibilityState !== "visible") return;
-      void refreshSnapshot({ background: true, trigger: "focus" }).catch(() => undefined);
-    };
+    const refreshInBackground = () => refreshIfVisible(() =>
+      refreshSnapshot({ background: true, trigger: "poll" }));
+    const refreshSnapshotOnFocus = () => refreshIfVisible(() =>
+      refreshSnapshot({ background: true, trigger: "focus" }));
     const interval = window.setInterval(refreshInBackground, 30_000);
     window.addEventListener("focus", refreshSnapshotOnFocus);
     return () => {
@@ -1224,9 +1470,29 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     auth.user,
     currentUser,
     suppressLegacyTaskSnapshot,
+    managementLanding,
+    coordinatesRefresh,
+    refreshVisit,
     loadedUserId,
     refreshSnapshot,
   ]);
+
+  useEffect(() => {
+    if (!managementLanding || pathname !== "/dashboard") return;
+    const refresh = () => {
+      const profile = authUserRef.current;
+      if (document.visibilityState === "visible" && profile?.role === "management" &&
+          refreshVisit && refreshVisit === activeRefreshVisit.current && refreshVisit.pendingReads === 0) {
+        void loadDashboardCore(profile, true, refreshVisit);
+      }
+    };
+    const interval = window.setInterval(refresh, 30_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [managementLanding, pathname, loadDashboardCore, refreshVisit]);
 
   useEffect(() => {
     if (!auth.user || !currentUser) return;
@@ -1255,10 +1521,11 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
         publicBranding,
       );
   const activeSupportSession = currentUser?.role === "super_admin"
-    ? source.supportAccessSessions
+    && auth.user?.supportAccessActive ? source.supportAccessSessions
         .filter(
           (session) =>
             currentUser.supportAccessActive &&
+            (!auth.user?.verifiedSupport || session.id === auth.user.verifiedSupport.id) &&
             session.superAdminId === currentUser.id &&
             session.endedAt === null,
         )
@@ -1354,7 +1621,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       if (notification.recipientId !== currentUser?.id) return false;
       if (!isMeetingNotice(notification)) return true;
       if (!inboxScope || currentNotificationLoad.status !== "ready" ||
-          currentNotificationLoad.meetingScope !== inboxScope || meetingInboxScope(currentUser) !== inboxScope) return false;
+          currentNotificationLoad.meetingScope !== inboxScope || meetingInboxScope(currentUser) !== meetingScope) return false;
       const forManagement = notification.type === "meeting_output_submitted" || notification.type === "meeting_output_resubmitted";
       return currentUser?.role === (forManagement ? "management" : "department_supervisor");
     })
@@ -1418,7 +1685,11 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     try {
       setOperationError(null);
       const result = await operation();
-      await refreshSnapshot();
+      if (managementFollowUp.current) {
+        await managementFollowUp.current();
+      } else {
+        await refreshSnapshot();
+      }
       return result;
     } catch (error) {
       setOperationError(errorMessage(error));
@@ -1515,6 +1786,10 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   }
 
   async function logout(): Promise<void> {
+    setSigningOut(true);
+    approvalAccess.clear();
+    activeExecutionReads.current?.latestByTask.clear();
+    publishedCoreSequence.current = null;
     dashboardCoreSequence.current += 1;
     notificationLoadSequence.current += 1;
     setDashboardCore(null);
@@ -1523,6 +1798,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     try {
       await auth.signOut();
     } finally {
+      setSigningOut(false);
       loadSequence.current += 1;
       setSnapshot(null);
       setLoadedUserId(null);
@@ -1553,55 +1829,43 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   ): Promise<TaskActivityEvent[]> {
     const scopedTaskIds = [...new Set(taskIds.filter(Boolean))];
     if (scopedTaskIds.length === 0) return [];
+    if (!executionReads.scope || activeExecutionReads.current !== executionReads) return [];
     const dataAdapter = requireAdapter();
-    const [events, entries, pauses] = await Promise.all([
+    const generation = Symbol();
+    for (const id of scopedTaskIds) executionReads.latestByTask.set(id, generation);
+
+    function currentTaskIds() {
+      if (activeExecutionReads.current !== executionReads) return [];
+      return scopedTaskIds.filter(id => executionReads.latestByTask.get(id) === generation);
+    }
+
+    // The live execution panel loads after Core publishes. Include its pending
+    // reads in this dashboard visit without delaying explicit refreshes.
+    const dashboardVisit = managementLanding && pathname === "/dashboard" ? refreshVisit : null;
+    const [events, entries, pauses] = await trackVisitRead(dashboardVisit, Promise.all([
       dataAdapter.getTaskExecutionActivityEvents(scopedTaskIds),
       dataAdapter.getTaskExecutionTimeEntries(scopedTaskIds),
       dataAdapter.getTaskExecutionTimePauses(scopedTaskIds),
-    ]);
-    setDashboardCore((current) =>
-      current && isOperationalDashboardCoreRole(current.role)
-        ? {
-            ...replaceTaskExecutionActivityEventsForTasks(
-              current,
-              scopedTaskIds,
-              events,
-            ),
-            timeEntries: replaceTaskScopedItems(
-              current.timeEntries,
-              scopedTaskIds,
-              entries,
-            ),
-            timePauses: replaceTaskScopedItems(
-              current.timePauses,
-              scopedTaskIds,
-              pauses,
-            ),
-          }
-        : current,
-    );
-    setSnapshot((current) =>
-      current
-        ? {
-            ...replaceTaskExecutionActivityEventsForTasks(
-              current,
-              scopedTaskIds,
-              events,
-            ),
-            timeEntries: replaceTaskScopedItems(
-              current.timeEntries,
-              scopedTaskIds,
-              entries,
-            ),
-            timePauses: replaceTaskScopedItems(
-              current.timePauses,
-              scopedTaskIds,
-              pauses,
-            ),
-          }
-        : current,
-    );
-    return events;
+    ]));
+    const accepted = new Set(currentTaskIds());
+    if (!accepted.size) return [];
+
+    // React can defer or replay either updater. Check ownership and generation
+    // at publication too, including when a later read overlaps only some IDs.
+    function publish<T extends DashboardCoreSnapshot | SupabaseDataSnapshot>(current: T | null): T | null {
+      if (!current || executionReadScope(current.currentUser) !== executionReads.scope) return current;
+      const ids = currentTaskIds();
+      if (!ids.length) return current;
+      const tasks = new Set(ids);
+      return {
+        ...replaceTaskExecutionActivityEventsForTasks(current, ids, events.filter(row => tasks.has(row.taskId))),
+        timeEntries: replaceTaskScopedItems(current.timeEntries, ids, entries.filter(row => tasks.has(row.taskId))),
+        timePauses: replaceTaskScopedItems(current.timePauses, ids, pauses.filter(row => tasks.has(row.taskId))),
+      };
+    }
+    setDashboardCore(current => current && isOperationalDashboardCoreRole(current.role) ? publish(current) : current);
+    setSnapshot(publish);
+    return events.filter(event => accepted.has(event.taskId));
   }
 
   async function loadRecentTaskReminderEvents(
@@ -1728,21 +1992,13 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     const normalizedReason = reason.trim();
     if (normalizedReason.length < 10) throw new ValidationError("اكتب سببًا واضحًا لا يقل عن 10 أحرف");
     if (durationMinutes < 15 || durationMinutes > 120) throw new ValidationError("مدة الدعم يجب أن تكون بين 15 و120 دقيقة");
-    return mutate(async () => {
-      const session = await requireAdapter().startSupportAccess(normalizedReason, durationMinutes);
-      auth.acceptSupportSession(session);
-      return session;
-    });
+    return mutate(() => auth.updateSupportSession(() => requireAdapter().startSupportAccess(normalizedReason, durationMinutes)));
   }
 
   async function endSupportAccess() {
     const actor = requireActor();
     if (actor.role !== "super_admin") throw new AuthorizationError("وضع الدعم متاح لمدير المنصة فقط");
-    return mutate(async () => {
-      const session = await requireAdapter().endSupportAccess();
-      auth.acceptSupportSession(session);
-      return session;
-    });
+    return mutate(() => auth.updateSupportSession(() => requireAdapter().endSupportAccess()));
   }
 
   async function createGoal(input: CreateGoalInput): Promise<Goal> {
@@ -2243,7 +2499,9 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
           ...events,
         ],
       } : current);
-      if (shouldRunLegacySnapshot(pathnameRef.current, "reminder")) {
+      if (managementFollowUp.current) {
+        void managementFollowUp.current();
+      } else if (shouldRunLegacySnapshot(pathnameRef.current, "reminder")) {
         void refreshSnapshot({ background: true, trigger: "reminder" }).catch(
           () => undefined,
         );
@@ -2410,6 +2668,10 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     );
     return mutate(async () => {
       const updated = await requireAdapter().updateSettings(input);
+      if (input.goalApprovalEnabled !== undefined || input.goalApproverMode !== undefined || input.goalApproverIds !== undefined) {
+        approvalAccess.clear();
+        void approvalAccess.refresh();
+      }
       setPublicBranding({
         systemName: updated.systemName,
         companyName: updated.companyName,
@@ -2428,24 +2690,25 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   const retryDashboardCore = useCallback(() => {
     const user = authUserRef.current;
     if (user && isDashboardCoreRole(user.role)) {
-      void loadDashboardCore(user);
+      void loadDashboardCore(user, true);
     }
   }, [loadDashboardCore]);
   const retryDashboardSecondary = useCallback(() => {
-    if (currentDashboardCore) {
+    if (currentDashboardCore && dashboardCoreLoad.refreshRevision !== undefined) {
       void loadDashboardSecondary(
         currentDashboardCore,
-        dashboardCoreSequence.current,
+        dashboardCoreLoad.refreshRevision,
       );
     }
-  }, [currentDashboardCore, loadDashboardSecondary]);
+  }, [currentDashboardCore, dashboardCoreLoad.refreshRevision, loadDashboardSecondary]);
   const retryNotifications = useCallback(() => {
     const userId = authUserRef.current?.id;
     if (userId) void loadNotificationsForUser(userId);
   }, [loadNotificationsForUser]);
   const dashboardCoreState = useMemo<DashboardCoreState>(() => ({
     enabled: Boolean(authUserRole && isDashboardCoreRole(authUserRole)),
-    status: dashboardCoreLoad.status,
+    status: dashboardCoreLoad.status === "ready" && !coreMatchesVisit ? "pending" : dashboardCoreLoad.status,
+    refreshRevision: managementLanding ? dashboardCoreLoad.refreshRevision : undefined,
     userId: dashboardCoreLoad.userId,
     role: dashboardCoreLoad.role,
     error: dashboardCoreLoad.error,
@@ -2456,6 +2719,8 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   }), [
     authUserRole,
     dashboardCoreLoad,
+    coreMatchesVisit,
+    managementLanding,
     retryDashboardCore,
     retryDashboardSecondary,
   ]);
@@ -2474,6 +2739,8 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     dataMode: "supabase",
     connectionStatus,
     currentUser,
+    sessionAccess: { status: signingOut ? "unauthenticated" : auth.verification,
+      user: auth.user, retry: auth.retryVerification },
     isAuthenticated: Boolean(currentUser),
     users,
     departments,
@@ -2587,7 +2854,10 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   };
 
   const children = <SupabaseApplicationSeasons settingsPage={pathname === "/admin/settings"} client={adapterResult.client}
-    user={auth.isLoading ? null : auth.user} loginId={loginId} support={auth.user?.activeSupport ?? null}>
+    user={verifiedSession ? auth.user : null} loginId={loginId}
+    support={auth.user?.verifiedSupport && verifiedSession ? {
+      ...auth.user.verifiedSupport, superAdminId: auth.user.id, endedAt: null,
+    } : null}>
     {content}
   </SupabaseApplicationSeasons>;
 
@@ -2614,7 +2884,13 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     <DashboardCoreStateProvider value={dashboardCoreState}>
       <TaskListActionsProvider value={taskListActions}>
         <TaskDetailActionsProvider value={taskDetailActions}>
-          <DataContext.Provider value={value}>{children}</DataContext.Provider>
+          <GoalApprovalAccessContext.Provider value={{ status: approvalAccess.status, retry: approvalAccess.refresh }}>
+            <DataContext.Provider value={value}>
+              {pathname === "/login" && auth.verification === "error"
+                ? <WorkspaceRestorationScreen failed systemName={source.settings.systemName} onRetry={auth.retryVerification} />
+                : children}
+            </DataContext.Provider>
+          </GoalApprovalAccessContext.Provider>
         </TaskDetailActionsProvider>
       </TaskListActionsProvider>
     </DashboardCoreStateProvider>

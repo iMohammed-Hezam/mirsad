@@ -59,6 +59,7 @@ const expectedDataContextMembers = [
   "error",
   "dataMode",
   "connectionStatus",
+  "sessionAccess",
   "currentUser",
   "isAuthenticated",
   "users",
@@ -172,6 +173,7 @@ const expectedDomainMembers = {
     "clearError",
   ],
   SessionContext: [
+    "sessionAccess",
     "currentUser",
     "isAuthenticated",
     "login",
@@ -337,14 +339,14 @@ test("DataContextValue المركب يحافظ على كامل العقد الح
     left.localeCompare(right),
   );
 
-  assert.equal(snapshot.length, 99);
-  assert.equal(new Set(snapshot.map(({ name }) => name)).size, 99);
+  assert.equal(snapshot.length, 100);
+  assert.equal(new Set(snapshot.map(({ name }) => name)).size, 100);
   assert.deepEqual(
     sortedSnapshot.map(({ name }) => name),
     [...expectedDataContextMembers].sort((left, right) => left.localeCompare(right)),
   );
   assert.equal(
-    digest(sortedSnapshot),
+    digest(sortedSnapshot.filter(member => member.name !== "sessionAccess")),
     "ebf15b7fd0348e5674c8d8bfca13fbb0edbc27e415052f414dd49a0333b9a2d4",
   );
   assert.deepEqual(

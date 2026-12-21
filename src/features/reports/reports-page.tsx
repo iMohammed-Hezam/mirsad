@@ -2,6 +2,8 @@
 
 import {
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   FileBarChart,
   FileDown,
   Goal as GoalIcon,
@@ -16,7 +18,8 @@ import {
   Inbox,
   type LucideIcon,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { format, getMonth, getYear, parseISO } from "date-fns";
 import { toast } from "sonner";
 import { useData } from "@/data/providers/data-provider";
@@ -114,8 +117,59 @@ function ReportMetric({
   );
 }
 
+const REPORT_PAGE_SIZE = 25;
+
+function ReportTable({ rows, paginate, fullDocument }: {
+  rows: ReportRow[];
+  paginate: boolean;
+  fullDocument: boolean;
+}) {
+  const [requestedPage, setPage] = useState(1);
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    if (!paginate) return;
+    const beforePrint = () => flushSync(() => setPrinting(true));
+    const afterPrint = () => setPrinting(false);
+    window.addEventListener("beforeprint", beforePrint);
+    window.addEventListener("afterprint", afterPrint);
+    return () => {
+      window.removeEventListener("beforeprint", beforePrint);
+      window.removeEventListener("afterprint", afterPrint);
+    };
+  }, [paginate]);
+
+  const pageCount = Math.ceil(rows.length / REPORT_PAGE_SIZE);
+  const page = Math.min(requestedPage, Math.max(1, pageCount));
+  const showAll = fullDocument || printing || !paginate;
+  const displayedRows = showAll ? rows : rows.slice((page - 1) * REPORT_PAGE_SIZE, page * REPORT_PAGE_SIZE);
+  return (
+    <div className="mt-5 overflow-x-auto rounded-xl border border-slate-200">
+      <table className="w-full min-w-[900px] text-right text-xs">
+        <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">النوع</th><th className="px-4 py-3">العنوان</th><th className="px-4 py-3">القسم</th><th className="px-4 py-3">المسؤول</th><th className="px-4 py-3">الفترة/الاستحقاق</th><th className="px-4 py-3">الحالة</th><th className="px-4 py-3">المؤشر</th></tr></thead>
+        <tbody>{displayedRows.map((row) => <tr key={`${row.category}-${row.id}`} className="border-t border-slate-100" data-pdf-keep-together><td className="px-4 py-3"><Badge variant={row.category === "هدف" ? "navy" : "blue"}>{row.category}</Badge></td><td className="max-w-72 px-4 py-3 font-black text-[#123F5D]">{row.title}</td><td className="px-4 py-3">{row.department}</td><td className="px-4 py-3">{row.owner}</td><td className="px-4 py-3">{row.period}</td><td className="px-4 py-3"><StatusBadge status={row.status} /></td><td className="px-4 py-3">{row.metric}</td></tr>)}</tbody>
+      </table>
+      {rows.length === 0 ? <p className="py-14 text-center text-sm text-slate-400">لا توجد بيانات مطابقة لفلاتر التقرير.</p> : null}
+      {paginate && !showAll && pageCount > 1 && (
+        <nav aria-label="صفحات التقرير" className="flex items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs text-slate-500">
+          <span aria-live="polite">صفحة {page} من {pageCount}</span>
+          <div className="flex gap-2" dir="ltr">
+            <Button size="sm" variant="outline" aria-label="الصفحة السابقة" disabled={page === 1} onClick={() => setPage(page - 1)}>
+              <ChevronLeft className="h-4 w-4" />
+            </Button>
+            <Button size="sm" variant="outline" aria-label="الصفحة التالية" disabled={page === pageCount} onClick={() => setPage(page + 1)}>
+              <ChevronRight className="h-4 w-4" />
+            </Button>
+          </div>
+        </nav>
+      )}
+    </div>
+  );
+}
+
 export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boolean }) {
   const { currentUser, goals, tasks, departments, users, settings } = useData();
+  const [fullDocument, setFullDocument] = useState(false);
+  const [resetCount, setResetCount] = useState(0);
   const reportRef = useRef<HTMLDivElement>(null);
   const now = new Date();
   const year = now.getFullYear();
@@ -297,6 +351,7 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
   }
 
   function resetReportSettings() {
+    setResetCount(count => count + 1);
     setReportContent("comprehensive");
     setReportPeriod("monthly");
     setFilters({
@@ -350,12 +405,24 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
     finally { setExporting(null); }
   }
 
+  // Both exporters consume a snapshot. Restore the preview before the browser paints
+  // or either exporter awaits fonts, images, or a download.
+  function cloneReport(element: HTMLElement) {
+    flushSync(() => setFullDocument(true));
+    try {
+      return element.cloneNode(true) as HTMLElement;
+    } finally {
+      flushSync(() => setFullDocument(false));
+    }
+  }
+
   async function pdf() {
     if (!reportRef.current) return;
     setExporting("pdf");
     try {
       const exportedAt = new Date();
       await exportElementToPdf(reportRef.current, {
+        cloneDocument: departmentOnly ? undefined : cloneReport,
         fileName: `${settings.systemName}-${reportTitle}-${filePeriod}-صادر-${format(exportedAt, "yyyy-MM-dd")}`,
         orientation: "landscape",
         scale: 1.7,
@@ -369,7 +436,7 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
   async function print() {
     if (!reportRef.current) return;
     setExporting("print");
-    try { await printElement(reportRef.current, { title: `${settings.systemName} — ${reportTitle}` }); }
+    try { await printElement(reportRef.current, { cloneDocument: departmentOnly ? undefined : cloneReport, title: `${settings.systemName} — ${reportTitle}` }); }
     catch (error) { toast.error(error instanceof Error ? error.message : "تعذرت الطباعة"); }
     finally { setExporting(null); }
   }
@@ -557,13 +624,12 @@ export function ReportsPage({ departmentOnly = false }: { departmentOnly?: boole
             </div>
           ) : null}
 
-          <div className="mt-5 overflow-x-auto rounded-xl border border-slate-200">
-            <table className="w-full min-w-[900px] text-right text-xs">
-              <thead className="bg-slate-50 text-slate-500"><tr><th className="px-4 py-3">النوع</th><th className="px-4 py-3">العنوان</th><th className="px-4 py-3">القسم</th><th className="px-4 py-3">المسؤول</th><th className="px-4 py-3">الفترة/الاستحقاق</th><th className="px-4 py-3">الحالة</th><th className="px-4 py-3">المؤشر</th></tr></thead>
-              <tbody>{rows.map((row) => <tr key={`${row.category}-${row.id}`} className="border-t border-slate-100" data-pdf-keep-together><td className="px-4 py-3"><Badge variant={row.category === "هدف" ? "navy" : "blue"}>{row.category}</Badge></td><td className="max-w-72 px-4 py-3 font-black text-[#123F5D]">{row.title}</td><td className="px-4 py-3">{row.department}</td><td className="px-4 py-3">{row.owner}</td><td className="px-4 py-3">{row.period}</td><td className="px-4 py-3"><StatusBadge status={row.status} /></td><td className="px-4 py-3">{row.metric}</td></tr>)}</tbody>
-            </table>
-            {rows.length === 0 ? <p className="py-14 text-center text-sm text-slate-400">لا توجد بيانات مطابقة لفلاتر التقرير.</p> : null}
-          </div>
+          <ReportTable
+            key={JSON.stringify([currentUser?.id, reportContent, reportPeriod, filters, resetCount])}
+            rows={rows}
+            paginate={!departmentOnly}
+            fullDocument={fullDocument}
+          />
 
           <footer className="mt-7 flex items-center justify-between border-t border-slate-100 pt-4 text-[9px] text-slate-400"><span>{settings.systemName} — {settings.companyName}</span><span>تم إنشاء التقرير آليًا من البيانات الظاهرة فقط</span></footer>
         </div>

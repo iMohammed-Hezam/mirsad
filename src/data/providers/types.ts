@@ -79,7 +79,16 @@ export interface AppStatusContext {
   clearError: () => void;
 }
 
+export type VerificationStatus = "pending" | "allowed" | "denied" | "error" | "unauthenticated";
+
+export interface SessionAccess {
+  status: VerificationStatus;
+  user: User | null;
+  retry: () => void;
+}
+
 export interface SessionContext {
+  sessionAccess: SessionAccess;
   currentUser: User | null;
   isAuthenticated: boolean;
 

@@ -16,6 +16,7 @@ export interface DashboardCoreState {
   error: string | null;
   secondaryStatus?: DashboardCoreStatus;
   secondaryError?: string | null;
+  refreshRevision?: number;
   retry: () => void;
   retrySecondary?: () => void;
 }
