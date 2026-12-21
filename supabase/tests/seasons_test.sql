@@ -42,8 +42,27 @@ create function pg_temp.save(
 $$;
 
 set local role authenticated;
+select pg_temp.sign_in('support');
+select ok((select not seasons_enabled and cardinality(manager_roles) = 0 and cardinality(manager_user_ids) = 0
+  from public.get_season_settings()), 'platform settings are accessible with no activation or delegates by default');
+select ok(not public.can_manage_seasons(), 'disabled feature denies even the platform owner content management');
+select throws_ok($$select pg_temp.save('disabled')$$, '42501', null, 'disabled super admin cannot save content');
+select throws_ok($$insert into public.stores (slug, name) values ('disabled', 'Disabled')$$,
+  '42501', null, 'disabled super admin cannot create stores');
+select public.save_season_settings(true, '{}', '{}');
+select ok(public.can_manage_seasons() and not public.has_active_support_access(),
+  'active super admin can manage enabled seasons without support');
 select pg_temp.sign_in('management');
-select ok(public.can_manage_seasons(), 'management has explicit seasons permission');
+select ok(not public.can_manage_seasons(), 'enabled feature grants management no implicit capability');
+select throws_ok($$select public.save_season_settings(false, '{}', '{}')$$, '42501', null, 'management cannot disable platform feature');
+select pg_temp.sign_in('admin');
+select ok(not public.can_manage_seasons(), 'system admin has no default seasons management');
+update public.system_settings set seasons_enabled = false where singleton;
+select ok((select seasons_enabled from public.system_settings where singleton), 'admin cannot directly switch platform activation');
+select pg_temp.sign_in('support');
+select public.save_season_settings(true, array['management','admin']::public.app_role[], '{}');
+select pg_temp.sign_in('management');
+select ok(public.can_manage_seasons(), 'management has explicit role delegation');
 insert into public.stores (slug, name) values ('season-shop', 'Test shop'), ('unused-shop', 'Unused shop');
 select is(pg_temp.save('shared', pattern => 'hijri_manual', first_date => null,
   shops => array[(select id from public.stores where slug = 'season-shop')],
@@ -122,18 +141,51 @@ select ok(not public.can_manage_seasons() and not exists (select 1 from public.s
 select pg_temp.sign_in('inactive');
 select ok(not public.can_manage_seasons() and not exists (select 1 from public.seasons), 'inactive manager has no access');
 select pg_temp.sign_in('support');
-select ok(not public.can_manage_seasons() and not exists (select 1 from public.seasons), 'super admin outside support has no access');
-select throws_ok($$select pg_temp.save('unauthorized')$$, '42501', null, 'super admin outside support cannot write');
-select count(*) from public.start_support_access('Season fixture support session', 15);
-select is(pg_temp.save('fixed', 2, state => 'archived'), 3::bigint, 'active support session permits management');
-select count(*) from public.end_support_access();
-select ok(not public.can_manage_seasons() and not exists (select 1 from public.seasons), 'ending support removes read and manage access');
-
-reset role;
-insert into public.support_access_sessions (super_admin_id, reason, started_at, expires_at)
-values (pg_temp.sid('support'), 'Expired fixture support session', now() - interval '2 hours', now() - interval '1 hour');
-set local role authenticated;
-select ok(not public.can_manage_seasons() and not exists (select 1 from public.seasons), 'expired support session grants no access');
+select ok(public.can_manage_seasons() and not public.has_active_support_access(), 'seasons needs no support session');
+select is(pg_temp.save('fixed', 2, state => 'archived'), 3::bigint, 'super admin manages directly');
+select is((select count(*) from public.season_audience_feed), 0::bigint, 'management capability does not add audience membership');
+select public.save_season_settings(true, array['management']::public.app_role[], array[pg_temp.sid('peer')]);
+select pg_temp.sign_in('admin');
+select ok(not public.can_manage_seasons(), 'revoking a role takes effect on the next request');
+select pg_temp.sign_in('peer');
+select ok(public.can_manage_seasons() and public.can_read_season(pg_temp.sid('draft')), 'individual delegate manages even drafts');
+select is((select count(*) from public.season_audience_feed), 0::bigint, 'untargeted delegated employee stays outside the audience');
+select ok(not public.can_manage_users() and not public.is_super_admin() and not public.has_active_support_access(),
+  'delegation gives no platform, user-management or support capability');
+select is((select count(*) from public.season_manager_users), 0::bigint, 'delegate cannot enumerate individual grants');
+select throws_ok($$select * from public.get_season_settings()$$, '42501', null, 'delegate cannot read platform grant lists via RPC');
+select throws_ok($$select public.save_season_settings(true, '{}', '{}')$$, '42501', null, 'delegate cannot replace grants');
+select throws_ok($$insert into public.season_manager_roles values ('employee')$$, '42501', null, 'delegate cannot assign grants directly');
+select pg_temp.sign_in('support');
+select throws_ok($$select public.save_season_settings(false, '{}', array[pg_temp.sid('missing-profile')])$$,
+  '23503', null, 'invalid individual grant rejects complete replacement');
+select ok((select seasons_enabled and manager_roles = array['management']::public.app_role[]
+  and manager_user_ids = array[pg_temp.sid('peer')] from public.get_season_settings()), 'failed replacement preserved activation and both grants');
+select public.save_season_settings(false, array['management']::public.app_role[], array[pg_temp.sid('peer')]);
+select ok((select not seasons_enabled and cardinality(manager_user_ids) = 1 from public.get_season_settings()),
+  'super admin can review delegates while disabled');
+select ok(not public.can_read_season(pg_temp.sid('shared')) and not exists(select from public.seasons)
+  and not exists(select from public.stores) and not exists(select from public.season_hijri_dates)
+  and not exists(select from public.season_stores) and not exists(select from public.season_employee_targets)
+  and not exists(select from public.season_supervisor_departments) and not exists(select from public.season_notification_rules),
+  'disabled feature hides all seven content tables even from platform owner');
+select throws_ok($$update public.stores set name = 'Disabled' where slug = 'season-shop'$$,
+  '42501', null, 'disabling blocks store updates through the direct table API');
+select pg_temp.sign_in('peer');
+select throws_ok($$select pg_temp.save('fixed', 3)$$, '42501', null, 'disabled feature denies individual delegate writes');
+select pg_temp.sign_in('employee');
+select ok(not public.is_season_audience_member(pg_temp.sid('shared')) and not exists(select from public.season_audience_feed),
+  'disabled feature hides published content from targeted employee');
+select pg_temp.sign_in('support');
+select public.save_season_settings(true, array['management']::public.app_role[], '{}');
+select ok((select name = 'Test shop' from public.stores where slug = 'season-shop'), 're-enabling preserves store content');
+select pg_temp.sign_in('peer');
+select ok(not public.can_manage_seasons() and not exists(select from public.seasons), 'revoked user loses access immediately');
+select pg_temp.sign_in('employee');
+select is((select array_agg(title) from public.season_audience_feed), array['shared'],
+  're-enabling restores preserved audience content without a management grant');
+select pg_temp.sign_in('supervisor');
+select is((select array_agg(title) from public.season_audience_feed), array['shared'], 'active secondary department matches audience feed');
 reset role;
 update public.departments set is_active = false where id = pg_temp.sid('season-secondary');
 set local role authenticated;
