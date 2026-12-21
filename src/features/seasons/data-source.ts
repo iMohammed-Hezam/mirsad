@@ -46,6 +46,6 @@ export class SeasonAccessError extends Error {
 }
 
 export class SeasonConflictError extends Error {
-  readonly code = "40001";
+  readonly code = "PT409";
   constructor() { super("تغيّر إصدار الموسم أو لم يعد متاحًا. مسودتك محفوظة في هذه النافذة. أغلقها لإعادة قراءة السجل."); }
 }

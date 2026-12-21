@@ -165,7 +165,7 @@ test("save uses only save_season and sends the complete replace-all SQL contract
 });
 
 test("typed conflicts and permission denials never retry a write or load a denied management directory", async () => {
-  for (const [code, Type] of [["40001",SeasonConflictError],["42501",SeasonAccessError]] as const) {
+  for (const [code, Type] of [["PT409",SeasonConflictError],["42501",SeasonAccessError]] as const) {
     const f = fixture(() => json({ code, message:"fixture failure" }, code === "42501" ? 403 : 409));
     await assert.rejects(f.source.save(scope,{...emptySeason("2026-12-21"),id:id(1)},signal), Type);
     assert.deepEqual(f.calls,["rpc/save_season"]);
@@ -175,6 +175,20 @@ test("typed conflicts and permission denials never retry a write or load a denie
   assert.deepEqual(denied.calls,["rpc/can_manage_seasons"]);
   const readDenied = fixture(() => json({code:"42501",message:"denied"},403));
   await assert.rejects(readDenied.source.readDashboard(scope,signal),SeasonAccessError);
+});
+
+test("other HTTP conflicts and serialization errors stay outside the season version conflict flow", async () => {
+  const draft = { ...emptySeason("2026-12-21"), id: id(1) };
+  const isGeneric = (error: unknown) => error instanceof Error && !(error instanceof SeasonConflictError)
+    && !(error instanceof SeasonAccessError);
+  for (const [code, status] of [["23505", 409], ["", 409], ["40001", 500]] as const) {
+    const f = fixture(() => json({ code, message: "Season version conflict or missing season" }, status));
+    await assert.rejects(f.source.save(scope, draft, signal), isGeneric);
+    assert.deepEqual(f.calls, ["rpc/save_season"]);
+  }
+  const read = fixture(() => json({ code: "PT409", message: "fixture failure" }, 409));
+  await assert.rejects(read.source.readManagement(scope, signal), isGeneric);
+  assert.deepEqual(read.calls, ["rpc/can_manage_seasons"]);
 });
 
 test("account/scope mismatches and late responses cannot cross login or cancellation boundaries", async () => {

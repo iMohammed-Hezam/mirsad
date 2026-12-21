@@ -25,7 +25,6 @@ export interface SeasonsUserSession {
 }
 
 function contractError(error: { code?: string }) {
-  if (error.code === "40001") return new SeasonConflictError();
   if (error.code === "42501") return new SeasonAccessError();
   return new Error("تعذّر إكمال طلب المواسم.");
 }
@@ -85,6 +84,7 @@ export function createSupabaseSeasonsSource(
       const { data, error } = await db.rpc(name, args).setHeader("Authorization", authorization)
         .abortSignal(signal).retry(false);
       check();
+      if (name === "save_season" && error?.code === "PT409") throw new SeasonConflictError();
       if (error) throw contractError(error);
       return data;
     }

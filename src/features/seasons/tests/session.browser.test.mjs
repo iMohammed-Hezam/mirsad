@@ -114,7 +114,7 @@ test("a conflicting save preserves the draft; closing it reloads the record befo
   const title = f.page.getByLabel("اسم الموسم");
   const save = f.page.getByRole("button", { name: "حفظ الموسم" });
   await title.fill("My draft"); await save.click(); await f.pending(2);
-  await f.page.evaluate(() => window.failWrite(1, "40001"));
+  await f.page.evaluate(() => window.failWrite(1, "PT409"));
   await expect(f.page.getByRole("alert")).toContainText("تغيّر إصدار الموسم");
   await expect(title).toHaveValue("My draft"); await expect(save).toBeDisabled();
   await f.page.getByRole("button", { name: "إلغاء", exact:true }).click();
