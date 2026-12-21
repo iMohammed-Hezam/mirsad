@@ -1,3 +1,4 @@
+import { boundedIdBatches, fitsReadUrl } from "./bounded-reads";
 import type {
   PostgrestError,
   SupabaseClient,
@@ -709,10 +710,7 @@ export class SupabaseDataAdapter {
     const operation = "load-task-non-completion-reports";
     const client = this.client;
     const endpoint = client.from("task_non_completion_reports").url;
-    const encoder = new TextEncoder();
     const cursorReserve = "00000000-0000-0000-0000-000000000000";
-    const maxUrlBytes = 4000;
-    const maxBatchIds = 96;
 
     // Task IDs and report cursors come from PostgreSQL UUID columns. Restrict the
     // IN list to UUIDs before constructing the PostgREST filter.
@@ -736,23 +734,6 @@ export class SupabaseDataAdapter {
       return url;
     }
 
-    function taskBatches() {
-      const batches: string[][] = [];
-      let batch: string[] = [];
-      for (const id of ids) {
-        const candidate = [...batch, id];
-        if (candidate.length > maxBatchIds ||
-            encoder.encode(pageUrl(candidate, cursorReserve).href).length > maxUrlBytes) {
-          if (!batch.length) throw new SupabaseValidationError(operation, "رابط التقارير طويل جدًا.");
-          batches.push(batch);
-          batch = [];
-        }
-        batch.push(id);
-      }
-      batches.push(batch);
-      return batches;
-    }
-
     async function currentToken() {
       const { data, error } = await client.auth.getSession();
       const session = data.session;
@@ -764,7 +745,8 @@ export class SupabaseDataAdapter {
       )) throw new SupabaseAuthenticationError();
       return session.access_token;
     }
-    const queue = (managementDashboard ? [null] : taskBatches()).values();
+    const queue = (managementDashboard ? [null] : boundedIdBatches(ids, batch => pageUrl(batch, cursorReserve),
+      () => new SupabaseValidationError(operation, "رابط التقارير طويل جدًا."))).values();
     const token = await currentToken();
     const controller = new AbortController();
     const rows = new Map<string, TaskNonCompletionReportRow>();
@@ -775,7 +757,7 @@ export class SupabaseDataAdapter {
           if (await currentToken() !== token) throw new SupabaseAuthenticationError();
           controller.signal.throwIfAborted();
           const url = pageUrl(batchIds, cursor);
-          if (encoder.encode(url.href).length > maxUrlBytes) {
+          if (!fitsReadUrl(url)) {
             throw new SupabaseValidationError(operation, "رابط التقارير طويل جدًا.");
           }
           // A fresh builder per page keeps its URL and headers local to this worker.

@@ -1,3 +1,4 @@
+import { loadEmployeeWork } from "./employee-dashboard-work";
 import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 
 import { supabaseSessionKey } from "../../lib/auth-session";
@@ -156,13 +157,6 @@ function emptyOperationalCollections() {
   };
 }
 
-function assigneesForTasks(
-  assigneeRows: readonly TaskAssigneeRow[],
-  taskIds: ReadonlySet<string>,
-): TaskAssigneeRow[] {
-  return assigneeRows.filter((row) => taskIds.has(row.task_id));
-}
-
 function mapOperationalWork(
   goalRows: readonly GoalRow[],
   taskRows: readonly TaskRow[],
@@ -198,10 +192,6 @@ function canCurrentUserApproveGoals(
     return currentUser.role === "management" || explicitlySelected;
   }
   return currentUser.role === "management";
-}
-
-function inFilterValues(ids: readonly string[]): string {
-  return ids.join(",");
 }
 
 const MANAGEMENT_WORK_PAGE_SIZE = 1000;
@@ -452,107 +442,11 @@ async function loadSupervisorCore({
   };
 }
 
-async function loadEmployeeCore({
-  client,
-  context,
-  requireData,
-  dateAtLocalNoon,
-  createRoleMismatchError,
-}: SupabaseDashboardCoreDependencies): Promise<DashboardCoreSnapshot> {
-  if (!context.currentUser.departmentId || context.currentUser.departmentIds.length === 0) {
-    throw createRoleMismatchError();
-  }
-
-  // RLS restricts this collection to readable task assignments. Reuse one
-  // result for assigned task discovery and exact assignee mapping.
-  const [assigneesResult, settingsResult, currentDateResult] = await Promise.all([
-    client.from("task_assignees").select("*").order("created_at"),
-    client
-      .from("system_settings")
-      .select("*")
-      .eq("singleton", true)
-      .limit(1)
-      .maybeSingle(),
-    client.rpc("app_current_date"),
-  ]);
-  const visibleAssigneeRows = requireData(
-    "load-dashboard-core-task-assignees",
-    assigneesResult,
-  );
-  const assignedTaskIds = visibleAssigneeRows
-    .filter((row) => row.profile_id === context.currentUser.id)
-    .map((row) => row.task_id);
-  const taskScope = [
-    `created_by.eq.${context.currentUser.id}`,
-    ...(assignedTaskIds.length ? [`id.in.(${inFilterValues(assignedTaskIds)})`] : []),
-  ].join(",");
-  const tasksResult = await client
-    .from("tasks")
-    .select("*")
-    .or(taskScope)
-    .order("created_at");
-  const taskRows = requireData("load-dashboard-core-tasks", tasksResult);
-  const taskIds = new Set(taskRows.map((row) => row.id));
-  const assigneeRows = assigneesForTasks(visibleAssigneeRows, taskIds);
-  const relatedProfileIds = new Set<string>([
-    context.currentUser.id,
-    ...assigneeRows.map((row) => row.profile_id),
-    ...taskRows.map((row) => row.created_by),
-  ]);
-  const relatedDepartmentIds = new Set<string>([
-    ...context.currentUser.departmentIds,
-    ...taskRows.flatMap((row) => [
-      row.department_id,
-      row.requesting_department_id,
-      row.executing_department_id,
-    ]),
-  ]);
-  const taskIdList = [...taskIds];
-  const emptyRows = Promise.resolve({ data: [], error: null });
-  const [profilesResult, departmentsResult, timeEntriesResult, timePausesResult] =
-    await Promise.all([
-      client
-        .from("profiles")
-        .select("*")
-        .in("id", [...relatedProfileIds])
-        .order("full_name"),
-      client
-        .from("departments")
-        .select("*")
-        .in("id", [...relatedDepartmentIds])
-        .order("display_order"),
-      taskIdList.length
-        ? client
-            .from("task_time_entries")
-            .select("*")
-            .in("task_id", taskIdList)
-            .eq("profile_id", context.currentUser.id)
-            .order("created_at")
-        : emptyRows,
-      taskIdList.length
-        ? client
-            .from("task_time_pauses")
-            .select("*")
-            .in("task_id", taskIdList)
-            .eq("profile_id", context.currentUser.id)
-            .order("created_at")
-        : emptyRows,
-    ]);
-  const profileRows = requireData("load-dashboard-core-profiles", profilesResult);
-  const departmentRows = requireData("load-dashboard-core-departments", departmentsResult);
-  const timeEntryRows = requireData(
-    "load-dashboard-core-task-time-entries",
-    timeEntriesResult,
-  );
-  const timePauseRows = requireData(
-    "load-dashboard-core-task-time-pauses",
-    timePausesResult,
-  );
-  const settingsRow = requireData("load-dashboard-core-settings", settingsResult);
-  const applicationDate = requireData(
-    "load-dashboard-core-application-date",
-    currentDateResult,
-  );
+async function loadEmployeeCore(dependencies: SupabaseDashboardCoreDependencies): Promise<DashboardCoreSnapshot> {
+  const { context, dateAtLocalNoon, createRoleMismatchError } = dependencies;
+  if (!context.currentUser.departmentId || !context.currentUser.departmentIds.length) throw createRoleMismatchError();
+  const { taskRows, assigneeRows, profileRows, departmentRows, timeEntryRows, timePauseRows, settingsRow, applicationDate }
+    = await loadEmployeeWork(dependencies);
   const work = mapOperationalWork(
     [],
     taskRows,

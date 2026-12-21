@@ -37,12 +37,24 @@ export async function supervisorPages<Row extends { id: string }>(
   select: (options: { count?: "exact" }) => PageQuery<Row>,
   requireData: (operation: string, result: { data: Row[] | null; error: PostgrestError | null }) => Row[],
 ): Promise<Row[]> {
+  return orderedIdPages(operation, (cursor, options) => {
+    const query = select(options);
+    return cursor ? query.gt("id", cursor) : query;
+  }, requireData);
+}
+
+export async function orderedIdPages<Row extends { id: string }>(
+  operation: string,
+  read: (cursor: string | undefined, options: { count?: "exact" }) => PromiseLike<{
+    data: Row[] | null; error: PostgrestError | null; count: number | null;
+  }>,
+  requireData: (operation: string, result: { data: Row[] | null; error: PostgrestError | null }) => Row[],
+): Promise<Row[]> {
   const rows: Row[] = [];
   let expected: number | null = null;
   let cursor: string | undefined;
   for (;;) {
-    const query = select(cursor ? {} : { count: "exact" });
-    const result = await (cursor ? query.gt("id", cursor) : query);
+    const result = await read(cursor, cursor ? {} : { count: "exact" });
     const page = requireData(operation, result);
     if (!cursor) expected = result.count ?? null;
     for (const row of page) {

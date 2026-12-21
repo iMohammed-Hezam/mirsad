@@ -275,6 +275,7 @@ function readClient(options: {
       let limit = Infinity;
       let countRequested = false;
       const query = {
+        url: new URL("http://localhost/rest/v1/" + table),
         setHeader: () => query,
         gt: (column: string, value: unknown) => {
           call.filters.push({ kind: "gt", column, value });
@@ -283,6 +284,12 @@ function readClient(options: {
         select: (columns = "*", options?: { count?: string }) => {
           countRequested = options?.count === "exact";
           call.columns = columns;
+          for (const [column, filter] of query.url.searchParams) {
+            if (filter.startsWith("in.(")) query.in(column, filter.slice(4,-1).split(","));
+            if (filter.startsWith("eq.")) query.eq(column, filter.slice(3));
+            if (filter.startsWith("gt.")) query.gt(column, filter.slice(3));
+          }
+          if (query.url.searchParams.get("order") === "id.asc") query.order("id");
           return query;
         },
         eq: (column: string, value: unknown) => {
@@ -629,6 +636,7 @@ test("Employee dashboard core loads only related tasks, identities, departments 
     created_by: unrelatedProfile.id,
   };
   const { client, rpcCalls, tableCalls, queryCalls } = readClient({
+    session: { access_token: "fixture", user: { id: profile.id } } as Session,
     additionalDepartments: [unrelatedDepartment],
     additionalProfiles: [unrelatedProfile],
     additionalTasks: [unrelatedTask],
@@ -664,14 +672,13 @@ test("Employee dashboard core loads only related tasks, identities, departments 
   assert.equal(tableCalls.includes("notifications"), false);
   assert.equal(tableCalls.includes("task_messages"), false);
   assert.equal(tableCalls.includes("task_activity_events"), false);
-  assert.equal(tableCalls.length, 7);
+  assert.equal(new Set(tableCalls).size, 7);
   assert.deepEqual(rpcCalls, ["app_current_date"]);
 
-  const taskQuery = queryCalls.find((call) => call.table === "tasks");
-  assert.ok(taskQuery?.filters.some(
-    (filter) => filter.kind === "or" && String(filter.value).includes(`created_by.eq.${profile.id}`),
-  ));
-  const profileQuery = queryCalls.find((call) => call.table === "profiles");
+  assert.ok(queryCalls.some(call => call.table === "tasks" && call.filters.some(
+    filter => filter.kind === "eq" && filter.column === "created_by" && filter.value === profile.id,
+  )));
+  const profileQuery = queryCalls.find((call) => call.table === "profiles" && call.filters.length);
   assert.ok(profileQuery?.filters.some(
     (filter) => filter.kind === "in" && filter.column === "id",
   ));

@@ -67,7 +67,8 @@ function hold(matches, fail = false) {
 
 function legacyReads() {
   return fixture.requests.filter(({ name, params }) => name === "task_messages" &&
-    params.get("select") === "*" && !params.has("task_id") && !params.has("limit")).length;
+    params.get("select") === "*" && !params.has("task_id") &&
+    (!params.has("limit") || (params.get("order") === "created_at.asc,id.asc" && params.get("offset") === "0"))).length;
 }
 function ready() { return Boolean(document.querySelector("[data-ready]")); }
 function approval() { return Boolean(document.querySelector('nav a[href="/goal-approvals"]')); }
