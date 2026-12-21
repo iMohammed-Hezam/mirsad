@@ -4,8 +4,8 @@
   "buildCommand": "npm run build:vercel",
   "git": {
     "deploymentEnabled": {
-      "db/seasons-phase-1": false,
-      "feature/seasons-ui": false
+      "db/seasons-phase-1": false
+      , "feature/seasons-ui": false
     }
   }
 }
