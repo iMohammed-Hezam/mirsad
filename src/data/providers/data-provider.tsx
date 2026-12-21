@@ -1,5 +1,8 @@
 "use client";
 
+import { MockApplicationSeasons } from "@/features/seasons/mock-application";
+import { createFakeSeasonsSource } from "@/features/seasons/fake-source";
+import { todayInRiyadh } from "@/features/seasons/model";
 import {
   useEffect,
   useMemo,
@@ -691,7 +694,7 @@ function normalizeGoalPeriod<T extends {
 }
 
 export function DataProvider({
-  children,
+  children: content,
   storageKey = DEFAULT_DATA_STORAGE_KEY,
   sessionStorageKey = DEFAULT_SESSION_STORAGE_KEY,
 }: DataProviderProps) {
@@ -703,6 +706,11 @@ export function DataProvider({
   const [error, setError] = useState<string | null>(null);
   const storeRef = useRef(store);
   const sessionUserIdRef = useRef(sessionUserId);
+  const [loginGeneration, setLoginGeneration] = useState(0);
+  const [seasons] = useState(() => createFakeSeasonsSource(todayInRiyadh(), () => ({
+    departments: storeRef.current.departments.filter(d => d.isActive).map(d => ({ id: d.id, name: d.name })),
+    employees: storeRef.current.users.filter(u => u.role === "employee" && u.isActive).map(u => ({ id: u.id, name: u.fullName })),
+  })));
 
   useEffect(() => {
     let cancelled = false;
@@ -791,6 +799,7 @@ export function DataProvider({
   }
 
   function persistSession(userId: string | null): void {
+    setLoginGeneration(n => n + 1);
     sessionUserIdRef.current = userId;
     setSessionUserId(userId);
     if (userId) window.localStorage.setItem(sessionStorageKey, userId);
@@ -3436,6 +3445,10 @@ export function DataProvider({
     sendTaskReminder: async (task, message) =>
       sendTaskReminder(task.id, message),
   };
+
+  const children = <MockApplicationSeasons storageKey={storageKey} users={store.users}
+    currentActor={() => storeRef.current.users.find(u => u.id === sessionUserIdRef.current) ?? null} user={currentUser} loginId={String(loginGeneration)}
+    support={activeSupportSession} source={seasons.source}>{content}</MockApplicationSeasons>;
 
   const taskDetailActions: TaskDetailActions = {
     archiveTask: async (task) => archiveTask(task.id),

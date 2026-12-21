@@ -518,8 +518,11 @@ export function filterAccessibleUsers(
 }
 
 /** مساعد للـ middleware أو التخطيط؛ لا يغني عن فحص الخادم في وضع Supabase. */
-export function canAccessRoute(user: User | null | undefined, pathname: string): boolean {
+export function canAccessRoute(user: User | null | undefined, pathname: string, seasonsManagement = false): boolean {
   if (!user?.isActive) return false;
+  if (pathname === "/seasons" || pathname.startsWith("/seasons/")) {
+    return pathname === "/seasons" && seasonsManagement;
+  }
   if (pathname === "/meeting-outputs" || pathname.startsWith("/meeting-outputs/")) {
     return user.role === "management" || (user.role === "department_supervisor" && !!user.departmentId);
   }

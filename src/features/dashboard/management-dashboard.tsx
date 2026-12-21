@@ -31,6 +31,7 @@ import { useData } from "@/data/providers/data-provider";
 import { useDashboardCoreState } from "@/data/providers/dashboard-core-state";
 import { DataTable } from "@/components/data-table";
 import { PageHeader } from "@/components/page-header";
+import { ApplicationSeasonsCarousel } from "@/features/seasons/application-workspace";
 import { StatCard } from "@/components/stat-card";
 import { Badge, Card, CardContent, CardHeader, CardTitle, Progress, Select, StatusBadge } from "@/components/ui";
 import {
@@ -433,6 +434,7 @@ export function ManagementDashboard() {
         </CardContent>
       </Card>
 
+      <ApplicationSeasonsCarousel/>
       <section aria-labelledby="goal-kpis">
         <div className="mb-3 flex items-center gap-2">
           <Target className="h-4.5 w-4.5 text-[#2F80ED]" />

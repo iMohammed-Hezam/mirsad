@@ -1,5 +1,7 @@
 "use client";
 
+import { PlatformSeasonsSettings } from "@/features/seasons/platform-settings";
+
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { ColumnDef } from "@tanstack/react-table";
 import {
@@ -884,6 +886,7 @@ export function SettingsAdminPage({ limitsOnly = false }: { limitsOnly?: boolean
           {!limitsOnly ? <Card><CardHeader><CardTitle>حالة الأقسام</CardTitle></CardHeader><CardContent className="space-y-2">{allDepartments.sort((a, b) => a.displayOrder - b.displayOrder).map((department) => <label key={department.id} className="flex items-center justify-between rounded-xl border border-slate-100 px-3 py-2.5"><span className="text-xs font-bold text-slate-600">{department.name}</span><input className="h-4 w-4 accent-[#2F80ED]" checked={department.isActive} onChange={async (event) => { try { await setDepartmentActive(department.id, event.target.checked); toast.success("تم تحديث حالة القسم"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث القسم"); } }} type="checkbox" /></label>)}</CardContent></Card> : null}
         </div>
       </form>
+      {!limitsOnly && <PlatformSeasonsSettings/>}
     </div>
   );
 }
