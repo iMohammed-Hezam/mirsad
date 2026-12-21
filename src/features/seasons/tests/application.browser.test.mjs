@@ -45,6 +45,7 @@ test("platform activation, delegation, audience isolation and live revocation ac
     await expect(link(supervisor)).toBeVisible();
     const management = await open("usr-management", "/dashboard");
     await expect(management.getByRole("heading", { name: "المواسم القادمة" })).toBeVisible();
+    await expect(cards(management)).toHaveCount(5);
     await expect(link(management)).toHaveCount(0);
     const region = supervisor.getByRole("region", { name: "المواسم القادمة" });
     const statistic = await supervisor.getByText("أهداف القسم", { exact: true }).first().elementHandle();
@@ -67,6 +68,7 @@ test("platform activation, delegation, audience isolation and live revocation ac
     await expect(add(supervisor)).toBeVisible();
     await enabled.click();
     await expect(enabled).not.toBeChecked();
+    await expect(cards(management)).toHaveCount(0);
     await supervisor.waitForURL(origin + "/department");
     await expect(link(supervisor)).toHaveCount(0);
     await expect(employee.getByRole("heading", { name: "المواسم القادمة" })).toHaveCount(0);

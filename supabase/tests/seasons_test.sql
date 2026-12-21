@@ -111,6 +111,30 @@ select ok(not exists (
   where has_table_privilege('authenticated', 'public.' || name, 'INSERT, UPDATE, DELETE, TRUNCATE')
 ), 'writes to seasons and children require the atomic RPC even for managers');
 
+select pg_temp.sign_in('management');
+select is((select array_agg(title order by title) from public.season_audience_feed),
+  array['empty','fixed','shared','year-boundary'], 'delegated management dashboard includes all and only published seasons');
+select pg_temp.sign_in('support');
+select public.save_season_settings(true, array['admin']::public.app_role[], '{}');
+select pg_temp.sign_in('management');
+select is((select array_agg(title order by title) from public.season_audience_feed),
+  array['empty','fixed','shared','year-boundary'], 'revocation preserves published dashboard rows including empty audiences');
+select is((select array_agg(title order by title) from public.seasons),
+  array['empty','fixed','shared','year-boundary'], 'undelegated management cannot read draft or archived headers');
+select ok(public.can_read_season(pg_temp.sid('empty')) and not public.can_read_season(pg_temp.sid('draft')),
+  'direct read capability follows published visibility');
+select ok((select count(*) = 2 from public.season_hijri_dates where season_id = pg_temp.sid('shared'))
+  and (select count(*) = 1 from public.season_stores where season_id = pg_temp.sid('shared'))
+  and (select array_agg(slug) = array['season-shop'] from public.stores), 'dashboard can load published dates and linked stores');
+select ok(not exists (select from public.season_employee_targets) and not exists (select from public.season_supervisor_departments)
+  and not exists (select from public.season_notification_rules) and not exists (select from public.season_manager_roles)
+  and not exists (select from public.season_manager_users), 'audience, reminder and delegation records stay private');
+select ok(not public.can_manage_seasons(), 'dashboard access confers no write capability');
+select throws_ok($$select pg_temp.save('shared', 1)$$, '42501', null, 'undelegated management cannot edit a visible season');
+select throws_ok($$insert into public.stores (slug,name) values ('forbidden','Forbidden')$$,
+  '42501', null, 'undelegated management cannot create stores');
+select throws_ok($$select * from public.get_season_settings()$$, '42501', null, 'dashboard access cannot read delegation settings');
+
 select pg_temp.sign_in('admin');
 select is(pg_temp.save('fixed', 1), 2::bigint, 'admin can manage seasons');
 select is((select updated_by from public.seasons where id = pg_temp.sid('fixed')), pg_temp.sid('admin'), 'saving actor recorded');
@@ -171,6 +195,10 @@ select ok(not public.can_read_season(pg_temp.sid('shared')) and not exists(selec
   'disabled feature hides all seven content tables even from platform owner');
 select throws_ok($$update public.stores set name = 'Disabled' where slug = 'season-shop'$$,
   '42501', null, 'disabling blocks store updates through the direct table API');
+select pg_temp.sign_in('management');
+select ok(not exists (select from public.season_audience_feed) and not public.can_read_season(pg_temp.sid('shared'))
+  and not exists (select from public.seasons) and not exists (select from public.stores),
+  'feature deactivation hides the management dashboard and published rows even with delegation');
 select pg_temp.sign_in('peer');
 select throws_ok($$select pg_temp.save('fixed', 3)$$, '42501', null, 'disabled feature denies individual delegate writes');
 select pg_temp.sign_in('employee');

@@ -54,7 +54,7 @@ export function createFakeSeasonsSource(today: string, applicationDirectory?: ()
       signal.throwIfAborted();
       if (!canReadSeasons(scope)) throw new Error("المواسم غير متاحة لهذه الجلسة.");
       const visible = rows.filter(row => row.status === "published" && (
-        (!applicationDirectory && canManageSeasons(scope)) ||
+        scope.role === "management" || (!applicationDirectory && canManageSeasons(scope)) ||
         (scope.role === "employee" && row.employee_ids.includes(scope.accountId)) ||
         (scope.role === "department_supervisor" && scope.departmentIds.some(id => row.supervisor_department_ids.includes(id)))
       ));
