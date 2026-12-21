@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { Plus, X } from "lucide-react";
 import { Button, Checkbox, FormField, Input, Modal, Select, Textarea } from "@/components/ui";
-import { departments, employees, patterns, statuses, stores, validateSeason, type Season } from "./model";
+import { patterns, statuses, type Choice, validateSeason, type Season } from "./model";
 
 type AudienceKey = "store_ids" | "supervisor_department_ids" | "employee_ids";
 function Choices({ title, options, values, onChange }: {
@@ -16,7 +16,8 @@ function Choices({ title, options, values, onChange }: {
   </fieldset>;
 }
 
-export function SeasonEditor({ initial, today, save, cancel }: {
+export function SeasonEditor({ initial, today, save, cancel, stores, departments, employees, busy, saveError }: {
+  stores: Choice[]; departments: Choice[]; employees: Choice[]; busy: boolean; saveError: string;
   initial: Season; today: string; save: (row: Season) => void; cancel: () => void;
 }) {
   const [draft, setDraft] = useState(initial);
@@ -44,8 +45,8 @@ export function SeasonEditor({ initial, today, save, cancel }: {
     update("notification_rules", draft.notification_rules.map((r,i) => i === index ? { ...r, ...fields } : r));
   }
   return <Modal open onOpenChange={cancel} title={initial.version ? "تعديل الموسم" : "إضافة موسم"} size="md"
-    footer={<div className="w-full">{error && <p className="mb-2 text-sm text-danger" role="alert">{error}</p>}
-      <div className="flex gap-2"><Button type="submit" form="season-form">حفظ الموسم</Button><Button variant="outline" onClick={cancel}>إلغاء</Button></div></div>}>
+    footer={<div className="w-full">{(error || saveError) && <p className="mb-2 text-sm text-danger" role="alert">{error || saveError}</p>}
+      <div className="flex gap-2"><Button type="submit" disabled={busy} form="season-form">حفظ الموسم</Button><Button variant="outline" onClick={cancel}>إلغاء</Button></div></div>}>
     <form id="season-form" onSubmit={submit} className="space-y-5">
       <FormField label="اسم الموسم" htmlFor="season-name" required><Input id="season-name" data-modal-autofocus required value={draft.title} onChange={e => update("title", e.target.value)}/></FormField>
       <FormField label="الوصف" htmlFor="season-desc"><Textarea id="season-desc" rows={2} value={draft.description} onChange={e => update("description", e.target.value)}/></FormField>

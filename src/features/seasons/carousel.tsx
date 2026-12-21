@@ -3,28 +3,28 @@
 import { useEffect, useRef, useState } from "react";
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Gift, MapPin, Puzzle, Store, UsersRound } from "lucide-react";
 import { Button, Card, Modal } from "@/components/ui";
-import { countdown, formatDate, nextOccurrence, patterns, storeNames, stores, type Season } from "./model";
+import { countdown, formatDate, nextOccurrence, patterns, storeNames, type SeasonStore, type SeasonSummary } from "./model";
 
-function appearance(row: Season) {
+function appearance(row: SeasonSummary, stores: SeasonStore[]) {
   if (row.recurrence !== "once") return { Icon: MapPin, colors: "bg-[var(--green-soft)] text-[var(--green)]" };
   if (row.store_ids.length > 1) return { Icon: UsersRound, colors: "bg-[var(--amber-soft)] text-amber-800" };
-  if (row.store_ids.includes(stores[1].id)) return { Icon: Puzzle, colors: "bg-[var(--green-soft)] text-[var(--green)]" };
+  if (stores.some(store => store.slug === "khaymat-al-alab" && row.store_ids.includes(store.id))) return { Icon: Puzzle, colors: "bg-[var(--green-soft)] text-[var(--green)]" };
   return { Icon: Gift, colors: "bg-[var(--blue-soft)] text-navy" };
 }
 
-function SeasonIcon({ row, large = false }: { row: Season; large?: boolean }) {
-  const { Icon, colors } = appearance(row);
+function SeasonIcon({ stores, row, large = false }: { stores: SeasonStore[]; row: SeasonSummary; large?: boolean }) {
+  const { Icon, colors } = appearance(row, stores);
   return <span aria-hidden="true" className={'inline-grid shrink-0 place-items-center rounded-xl ' + colors + (large ? ' size-14' : ' size-9')}>
     <Icon className={large ? "size-7" : "size-5"} strokeWidth={1.6} />
   </span>;
 }
 
-export function DetailDialog({ row, today, close }: { row: Season; today: string; close: () => void }) {
+export function DetailDialog({ stores, row, today, close }: { stores: SeasonStore[]; row: SeasonSummary; today: string; close: () => void }) {
   const date = nextOccurrence(row, today);
   return <Modal open onOpenChange={close} title={row.title} size="sm" footer={<Button variant="secondary" onClick={close}>إغلاق</Button>}>
     <div className="flex items-center gap-4">
-      <SeasonIcon row={row} large />
-      <div><p className="font-bold text-navy">{storeNames(row)}</p><p className="mt-1 text-sm text-slate-500">{patterns[row.recurrence]}</p></div>
+      <SeasonIcon stores={stores} row={row} large />
+      <div><p className="font-bold text-navy">{storeNames(row, stores)}</p><p className="mt-1 text-sm text-slate-500">{patterns[row.recurrence]}</p></div>
     </div>
     {row.description && <p className="mt-5 whitespace-pre-wrap break-words text-sm leading-7 text-slate-700">{row.description}</p>}
     <dl className="mt-5 grid gap-3 border-t border-slate-100 pt-4 text-sm">
@@ -35,9 +35,9 @@ export function DetailDialog({ row, today, close }: { row: Season; today: string
   </Modal>;
 }
 
-type Upcoming = { row: Season; start: string };
+type Upcoming = { row: SeasonSummary; start: string };
 
-function CardTrack({ items, today, onSelect }: { items: Upcoming[]; today: string; onSelect: (s: Season) => void }) {
+function CardTrack({ stores, items, today, onSelect }: { stores: SeasonStore[]; items: Upcoming[]; today: string; onSelect: (s: SeasonSummary) => void }) {
   const track = useRef<HTMLDivElement>(null);
   const [limits, setLimits] = useState({ previous: false, next: false });
 
@@ -77,11 +77,11 @@ function CardTrack({ items, today, onSelect }: { items: Upcoming[]; today: strin
           <button key={row.id} type="button" onClick={() => onSelect(row)}
             className="min-w-0 snap-start rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-start hover:border-slate-400 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
             <div className="flex items-center gap-2">
-              <SeasonIcon row={row} />
+              <SeasonIcon stores={stores} row={row} />
               <div className="min-w-0">
                 <h3 className="truncate text-sm font-black leading-5 text-navy">{row.title}</h3>
                 <p className="flex items-center gap-1 text-xs leading-5 text-slate-600">
-                  <Store size={12} className="shrink-0" /><span className="truncate">{storeNames(row)}</span>
+                  <Store size={12} className="shrink-0" /><span className="truncate">{storeNames(row, stores)}</span>
                 </p>
               </div>
             </div>
@@ -104,7 +104,7 @@ function CardTrack({ items, today, onSelect }: { items: Upcoming[]; today: strin
   );
 }
 
-export function SeasonsCarousel({ rows, today, onSelect }: { rows: Season[]; today: string; onSelect: (s: Season) => void }) {
+export function SeasonsCarousel({ stores, rows, today, onSelect }: { stores: SeasonStore[]; rows: SeasonSummary[]; today: string; onSelect: (s: SeasonSummary) => void }) {
   const [store, setStore] = useState("");
   const options = [{ id: "", name: "الكل" }, ...stores];
   const items = rows.flatMap(row => {
@@ -120,7 +120,7 @@ export function SeasonsCarousel({ rows, today, onSelect }: { rows: Season[]; tod
             key={s.id} onClick={() => setStore(s.id)}>{s.name}</Button>)}
         </div>
       </div>
-      <CardTrack key={store} items={items} today={today} onSelect={onSelect}/>
+      <CardTrack stores={stores} key={store} items={items} today={today} onSelect={onSelect}/>
     </Card>
   </section>;
 }

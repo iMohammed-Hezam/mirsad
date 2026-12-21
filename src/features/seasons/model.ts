@@ -15,22 +15,9 @@ export type Season = {
   notification_rules: { days_before: number; notify_at: string; enabled: boolean }[];
 };
 
-const uuid = (n: number) => "aa000000-0000-4000-8000-" + String(n).padStart(12, "0");
-export const stores = [{ id: uuid(1), name: "الكروان" }, { id: uuid(2), name: "خيمة الألعاب" }];
-export const departments = [{ id: uuid(3), name: "التسويق" }, { id: uuid(4), name: "التشغيل" }];
-export const employees = [{ id: uuid(5), name: "سارة أحمد" }, { id: uuid(6), name: "محمد علي" }];
-
-export function canManage(role: Role, support: boolean) {
-  return role === "management" || role === "admin" || (role === "super_admin" && support);
-}
-
-export function visibleSeasons(rows: Season[], role: Role, support: boolean) {
-  if (canManage(role, support)) return rows;
-  return rows.filter(row => row.status === "published" && (
-    (role === "department_supervisor" && row.supervisor_department_ids.includes(departments[0].id)) ||
-    (role === "employee" && row.employee_ids.includes(employees[0].id))
-  ));
-}
+export type SeasonSummary = Omit<Season, "employee_ids" | "supervisor_department_ids" | "notification_rules">;
+export type Choice = { id: string; name: string };
+export type SeasonStore = Choice & { slug: string };
 
 const dayMs = 86_400_000;
 export const todayInRiyadh = () => new Intl.DateTimeFormat("en-CA", {
@@ -38,7 +25,7 @@ export const todayInRiyadh = () => new Intl.DateTimeFormat("en-CA", {
 }).format(new Date());
 const dateMs = (date: string) => Date.parse(date + "T00:00:00Z");
 export const daysUntil = (date: string, today: string) => (dateMs(date) - dateMs(today)) / dayMs;
-const shiftDays = (date: string, days: number) => new Date(dateMs(date) + days * dayMs).toISOString().slice(0, 10);
+export const shiftDays = (date: string, days: number) => new Date(dateMs(date) + days * dayMs).toISOString().slice(0, 10);
 export const formatDate = (date: string) => new Intl.DateTimeFormat("ar-SA-u-ca-gregory", {
   day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
 }).format(dateMs(date));
@@ -51,7 +38,7 @@ export function countdown(date: string, today: string) {
   return "بعد " + number(days) + (days <= 10 ? " أيام" : " يومًا");
 }
 
-export function nextOccurrence(row: Season, today: string): Dates | undefined {
+export function nextOccurrence(row: SeasonSummary, today: string): Dates | undefined {
   if (row.recurrence === "hijri_manual") {
     return row.hijri_dates.filter(d => d.starts_on >= today).sort((a,b) => a.starts_on.localeCompare(b.starts_on))[0];
   }
@@ -67,35 +54,13 @@ export function nextOccurrence(row: Season, today: string): Dates | undefined {
   }
 }
 
-export const storeNames = (row: Season) => stores.filter(s => row.store_ids.includes(s.id)).map(s => s.name).join(" و") || "دون متجر محدد";
+export const storeNames = (row: SeasonSummary, stores: SeasonStore[]) => stores.filter(s => row.store_ids.includes(s.id)).map(s => s.name).join(" و") || "دون متجر محدد";
 export function emptySeason(today: string): Season {
   return {
     id: "", version: 0, title: "", description: "", status: "draft", recurrence: "once",
     timezone: "Asia/Riyadh", starts_on: today, ends_on: null, store_ids: [],
     supervisor_department_ids: [], employee_ids: [], hijri_dates: [], notification_rules: [],
   };
-}
-
-export function mockSeasons(today: string): Season[] {
-  const base = emptySeason(today);
-  const make = (id: number, title: string, description: string, offset: number, store: number, extra: Partial<Season> = {}): Season => ({
-    ...base, id: uuid(id), version: 1, title, description, status: "published",
-    starts_on: shiftDays(today, offset), store_ids: [stores[store].id],
-    supervisor_department_ids: [departments[0].id], ...extra,
-  });
-  return [
-    make(11, "مهرجان الألعاب", "أيام مخصّصة لألعاب العائلة والمجموعات الجديدة في متجر خيمة الألعاب.", 12, 1,
-      { ends_on: shiftDays(today, 16), employee_ids: [employees[0].id] }),
-    make(12, "أسبوع الهدايا", "تشكيلة موسمية من الهدايا والتغليف الخاص في متجر الكروان.", 3, 0,
-      { employee_ids: [employees[0].id], ends_on: shiftDays(today, 9), notification_rules: [{ days_before: 2, notify_at: "09:00", enabled: true }] }),
-    make(13, "أيام العائلة", "فعاليات وعروض عائلية مشتركة بين المتجرين.", 24, 0,
-      { store_ids: stores.map(s => s.id), supervisor_department_ids: [departments[1].id] }),
-    make(14, "يوم التأسيس", "مناسبة سنوية للاحتفاء بيوم التأسيس السعودي.", 0, 0,
-      { recurrence: "gregorian_annual", starts_on: "2022-02-22" }),
-    make(15, "موسم الاكتشاف", "إطلاق مجموعة الألعاب التعليمية.", 40, 1, { status: "draft" }),
-    make(16, "معرض الهوايات", "تشكيلة مختارة لأصحاب الهوايات.", 32, 1,
-      { employee_ids: [employees[1].id], supervisor_department_ids: [departments[1].id] }),
-  ];
 }
 
 export function validateSeason(s: Season) {
