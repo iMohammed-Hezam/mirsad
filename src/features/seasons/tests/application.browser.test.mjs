@@ -87,18 +87,22 @@ test("platform activation, delegation, audience isolation and live revocation ac
   } finally { await browser.close(); }
 });
 
-test("a live SDK login change invalidates the old save before the new profile arrives", async () => {
+async function loadPolicyFixture(page) {
   const { fileURLToPath } = await import("node:url");
   const { build } = await import("esbuild");
   const bundle = await build({ entryPoints: [fileURLToPath(new URL("./application-session-fixture.tsx", import.meta.url))],
     bundle: true, write: false, define: { "process.env.NODE_ENV": '"production"' } });
+  await page.route(origin + "/session-fixture", route => route.fulfill({ contentType: "text/html",
+    body: '<html dir="rtl"><body><div id="root"></div></body></html>' }));
+  await page.goto(origin + "/session-fixture");
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+}
+
+test("a live SDK login change invalidates the old save before the new profile arrives", async () => {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
-    await page.route(origin + "/session-fixture", route => route.fulfill({ contentType: "text/html",
-      body: '<html dir="rtl"><body><div id="root"></div></body></html>' }));
-    await page.goto(origin + "/session-fixture");
-    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    await loadPolicyFixture(page);
     await page.evaluate(() => window.validate("first"));
     const add = page.getByRole("button", { name: "إضافة موسم" });
     await expect(page.getByText("Dashboard ready")).toBeVisible();
@@ -162,4 +166,109 @@ test("enabling Seasons for untargeted accounts leaves the statistics in place", 
       await page.close();
     }
   } finally { await browser.close(); }
+});
+
+test("settings visits preserve verified navigation while administrative reads are pending or fail", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await loadPolicyFixture(page);
+  const link = page.getByRole("link", { name: "إدارة المواسم" });
+  const settings = page.locator("output");
+  await page.evaluate(() => { window.setPolicy(true, true); window.showPolicy(false); });
+  await expect(link).toBeVisible();
+  const initial = await page.evaluate(() => window.subscriptionCounts());
+  await page.evaluate(() => {
+    window.removals = 0;
+    new MutationObserver(records => {
+      for (const record of records) for (const node of record.removedNodes)
+        if (node.nodeName === "A") window.removals++;
+    }).observe(document.querySelector("nav"), { childList: true });
+    window.holdNext("profiles");
+    window.showPolicy(true);
+  });
+  await expect.poll(() => page.evaluate(() => window.readIsHeld())).toBe(true);
+  await expect(link).toBeVisible();
+  await page.evaluate(() => { window.showPolicy(false); window.releaseRead(); });
+  await expect(settings).toHaveCount(0);
+  await page.evaluate(() => { window.failSettings(true); window.showPolicy(true); });
+  await expect.poll(() => page.evaluate(() => window.reads().filter(p => p === "get_season_settings").length)).toBe(2);
+  await expect(link).toBeVisible();
+  await page.evaluate(() => { window.showPolicy(false); window.failSettings(false); window.showPolicy(true); });
+  await expect(settings).toHaveText("Delegate");
+  assert.deepEqual(await page.evaluate(() => window.subscriptionCounts()), initial);
+  assert.equal(await page.evaluate(() => window.reads().filter(p => p === "can_manage_seasons").length), 1);
+  assert.equal(await page.evaluate(() => window.removals), 0);
+
+  await page.evaluate(() => { window.setPolicy(true, false); document.dispatchEvent(new Event("visibilitychange")); });
+  await expect(link).toHaveCount(0);
+  await page.evaluate(() => { window.setPolicy(false, false); window.dispatchEvent(new Event("focus")); });
+  await expect.poll(() => page.evaluate(() => window.reads().filter(p => p === "system_settings").length)).toBe(3);
+  await expect(settings).toHaveText("Delegate");
+  await expect(link).toHaveCount(0);
+});
+
+test("a changed policy principal cannot inherit an old or in-flight management decision", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await loadPolicyFixture(page);
+  const link = page.getByRole("link", { name: "إدارة المواسم" });
+  await page.evaluate(() => { window.setPolicy(true, true); window.showPolicy(false); });
+  await expect(link).toBeVisible();
+  for (const profile of [{ departmentIds: ["new"] }, { role: "employee", departmentIds: ["new"] }]) {
+    await page.evaluate(() => { window.holdNext("can_manage_seasons"); window.dispatchEvent(new Event("focus")); });
+    await expect.poll(() => page.evaluate(() => window.readIsHeld())).toBe(true);
+    const visibleAtSwitch = await page.evaluate(next => {
+      window.setPolicy(true, false);
+      window.showPolicy(false, next);
+      const visible = Boolean(document.querySelector("nav a"));
+      window.releaseRead();
+      return visible;
+    }, profile);
+    assert.equal(visibleAtSwitch, false);
+    await expect.poll(() => page.evaluate(() => window.subscriptionCounts()[1])).toBe(2);
+    await expect(link).toHaveCount(0);
+    await page.evaluate(() => window.policy(true, true));
+    await expect(link).toBeVisible();
+  }
+
+  await page.evaluate(() => {
+    window.holdNext("can_manage_seasons");
+    window.showPolicy(true, { supportAccessActive: true }, {
+      id: "support", superAdminId: "manager", endedAt: null, expiresAt: new Date(Date.now() + 600).toISOString(),
+    });
+  });
+  await expect.poll(() => page.evaluate(() => window.readIsHeld())).toBe(true);
+  await page.waitForTimeout(650);
+  await page.evaluate(() => window.releaseRead());
+  await expect(link).toHaveCount(0);
+  await expect(page.locator("output")).toHaveCount(0);
+  await page.evaluate(() => window.showPolicy(false));
+  await expect(link).toBeVisible();
+
+  await page.evaluate(() => { window.authChange("other-login", 2, "other"); window.setPolicy(true, false); });
+  await expect(link).toHaveCount(0);
+  await page.evaluate(() => window.showPolicy(false, { id: "other" }, null, "other-login"));
+  await expect.poll(() => page.evaluate(() => window.subscriptionCounts()[1])).toBe(2);
+  await expect(link).toHaveCount(0);
+});
+
+test("a persistent resource denial cannot start a capability recheck loop", async t => {
+  const browser = await chromium.launch();
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await loadPolicyFixture(page);
+  await page.evaluate(() => {
+    window.setPolicy(true, true);
+    window.denySeasons(true);
+    window.validate("first");
+  });
+  const reads = () => page.evaluate(() => window.reads().filter(p => p === "seasons").length);
+  await expect.poll(reads).toBe(2);
+  await page.waitForTimeout(150);
+  assert.equal(await reads(), 2);
+  await expect(page.getByRole("button", { name: "إضافة موسم" })).toHaveCount(0);
+  await page.evaluate(() => { window.denySeasons(false); window.dispatchEvent(new Event("focus")); });
+  await expect(page.getByRole("button", { name: "إضافة موسم" })).toBeVisible();
 });

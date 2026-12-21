@@ -14,35 +14,77 @@ type Props = {
   support: Pick<SupportAccessSession, "id" | "superAdminId" | "endedAt" | "expiresAt"> | null;
   children: ReactNode;
 };
-type State = { owner: { key: string; client: SupabaseClient | null }; access: SeasonsAccess | null; controls: PlatformSeasonsPolicy | null };
+type Owner = { key: string; client: SupabaseClient | null };
+type PolicySession = {
+  controller: AbortController;
+  transport: ReturnType<typeof createSeasonsPolicyTransport>;
+  changed: () => void;
+};
+type State = { owner: Owner; access: SeasonsAccess; session: PolicySession | null };
 const denied = { view: false, manage: false };
 
 export function SupabaseApplicationSeasons({ user, loginId, client, support, settingsPage, children }: Props) {
   const accountId = user?.isActive ? user.id : null;
   const platform = user?.role === "super_admin" && settingsPage;
   const key = JSON.stringify([loginId, accountId, user?.role, user?.departmentId,
-    [...new Set(user?.departmentIds)].sort(), support?.id, support?.expiresAt, platform]);
+    [...new Set(user?.departmentIds)].sort(), user?.supportAccessActive, support?.id, support?.superAdminId, support?.endedAt, support?.expiresAt]);
   const owner = useMemo(() => ({ key, client }), [key, client]);
   const reload = useRef<(() => void) | null>(null);
   const recheck = useCallback(() => reload.current?.(), []);
   const [state, setState] = useState<State | null>(null);
 
+  const supportExpiry = user?.supportAccessActive && support?.superAdminId === accountId && support?.endedAt === null
+    ? Date.parse(support.expiresAt) : null;
+
   useLayoutEffect(() => {
     if (!client || !accountId || !loginId) return;
     const lifetime = new AbortController();
-    const transport = createSeasonsPolicyTransport(client, () => token, lifetime.signal);
     let token = "";
     let check: AbortController | null = null;
     let timer: number | undefined;
     const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("munjaz-seasons-policy");
-    function publish(access: SeasonsAccess | null, controls: PlatformSeasonsPolicy | null = null) {
-      if (!lifetime.signal.aborted && client) setState({ owner, access, controls });
+
+    let recheckedDenial = false;
+    function clearAccess(access: SeasonsAccess | null = null) {
+      if (lifetime.signal.aborted) return;
+      check?.abort();
+      session.controller.abort();
+      setState(access ? { owner, access, session: null } : null);
     }
     function invalidate() {
-      check?.abort();
-      publish(null);
+      clearAccess();
+      recheckedDenial = false;
       schedule();
     }
+    function onDenied() {
+      clearAccess(denied);
+      // A resource can remain forbidden even after a successful capability check.
+      // Leave it closed after a repeated denial until the next independent revalidation.
+      if (!recheckedDenial) {
+        recheckedDenial = true;
+        schedule();
+      }
+    }
+    function endSession() {
+      token = "";
+      check?.abort();
+      session.controller.abort();
+      setState({ owner, access: denied, session: null });
+      lifetime.abort();
+    }
+    const createSession = (): PolicySession => {
+      const controller = new AbortController();
+      return {
+        controller,
+        transport: createSeasonsPolicyTransport(client, () => token, controller.signal),
+        changed() {
+          if (controller.signal.aborted) return;
+          channel?.postMessage("changed");
+          invalidate();
+        },
+      };
+    };
+    let session = createSession();
     function schedule() {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => { void refresh(); }, 0);
@@ -52,58 +94,83 @@ export function SupabaseApplicationSeasons({ user, loginId, client, support, set
       const pending = new AbortController();
       check = pending;
       try {
-        const access = await transport.access(pending.signal);
-        let controls: PlatformSeasonsPolicy | null = null;
-        if (platform) {
-          const settings = await transport.read(pending.signal);
-          const labels = await transport.labels(settings.grants, pending.signal);
-          controls = { ownerKey: owner.key, settings, labels, searchUsers: transport.searchUsers,
-            async change(change, signal) {
-              const current = await transport.read(signal);
-              await transport.save(applyPolicyChange(current, change), signal);
-              // Other tabs only receive a hint. Each rechecks its own authenticated permissions.
-              channel?.postMessage("changed");
-              invalidate();
-            },
-          };
-        }
-        if (!pending.signal.aborted) publish(access, controls);
+        if (supportExpiry !== null && !(supportExpiry > Date.now())) { endSession(); return; }
+        if (session.controller.signal.aborted) session = createSession();
+        const access = await session.transport.access(pending.signal);
+        if (!pending.signal.aborted) setState({ owner, access, session });
       } catch {
-        if (!pending.signal.aborted) publish(denied);
+        if (!pending.signal.aborted) {
+          session.controller.abort();
+          setState({ owner, access: denied, session: null });
+        }
       } finally {
         if (check === pending) check = null;
       }
     }
-    function visible() { if (document.visibilityState === "visible") schedule(); }
+    function visible() {
+      if (document.visibilityState === "visible") {
+        recheckedDenial = false;
+        schedule();
+      }
+    }
     const subscription = client.auth.onAuthStateChange((_event, session) => {
       if (lifetime.signal.aborted) return;
       if (!session || session.user.id !== accountId || supabaseLoginId(session) !== loginId) {
-        token = "";
-        check?.abort();
-        publish(denied);
-        lifetime.abort();
+        endSession();
         return;
       }
       const initial = !token;
       token = session.access_token;
       if (initial) schedule();
     }).data.subscription;
-    reload.current = schedule;
+    const expiryTimer = supportExpiry === null ? undefined : window.setTimeout(endSession, Math.max(0, supportExpiry - Date.now()));
+    reload.current = onDenied;
     if (channel) channel.onmessage = invalidate;
     window.addEventListener("focus", visible);
     document.addEventListener("visibilitychange", visible);
     const interval = window.setInterval(visible, 30000);
     return () => {
       reload.current = null;
-      lifetime.abort(); check?.abort(); subscription.unsubscribe(); channel?.close();
-      window.clearTimeout(timer); window.clearInterval(interval);
+      lifetime.abort(); session.controller.abort(); check?.abort(); subscription.unsubscribe(); channel?.close();
+      window.clearTimeout(expiryTimer); window.clearTimeout(timer); window.clearInterval(interval);
       window.removeEventListener("focus", visible);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [owner, platform, accountId, loginId, client]);
+  }, [owner, accountId, loginId, client, supportExpiry]);
 
   const current = state?.owner === owner ? state : null;
-  return <PlatformPolicyContext.Provider value={current?.controls ?? null}>
+  const session = current?.session;
+  // An administrative visit owns only its settings and labels, never the dashboard access decision.
+  const visit = useMemo(() => platform && session ? { session, owner } : null, [platform, session, owner]);
+  const [loaded, setLoaded] = useState<{ visit: NonNullable<typeof visit>; controls: PlatformSeasonsPolicy } | null>(null);
+  useLayoutEffect(() => {
+    if (!visit || !current) return;
+    const pending = new AbortController();
+    const { transport, changed } = visit.session;
+    const read = async () => {
+      try {
+        const settings = await transport.read(pending.signal);
+        if (!settings.enabled && current.access.view) { recheck(); return; }
+        const labels = await transport.labels(settings.grants, pending.signal);
+        if (pending.signal.aborted) return;
+        const controls: PlatformSeasonsPolicy = {
+          ownerKey: owner.key, settings, labels, searchUsers: transport.searchUsers,
+          async change(change, signal) {
+            const latest = await transport.read(signal);
+            await transport.save(applyPolicyChange(latest, change), signal);
+            changed();
+          },
+        };
+        setLoaded({ visit, controls });
+      } catch {
+        if (!pending.signal.aborted) setLoaded(null);
+      }
+    };
+    void read();
+    return () => pending.abort();
+  }, [current, visit, owner.key, recheck]);
+
+  return <PlatformPolicyContext.Provider value={visit && loaded?.visit === visit ? loaded.controls : null}>
     <ApplicationSeasonsProvider mode="supabase" client={client} user={user} loginId={loginId} support={support} onPermissionDenied={recheck}
       access={current?.access ?? null}>{children}</ApplicationSeasonsProvider>
   </PlatformPolicyContext.Provider>;

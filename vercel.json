@@ -8,6 +8,7 @@
       "db/seasons-platform-settings": false,
       "db/seasons-phase-1": false
       , "feature/seasons-ui": false
+      , "fix/seasons-sidebar-flicker": false
     }
   }
 }
