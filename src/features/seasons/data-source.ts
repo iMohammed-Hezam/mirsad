@@ -1,30 +1,31 @@
 import type { Choice, Role, Season, SeasonStore, SeasonSummary } from "./model";
 
+import type { SeasonsAccess } from "./policy";
+
 // sessionId represents a login instance, including a fresh login by the same account.
 export interface SeasonsScope {
   sessionId: string;
   accountId: string;
   role: Role | "hr";
   active: boolean;
+  access: SeasonsAccess;
   departmentIds: readonly string[];
   supportSession: { id: string; expiresAt: number } | null;
 }
 
 export function scopeKey(scope: SeasonsScope) {
   return JSON.stringify([scope.sessionId, scope.accountId, scope.active, scope.role,
-    [...new Set(scope.departmentIds)].sort(), scope.supportSession?.id, scope.supportSession?.expiresAt]);
+    [...new Set(scope.departmentIds)].sort(), scope.supportSession?.id, scope.supportSession?.expiresAt, scope.access.view, scope.access.manage]);
 }
 
 export function canReadSeasons(scope: SeasonsScope) {
-  if (!scope.active || !scope.sessionId || !scope.accountId || scope.role === "hr") return false;
-  if (scope.role === "super_admin") {
-    return Boolean(scope.supportSession?.id && scope.supportSession.expiresAt > Date.now());
-  }
-  return true;
+  if (!scope.active || !scope.sessionId || !scope.accountId) return false;
+  if (scope.supportSession && scope.supportSession.expiresAt <= Date.now()) return false;
+  return scope.access.view || scope.access.manage;
 }
 
 export function canManageSeasons(scope: SeasonsScope) {
-  return canReadSeasons(scope) && ["management", "admin", "super_admin"].includes(scope.role);
+  return canReadSeasons(scope) && scope.access.manage;
 }
 
 export type DashboardSeasons = { rows: SeasonSummary[]; stores: SeasonStore[] };

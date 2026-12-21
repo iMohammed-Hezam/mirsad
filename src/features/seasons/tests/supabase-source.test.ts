@@ -5,7 +5,7 @@ import { SeasonAccessError, SeasonConflictError, type SeasonsScope } from "../da
 import { emptySeason } from "../model";
 import { createSupabaseSeasonsSource, type SeasonsUserSession } from "../supabase-source";
 
-const scope: SeasonsScope = { sessionId: "login-A", accountId: "employee-A", role: "management", active: true,
+const scope: SeasonsScope = { sessionId: "login-A", accountId: "employee-A", role: "management", access: { view: true, manage: true }, active: true,
   departmentIds: [], supportSession: null };
 const signal = new AbortController().signal;
 const id = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -35,7 +35,7 @@ function fixture(handler: (url: URL, init: RequestInit, table: string) => Respon
 type Cell = string | number | boolean | null;
 type Row = Record<string, Cell>;
 const keys: Record<string, string[]> = {
-  seasons: ["id"], stores: ["id"], departments: ["id"], profiles: ["id"],
+  seasons: ["id"], season_audience_feed: ["id"], stores: ["id"], departments: ["id"], profiles: ["id"],
   season_stores: ["season_id","store_id"], season_hijri_dates: ["season_id","hijri_year"],
   season_supervisor_departments: ["season_id","department_id"], season_employee_targets: ["season_id","employee_id"],
   season_notification_rules: ["season_id","days_before","notify_at"],
@@ -47,7 +47,7 @@ function relations(): Record<string, Row[]> {
     status: i === 52 ? "draft" : "published", timezone: "Asia/Riyadh", version: 3,
   }));
   return {
-    seasons: headers, stores: [1,2,3,4].map(i => ({ id: id(i), slug: "store-"+i, name: "Store "+i })),
+    seasons: headers, season_audience_feed: headers, stores: [1,2,3,4].map(i => ({ id: id(i), slug: "store-"+i, name: "Store "+i })),
     departments: [1,2,3,4].map(i => ({ id: id(i), name: "Department "+i, is_active: i !== 4 })),
     profiles: [1,2,3,4,5].map(i => ({ id: id(i), full_name: "Person "+i, role: i === 4 ? "admin" : "employee", is_active: i !== 5 })),
     season_stores: headers.flatMap(s => [1,2,3].map(i => ({ season_id: s.id, store_id: id(i) }))),
@@ -79,8 +79,8 @@ function pagedFixture(actor = scope) {
     assert.ok(!q.has("offset") && Number(q.get("limit")) > 2);
     let rows = tables[table];
     if (actor.role === "employee" || actor.role === "department_supervisor") { // simulate rows already removed by server RLS
-      if (table === "seasons") assert.equal(q.get("status"), "eq.published");
-      if (table === "seasons") rows = rows.filter(r => r.id !== id(54));
+      if (table === "season_audience_feed") assert.equal(q.get("status"), "eq.published");
+      if (table === "season_audience_feed") rows = rows.filter(r => r.id !== id(54));
       if (table === "stores") rows = rows.filter(r => r.id !== id(4));
     }
     for (const key of ["status","role","is_active"]) {
@@ -109,7 +109,7 @@ function pagedFixture(actor = scope) {
 
 for (const role of ["department_supervisor", "employee"] as const) {
   test(`${role} fully pages the dashboard and issues no administrative requests`, async () => {
-    const actor = { ...scope, role };
+    const actor = { ...scope, role, access: {view: true, manage: false} };
     const f = pagedFixture(actor);
     await assert.rejects(f.source.readManagement(actor, signal), SeasonAccessError);
     await assert.rejects(f.source.save(actor, { ...emptySeason("2026-12-21"), id: id(1) }, signal), SeasonAccessError);
@@ -122,7 +122,7 @@ for (const role of ["department_supervisor", "employee"] as const) {
       assert.deepEqual(row.hijri_dates.map(d => d.hijri_year), [1448,1449,1450]);
       assert.ok(!("notification_rules" in row) && !("employee_ids" in row) && !("supervisor_department_ids" in row));
     }
-    assert.deepEqual([...new Set(f.calls)].sort(), ["season_hijri_dates","season_stores","seasons","stores"]);
+    assert.deepEqual([...new Set(f.calls)].sort(), ["season_audience_feed","season_hijri_dates","season_stores","stores"]);
   });
 }
 
@@ -229,7 +229,7 @@ test("a second-page denial rejects the entire load; a capability revoked during 
   const first = { ...emptySeason("2026-12-21"), id:id(1), version:1, status:"published" };
   const failed = fixture((url, _init, table) => {
     if (table === "stores") return json([]);
-    assert.equal(table,"seasons");
+    assert.equal(table,"season_audience_feed");
     return url.searchParams.has("id") ? json({code:"42501",message:"denied"},403) : json([first]);
   });
   await assert.rejects(failed.source.readDashboard(scope,signal),SeasonAccessError);

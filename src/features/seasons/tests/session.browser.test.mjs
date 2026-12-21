@@ -5,7 +5,7 @@ import { after, before, test } from "node:test";
 import { build } from "esbuild";
 
 const { chromium, expect } = createRequire(import.meta.url)("playwright/test");
-const scope = { accountId: "A", sessionId: "login-1", role: "management", active: true, departmentIds: [], supportSession: null };
+const scope = { accountId: "A", sessionId: "login-1", role: "management", active: true, access: { view: true, manage: true }, departmentIds: [], supportSession: null };
 let browser, script;
 before(async () => {
   const bundle = await build({ entryPoints: [fileURLToPath(new URL("./session-fixture.tsx", import.meta.url))],
@@ -70,9 +70,9 @@ test("account, fresh login, role, department membership and support identity inv
   await expect(f.page.getByRole("alert")).toHaveCount(0);
   await f.page.getByText("Current season").click();
   await expect(f.page.getByRole("dialog")).toBeVisible();
-  assert.doesNotMatch(await f.show({ ...support, supportSession: null }), /Current season/);
+  assert.doesNotMatch(await f.show({ ...support, supportSession: null, access: { view: false, manage: false } }), /Current season/);
   await expect(f.page.getByRole("dialog")).toHaveCount(0);
-  for (const denied of [null, { ...scope, active: false }, { ...scope, role: "hr" }]) await f.show(denied);
+  for (const denied of [null, { ...scope, active: false }, { ...scope, role: "hr", access: { view: false, manage: false } }]) await f.show(denied);
   await f.pending(scopes.length);
 });
 

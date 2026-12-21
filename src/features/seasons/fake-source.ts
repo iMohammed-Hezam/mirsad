@@ -31,6 +31,7 @@ function mockSeasons(today: string, departmentIds: string[], employeeIds: string
 
 export function previewScope(role: Role, supportSession: SeasonsScope["supportSession"]): SeasonsScope {
   return {
+    access: { view: role !== "super_admin" || Boolean(supportSession), manage: role === "management" || role === "admin" || (role === "super_admin" && Boolean(supportSession)) },
     sessionId: "visual-preview", active: true, role,
     accountId: role === "employee" ? employees[0].id : role,
     departmentIds: role === "department_supervisor" ? [departments[0].id] : [],
@@ -53,7 +54,7 @@ export function createFakeSeasonsSource(today: string, applicationDirectory?: ()
       signal.throwIfAborted();
       if (!canReadSeasons(scope)) throw new Error("المواسم غير متاحة لهذه الجلسة.");
       const visible = rows.filter(row => row.status === "published" && (
-        canManageSeasons(scope) ||
+        (!applicationDirectory && canManageSeasons(scope)) ||
         (scope.role === "employee" && row.employee_ids.includes(scope.accountId)) ||
         (scope.role === "department_supervisor" && scope.departmentIds.some(id => row.supervisor_department_ids.includes(id)))
       ));
@@ -61,7 +62,7 @@ export function createFakeSeasonsSource(today: string, applicationDirectory?: ()
         starts_on, ends_on, store_ids, hijri_dates }) => ({
         id, version, title, description, status, recurrence, timezone, starts_on, ends_on, store_ids, hijri_dates,
       }));
-      const visibleStores = applicationDirectory && !canManageSeasons(scope)
+      const visibleStores = applicationDirectory
         ? stores.filter(store => visible.some(row => row.store_ids.includes(store.id))) : stores;
       return structuredClone({ rows: summaries, stores: visibleStores });
     },

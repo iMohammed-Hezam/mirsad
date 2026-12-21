@@ -312,7 +312,8 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
       router.replace("/login");
       return;
     }
-    if (!canAccessRoute(currentUser, pathname)) {
+    // The Seasons route resolves its session-scoped management decision independently.
+    if (pathname !== "/seasons" && !canAccessRoute(currentUser, pathname)) {
       router.replace(getDefaultRouteForUser(currentUser));
       return;
     }
@@ -479,9 +480,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
             {navigation.map((item) => (
               <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
             ))}
-            {canAccessRoute(currentUser, "/seasons") && (
-              <SeasonsSidebarLink pathname={pathname} onNavigate={() => setMobileOpen(false)}/>
-            )}
+            <SeasonsSidebarLink pathname={pathname} onNavigate={() => setMobileOpen(false)}/>
           </div>
         </div>
 

@@ -24,8 +24,7 @@ export interface SeasonsUserSession {
   lifetime: AbortSignal;
 }
 
-function contractError(error: { code?: string }) {
-  if (error.code === "42501") return new SeasonAccessError();
+function contractError() {
   return new Error("تعذّر إكمال طلب المواسم.");
 }
 
@@ -58,8 +57,14 @@ function versionOf(value: unknown) {
 export function createSupabaseSeasonsSource(
   client: Pick<SupabaseClient, "schema">,
   currentSession: () => SeasonsUserSession | null,
+  onPermissionDenied?: () => void,
 ): SeasonsDataSource {
   const db = client.schema("public");
+
+  function accessDenied() {
+    onPermissionDenied?.();
+    return new SeasonAccessError();
+  }
 
   function operation(scope: SeasonsScope, callerSignal: AbortSignal, management: boolean) {
     callerSignal.throwIfAborted();
@@ -85,7 +90,8 @@ export function createSupabaseSeasonsSource(
         .abortSignal(signal).retry(false);
       check();
       if (name === "save_season" && error?.code === "PT409") throw new SeasonConflictError();
-      if (error) throw contractError(error);
+      if (error?.code === "42501") throw accessDenied();
+      if (error) throw contractError();
       return data;
     }
 
@@ -104,7 +110,8 @@ export function createSupabaseSeasonsSource(
         }
         const { data, error } = await query.limit(pageSize).abortSignal(signal).retry(false).overrideTypes<T[], { merge: false }>();
         check();
-        if (error) throw contractError(error);
+        if (error?.code === "42501") throw accessDenied();
+        if (error) throw contractError();
         if (!Array.isArray(data)) throw new Error("استجابة قراءة المواسم غير صالحة.");
         // The server may cap a page below the requested limit. Only an empty page is terminal.
         if (!data.length) return rows;
@@ -132,7 +139,7 @@ export function createSupabaseSeasonsSource(
 
     async function summaries() {
       const [headers, stores] = await Promise.all([
-        pages<Header>("seasons", headerFields, ["id"], management ? [] : [{ column: "status", value: "published" }]),
+        pages<Header>(management ? "seasons" : "season_audience_feed", headerFields, ["id"], management ? [] : [{ column: "status", value: "published" }]),
         pages<SeasonStore>("stores", "id,slug,name", ["id"]),
       ]);
       const ids = headers.map(row => row.id);
@@ -145,7 +152,8 @@ export function createSupabaseSeasonsSource(
         hijri_dates: (dates.get(row.id) ?? []).map(({ hijri_year, starts_on, ends_on }) => ({ hijri_year, starts_on, ends_on })),
       }));
       check();
-      return { rows, stores };
+      const visibleStoreIds = new Set(rows.flatMap(row => row.store_ids));
+      return { rows, stores: management ? stores : stores.filter(store => visibleStoreIds.has(store.id)) };
     }
     return { pages, children, rpc, summaries };
   }
@@ -156,7 +164,7 @@ export function createSupabaseSeasonsSource(
     },
     async readManagement(scope, signal) {
       const op = operation(scope, signal, true);
-      if (await op.rpc("can_manage_seasons") !== true) throw new SeasonAccessError();
+      if (await op.rpc("can_manage_seasons") !== true) throw accessDenied();
       const [{ rows, stores }, departments, employees] = await Promise.all([
         op.summaries(),
         op.pages<Choice>("departments", "id,name", ["id"], [{ column: "is_active", value: true }]),
@@ -169,7 +177,7 @@ export function createSupabaseSeasonsSource(
         op.children<Related & Rule>(ids, "season_notification_rules", "days_before,notify_at,enabled", ["days_before", "notify_at"]),
       ]);
       // Revoked administrative RLS policies can yield empty child sets rather than an error.
-      if (await op.rpc("can_manage_seasons") !== true) throw new SeasonAccessError();
+      if (await op.rpc("can_manage_seasons") !== true) throw accessDenied();
       return { stores, departments, employees, rows: rows.map(row => ({
         ...row, supervisor_department_ids: (supervisors.get(row.id) ?? []).map(d => d.department_id),
         employee_ids: (targets.get(row.id) ?? []).map(e => e.employee_id),

@@ -1,6 +1,6 @@
 "use client";
 
-import { ApplicationSeasonsProvider } from "@/features/seasons/application-provider";
+import { MockApplicationSeasons } from "@/features/seasons/mock-application";
 import { createFakeSeasonsSource } from "@/features/seasons/fake-source";
 import { todayInRiyadh } from "@/features/seasons/model";
 import {
@@ -3446,8 +3446,9 @@ export function DataProvider({
       sendTaskReminder(task.id, message),
   };
 
-  const children = <ApplicationSeasonsProvider mode="mock" user={currentUser} loginId={String(loginGeneration)}
-    support={activeSupportSession} source={seasons.source}>{content}</ApplicationSeasonsProvider>;
+  const children = <MockApplicationSeasons storageKey={storageKey} users={store.users}
+    currentActor={() => storeRef.current.users.find(u => u.id === sessionUserIdRef.current) ?? null} user={currentUser} loginId={String(loginGeneration)}
+    support={activeSupportSession} source={seasons.source}>{content}</MockApplicationSeasons>;
 
   const taskDetailActions: TaskDetailActions = {
     archiveTask: async (task) => archiveTask(task.id),

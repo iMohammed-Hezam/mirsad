@@ -4,7 +4,7 @@ import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { supabaseLoginId } from "@/lib/supabase-login-id";
-import { ApplicationSeasonsProvider } from "@/features/seasons/application-provider";
+import { SupabaseApplicationSeasons } from "@/features/seasons/supabase-application";
 import {
   calculateAssigneePerformance,
   calculateDashboardMetrics,
@@ -2586,10 +2586,10 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       sendTaskReminder(task.id, message, task),
   };
 
-  const children = <ApplicationSeasonsProvider mode="supabase" client={adapterResult.client}
+  const children = <SupabaseApplicationSeasons settingsPage={pathname === "/admin/settings"} client={adapterResult.client}
     user={auth.isLoading ? null : auth.user} loginId={loginId} support={auth.user?.activeSupport ?? null}>
     {content}
-  </ApplicationSeasonsProvider>;
+  </SupabaseApplicationSeasons>;
 
   const taskDetailActions = {
     archiveTask: (task: Task | TaskListItem) => archiveTask(task.id, task),

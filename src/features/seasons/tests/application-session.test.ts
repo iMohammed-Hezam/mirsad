@@ -23,18 +23,22 @@ test("login ownership survives token renewal and distinguishes re-login by the s
 test("seasons route and support scope require an authorized active principal", () => {
   const users = createSeedData().users;
   for (const user of users) {
-    assert.equal(canAccessRoute(user, "/seasons"), ["admin","management"].includes(user.role));
-    assert.equal(canAccessRoute({ ...user, isActive: false }, "/seasons"), false);
+    assert.equal(canAccessRoute(user, "/seasons"), false);
+    assert.ok(canAccessRoute(user, "/seasons", true));
+    assert.equal(canAccessRoute({ ...user, isActive: false }, "/seasons", true), false);
   }
   const user = { ...users.find(u => u.role === "super_admin")!, supportAccessActive: true };
+  const access = { view: true, manage: true };
   const support = { id: "support", superAdminId: user.id, expiresAt: new Date(Date.now()+60000).toISOString(), endedAt: null };
-  assert.ok(canAccessRoute(user, "/seasons"));
-  assert.ok(applicationScope(user, "one", support));
-  assert.equal(applicationScope(user, "one", { ...support, superAdminId: "someone-else" }), null);
-  assert.equal(applicationScope(user, "one", { ...support, endedAt: new Date().toISOString() }), null);
-  assert.equal(applicationScope(user, "one", { ...support, expiresAt: new Date(0).toISOString() }), null);
-  assert.equal(applicationScope({ ...user, supportAccessActive: false }, "one", support), null);
-  assert.equal(applicationScope(user, null, support), null);
+  assert.equal(applicationScope(user, "one", support, access)?.supportSession?.id, "support");
+  for (const inactive of [null, { ...support, superAdminId: "someone-else" }, { ...support, endedAt: "ended" },
+    { ...support, expiresAt: new Date(0).toISOString() }]) {
+    const scope = applicationScope(user, "one", inactive, access);
+    assert.equal(scope?.access.manage, true);
+    assert.equal(scope.supportSession, null);
+  }
+  assert.equal(applicationScope(user, null, support, access), null);
+  assert.equal(applicationScope(user, "one", support, { view: false, manage: false }), null);
   for (const trigger of ["initial", "poll", "focus", "reminder"] as const)
     assert.equal(shouldRunLegacySnapshot("/seasons", trigger), false);
   assert.equal(shouldRunLegacySnapshot("/seasons", "mutation"), true);
