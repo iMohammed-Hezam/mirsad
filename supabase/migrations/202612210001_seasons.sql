@@ -1,5 +1,3 @@
-begin;
-
 create table public.stores (
   id uuid primary key default gen_random_uuid(),
   slug text not null unique check (slug ~ '^[a-z0-9]+(-[a-z0-9]+)*$'),
@@ -229,5 +227,3 @@ revoke all on function public.can_manage_seasons(), public.can_read_season(uuid)
 grant execute on function public.can_manage_seasons(), public.can_read_season(uuid),
   public.save_season(uuid,bigint,text,text,text,text,date,date,uuid[],uuid[],uuid[],jsonb,jsonb)
   to authenticated;
-
-commit;
