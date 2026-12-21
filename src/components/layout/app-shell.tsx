@@ -29,6 +29,8 @@ import {
   BriefcaseBusiness,
   X,
 } from "lucide-react";
+import { useApplicationSeasons } from "@/features/seasons/application-provider";
+import { canManageSeasons } from "@/features/seasons/data-source";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -133,6 +135,7 @@ const taskRoutingNav: NavItem = {
 
 const titleMap: Record<string, string> = {
   dashboard: "لوحة الإدارة العامة",
+  seasons: "إدارة المواسم",
   department: "لوحة القسم",
   goals: "الأهداف",
   weekly: "المهام الأسبوعية",
@@ -224,6 +227,7 @@ function SidebarLink({ item, pathname, onNavigate }: { item: NavItem; pathname: 
 export function AppShell({ children, title }: { children: React.ReactNode; title?: string }) {
   const pathname = usePathname();
   const router = useRouter();
+  const seasons = useApplicationSeasons();
   const dashboardCoreState = useDashboardCoreState();
   const {
     currentUser,
@@ -470,6 +474,9 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
             {navigation.map((item) => (
               <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
             ))}
+            {seasons && canManageSeasons(seasons.scope) && canAccessRoute(currentUser, "/seasons") && (
+              <SidebarLink item={{ label: "إدارة المواسم", href: "/seasons", icon: CalendarDays }} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
+            )}
           </div>
         </div>
 

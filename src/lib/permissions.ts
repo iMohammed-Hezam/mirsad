@@ -520,6 +520,9 @@ export function filterAccessibleUsers(
 /** مساعد للـ middleware أو التخطيط؛ لا يغني عن فحص الخادم في وضع Supabase. */
 export function canAccessRoute(user: User | null | undefined, pathname: string): boolean {
   if (!user?.isActive) return false;
+  if (pathname === "/seasons" || pathname.startsWith("/seasons/")) {
+    return user.role === "management" || user.role === "admin" || (user.role === "super_admin" && user.supportAccessActive === true);
+  }
   if (pathname === "/meeting-outputs" || pathname.startsWith("/meeting-outputs/")) {
     return user.role === "management" || (user.role === "department_supervisor" && !!user.departmentId);
   }

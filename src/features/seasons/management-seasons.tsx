@@ -12,6 +12,7 @@ import { SeasonsResource } from "./seasons-resource";
 
 type Props = {
   scope: SeasonsScope; source: SeasonsDataSource; today: string; back: () => void;
+  application?: boolean;
   removeFromPreview?: (scope: SeasonsScope, id: string, signal: AbortSignal) => void;
 };
 type Dialog = { kind: "edit" | "detail" | "delete"; row: Season };
@@ -36,7 +37,7 @@ function SessionManagement(props: Props) {
   </SeasonsResource>;
 }
 
-function ManagementRows({ scope, source, today, back, removeFromPreview, rows, stores, departments, employees, onSaved, onDenied, reload }:
+function ManagementRows({ scope, source, today, back, removeFromPreview, rows, stores, departments, employees, onSaved, onDenied, reload, application }:
   Props & ManagementSeasons & { onSaved: (message: string) => void; onDenied: () => void; reload: () => void }) {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
@@ -62,7 +63,7 @@ function ManagementRows({ scope, source, today, back, removeFromPreview, rows, s
         await source.save(scope, row, request.signal);
       }
       if (!request.signal.aborted && canManageSeasons(scope)) {
-        onSaved(remove ? "تم حذف الموسم من المعاينة." : "تم حفظ الموسم في المعاينة.");
+        onSaved(remove ? "تم حذف الموسم من المعاينة." : application ? "تم حفظ الموسم." : "تم حفظ الموسم في المعاينة.");
       }
     } catch (failure) {
       if (request.signal.aborted || !canManageSeasons(scope)) return;

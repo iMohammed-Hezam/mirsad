@@ -1,12 +1,13 @@
 "use client";
 
+import { supabaseLoginId } from "@/lib/supabase-login-id";
 import type {
   AuthChangeEvent,
   Session,
   SupabaseClient,
 } from "@supabase/supabase-js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { User, UserRole } from "@/types";
+import type { SupportAccessSession, User, UserRole } from "@/types";
 import {
   getDataMode,
   getSupabaseBrowserClient,
@@ -46,6 +47,10 @@ interface SupabaseProfileRow {
 interface SupabaseProfileDepartmentRow {
   department_id: string;
 }
+
+type ValidatedProfile = User & {
+  activeSupport?: Pick<SupportAccessSession, "id" | "superAdminId" | "expiresAt" | "endedAt">;
+};
 
 interface PendingProfileValidation {
   userId: string;
@@ -168,14 +173,17 @@ export interface SupabaseAuthResult {
 }
 
 export interface SupabaseAuthState {
+  /** Session paired with the last successfully validated profile. */
+  validatedSession?: Session;
   isEnabled: boolean;
   isLoading: boolean;
   session: Session | null;
-  user: User | null;
+  user: ValidatedProfile | null;
   error: string | null;
 }
 
 export interface UseSupabaseAuthResult extends SupabaseAuthState {
+  acceptSupportSession: (support: SupportAccessSession) => void;
   signInWithPassword: (email: string, password: string) => Promise<SupabaseAuthResult>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<User | null>;
@@ -313,7 +321,7 @@ export function mapSupabaseSignInError(error: unknown): SupabaseAuthError {
 export async function fetchActiveSupabaseProfile(
   client: SupabaseClient,
   authUserId: string,
-): Promise<User> {
+): Promise<ValidatedProfile> {
   const [profileResult, membershipsResult] = await Promise.all([
     client
       .from("profiles")
@@ -368,13 +376,13 @@ export async function fetchActiveSupabaseProfile(
 
   const supportResult = await client
     .from("support_access_sessions")
-    .select("id")
+    .select("id,expires_at")
     .eq("super_admin_id", user.id)
     .is("ended_at", null)
     .gt("expires_at", new Date().toISOString())
     .order("started_at", { ascending: false })
     .limit(1)
-    .maybeSingle<{ id: string }>();
+    .maybeSingle<{ id: string; expires_at: string }>();
   if (supportResult.error) {
     throw new SupabaseAuthError(
       "تعذر التحقق من جلسة الدعم",
@@ -382,7 +390,9 @@ export async function fetchActiveSupabaseProfile(
       supportResult.error,
     );
   }
-  return { ...user, supportAccessActive: Boolean(supportResult.data) };
+  const support = supportResult.data;
+  return { ...user, supportAccessActive: Boolean(support),
+    activeSupport: support ? { id: support.id, superAdminId: user.id, expiresAt: support.expires_at, endedAt: null } : undefined };
 }
 
 export async function signInToSupabase(
@@ -511,6 +521,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           isEnabled,
           isLoading: false,
           session,
+          validatedSession: session,
           user,
           error: null,
         });
@@ -609,6 +620,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
           isEnabled: true,
           isLoading: false,
           session: result.session,
+          validatedSession: result.session,
           user: result.user,
           error: null,
         });
@@ -628,6 +640,17 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
     },
     [],
   );
+
+  // A completed support RPC belongs to the validated login that initiated it.
+  const acceptSupportSession = (support: SupportAccessSession) => {
+    const owner = supabaseLoginId(state.validatedSession);
+    setState(current => {
+      if (!owner || supabaseLoginId(current.validatedSession) !== owner ||
+          current.user?.role !== "super_admin" || current.user.id !== support.superAdminId) return current;
+      const active = !support.endedAt && Date.parse(support.expiresAt) > Date.now();
+      return { ...current, user: { ...current.user, supportAccessActive: active, activeSupport: active ? support : undefined } };
+    });
+  };
 
   const signOut = useCallback(async (): Promise<void> => {
     await signOutFromSupabase();
@@ -654,6 +677,7 @@ export function useSupabaseAuth(): UseSupabaseAuthResult {
 
   return {
     ...state,
+    acceptSupportSession,
     signInWithPassword,
     signOut,
     refreshProfile,

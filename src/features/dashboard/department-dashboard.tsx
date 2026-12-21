@@ -26,6 +26,7 @@ import { parseISO } from "date-fns";
 import { useData } from "@/data/providers/data-provider";
 import { useDashboardCoreState } from "@/data/providers/dashboard-core-state";
 import { PageHeader } from "@/components/page-header";
+import { ApplicationSeasonsCarousel } from "@/features/seasons/application-workspace";
 import { StatCard } from "@/components/stat-card";
 import { Badge, Card, CardContent, CardHeader, CardTitle, Progress, Select, StatusBadge } from "@/components/ui";
 import { LiveExecutionPanel } from "@/features/dashboard/live-execution-panel";
@@ -161,6 +162,7 @@ export function DepartmentDashboard() {
         }
       />
 
+      <ApplicationSeasonsCarousel/>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
         <StatCard href={departmentGoalHref()} label="أهداف القسم" value={departmentGoals.length} icon={GoalIcon} tone="navy" />
         <StatCard href={departmentGoalHref("achieved")} label="نسبة تحقيق الأهداف" value={`${percent(achieved, departmentGoals.length)}٪`} icon={Target} tone="green" />

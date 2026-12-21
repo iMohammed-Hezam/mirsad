@@ -3,6 +3,8 @@
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { supabaseLoginId } from "@/lib/supabase-login-id";
+import { ApplicationSeasonsProvider } from "@/features/seasons/application-provider";
 import {
   calculateAssigneePerformance,
   calculateDashboardMetrics,
@@ -653,7 +655,7 @@ export function replaceRecentTaskReminderEventsForTasks<
  * عميل Supabase، بينما كل قراءة وكتابة تمر عبر RLS. العمليات المؤكدة تصالح
  * حالتها محليًا، وتبقى دورات Snapshot الدورية مسؤولة عن الاتساق اللاحق.
  */
-export function SupabaseDataProvider({ children }: DataProviderProps) {
+export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   const pathname = usePathname();
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
@@ -1009,7 +1011,9 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const targetedNewTaskRoute = isTargetedNewTaskRoute(pathname);
   const targetedTaskEditRoute = isTargetedTaskEditRoute(pathname);
   const targetedGoalDetailRoute = isDirectTargetedGoalDetailRoute(pathname);
+  const seasonsRoute = pathname === "/seasons";
   const suppressLegacyTaskSnapshot =
+    seasonsRoute ||
     pathname === "/meeting-outputs" ||
     pathname === "/plan-setup" ||
     exactTargetedTaskListRoute ||
@@ -1018,7 +1022,16 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     targetedTaskEditRoute ||
     targetedGoalDetailRoute;
 
+  // Returning from the isolated register needs the normal initial load only if
+  // this login did not already start it on its dashboard.
+  const lastInitialLogin = useRef<string | null>(null);
+  const wasSeasonsRoute = useRef(false);
+  const loginId = useMemo(() => auth.validatedSession?.user.id === authUserId
+    ? supabaseLoginId(auth.validatedSession) : null, [auth.validatedSession, authUserId]);
   useEffect(() => {
+    const returningFromSeasons = wasSeasonsRoute.current && !seasonsRoute;
+    wasSeasonsRoute.current = seasonsRoute;
+    if (returningFromSeasons && loginId && lastInitialLogin.current === loginId) return;
     const authUser = authUserRef.current;
     if (
       !authUser ||
@@ -1029,14 +1042,17 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     ) return;
 
     const timer = window.setTimeout(() => {
+      lastInitialLogin.current = loginId;
       void refreshSnapshot({
         background: true,
         recordError: true,
         trigger: "initial",
-      }).catch(() => undefined);
+      }).catch(() => { if (lastInitialLogin.current === loginId) lastInitialLogin.current = null; });
     }, 0);
     return () => window.clearTimeout(timer);
   }, [
+    loginId,
+    seasonsRoute,
     authUserId,
     authUserRole,
     dashboardCoreLoad.status,
@@ -1169,7 +1185,7 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
   const currentUser = useMemo(() => {
     if (!auth.user) return null;
     // A previous full snapshot can predate an auth profile's role or primary-department change.
-    if (pathname === "/meeting-outputs") return auth.user;
+    if (pathname === "/meeting-outputs" || pathname === "/seasons") return auth.user;
     return (
       currentSnapshot?.currentUser ??
       currentSnapshot?.users.find((user) => user.id === auth.user?.id && user.isActive) ??
@@ -1712,13 +1728,21 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     const normalizedReason = reason.trim();
     if (normalizedReason.length < 10) throw new ValidationError("اكتب سببًا واضحًا لا يقل عن 10 أحرف");
     if (durationMinutes < 15 || durationMinutes > 120) throw new ValidationError("مدة الدعم يجب أن تكون بين 15 و120 دقيقة");
-    return mutate(() => requireAdapter().startSupportAccess(normalizedReason, durationMinutes));
+    return mutate(async () => {
+      const session = await requireAdapter().startSupportAccess(normalizedReason, durationMinutes);
+      auth.acceptSupportSession(session);
+      return session;
+    });
   }
 
   async function endSupportAccess() {
     const actor = requireActor();
     if (actor.role !== "super_admin") throw new AuthorizationError("وضع الدعم متاح لمدير المنصة فقط");
-    return mutate(() => requireAdapter().endSupportAccess());
+    return mutate(async () => {
+      const session = await requireAdapter().endSupportAccess();
+      auth.acceptSupportSession(session);
+      return session;
+    });
   }
 
   async function createGoal(input: CreateGoalInput): Promise<Goal> {
@@ -2561,6 +2585,11 @@ export function SupabaseDataProvider({ children }: DataProviderProps) {
     sendTaskReminder: (task: TaskReminderTarget, message: string) =>
       sendTaskReminder(task.id, message, task),
   };
+
+  const children = <ApplicationSeasonsProvider mode="supabase" client={adapterResult.client}
+    user={auth.isLoading ? null : auth.user} loginId={loginId} support={auth.user?.activeSupport ?? null}>
+    {content}
+  </ApplicationSeasonsProvider>;
 
   const taskDetailActions = {
     archiveTask: (task: Task | TaskListItem) => archiveTask(task.id, task),

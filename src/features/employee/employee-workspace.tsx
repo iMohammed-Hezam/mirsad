@@ -21,6 +21,7 @@ import { toast } from "sonner";
 import { useData } from "@/data/providers/data-provider";
 import type { TaskDetailActions } from "@/data/providers/task-detail-actions";
 import { PageHeader } from "@/components/page-header";
+import { ApplicationSeasonsCarousel } from "@/features/seasons/application-workspace";
 import { StatCard } from "@/components/stat-card";
 import {
   Badge,
@@ -545,6 +546,7 @@ export function EmployeeDashboard() {
         actions={<><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl border border-blue-200 bg-white px-4 text-xs font-bold text-[#2F80ED]" href="/tasks/new"><Plus className="h-4 w-4" /> إضافة مهمة</Link><Link className="focus-ring inline-flex h-10 items-center gap-2 rounded-xl bg-[#2F80ED] px-4 text-xs font-bold text-white" href="/my-tasks"><ListChecks className="h-4 w-4" /> عرض كل مهامي</Link></>}
       />
 
+      <ApplicationSeasonsCarousel/>
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="مهام نشطة" value={active.length} hint="مسندة لك الآن" icon={ListChecks} tone="blue" />
         <StatCard label="استحقاق اليوم" value={dueToday.length} hint="تحتاج انتباهك اليوم" icon={Clock3} tone="amber" />
