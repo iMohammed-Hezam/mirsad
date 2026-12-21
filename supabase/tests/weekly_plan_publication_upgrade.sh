@@ -54,19 +54,35 @@ SQL
   check_tap "$tests/fixtures/weekly_publication_upgrade.sql"
   # Verify the original upgrade above, then exercise the current RPC contracts
   # under the same migration owner, including the mixed-owner configuration.
-  for followup in 202612190002_weekly_plan_notifications.sql 202612190004_weekly_plan_version_conflict.sql; do
-    "${psql_cmd[@]}" -U "$migration_role" -d "$clone" -f "$tests/../migrations/$followup"
-  done
-  for suite in "$tests"/*_test.sql; do
-    case ${suite##*/} in
-      demo_cleanup_hardening_test.sql|deletion_audit_expand_compatibility_test.sql|deletion_audit_foundation_test.sql)
-        continue ;; # These pin the earlier expand-stage schema.
-    esac
-    echo "${suite##*/}"
-    check_tap "$suite"
+  migrations="$tests/../migrations"
+  "${psql_cmd[@]}" -U "$migration_role" -d "$clone" -f "$migrations/202612190002_weekly_plan_notifications.sql"
+  # Foundation is interleaved with weekly releases. Install it in version
+  # order using the baseline owner; the weekly installer remains under test.
+  "${psql_cmd[@]}" -U postgres -d "$clone" -f "$migrations/202612190003_meeting_outputs_foundation.sql"
+  "${psql_cmd[@]}" -U "$migration_role" -d "$clone" -f "$migrations/202612190004_weekly_plan_version_conflict.sql"
+
+  # These contracts existed at the weekly PT409 revision. New suites must not
+  # accidentally run here just because they are present in today's checkout.
+  for suite in atomic_task_creation cross_department_subtask_parent_lock deletion_audit_contract \
+      notifications_realtime operational_week_parity task_assignment_notifications \
+      task_collaboration_generated_column weekly_plan_foundation weekly_plan_publication weekly_plan_workflow; do
+    echo "Weekly revision: ${suite}_test.sql"
+    check_tap "$tests/${suite}_test.sql"
   done
   PGDATABASE="$clone" bash "$tests/weekly_plan_publication_concurrency.sh"
   PGDATABASE="$clone" bash "$tests/weekly_plan_concurrent_saves.sh"
+
+  # Discover the complete current suite only after installing its schema.
+  # This also exercises all Meeting Outputs suites on both upgrade paths.
+  for followup in "$migrations"/*.sql; do
+    version=${followup##*/}
+    [[ ${version%%_*} > 202612190004 ]] || continue
+    "${psql_cmd[@]}" -U postgres -d "$clone" -f "$followup"
+  done
+  for suite in "$tests"/*_test.sql; do
+    echo "Final revision: ${suite##*/}"
+    check_tap "$suite"
+  done
   dropdb "$clone"
   clone=''
 done

@@ -26,12 +26,8 @@ const snapshotSource = readFileSync(
 );
 
 const signInFlow = authSource.slice(
-  authSource.indexOf("export async function signInToSupabase"),
+  authSource.indexOf("async function requestPasswordSession"),
   authSource.indexOf("export async function signOutFromSupabase"),
-);
-const applySessionFlow = authSource.slice(
-  authSource.indexOf("const applySession"),
-  authSource.indexOf("useEffect(() =>", authSource.indexOf("const applySession")),
 );
 const signOutFlow = authSource.slice(
   authSource.indexOf("export async function signOutFromSupabase"),
@@ -77,11 +73,13 @@ function profileRow(overrides: Record<string, unknown> = {}) {
 function activeProfileClient(options: {
   profile: ReturnType<typeof profileRow> | null;
   memberships?: string[];
+  failure?: { table: string; error: object };
 }) {
   const calls: string[] = [];
   const client = {
     from(table: string) {
       calls.push(table);
+      const error = table === options.failure?.table ? options.failure.error : null;
       const query = {
         select: () => query,
         eq: () => query,
@@ -91,7 +89,7 @@ function activeProfileClient(options: {
         limit: () => query,
         maybeSingle: async () => ({
           data: table === "profiles" ? options.profile : null,
-          error: null,
+          error,
         }),
         then(resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) {
           const data = table === "profile_departments"
@@ -99,7 +97,7 @@ function activeProfileClient(options: {
                 department_id: departmentId,
               }))
             : [];
-          return Promise.resolve({ data, error: null }).then(resolve, reject);
+          return Promise.resolve({ data, error }).then(resolve, reject);
         },
       };
       return query;
@@ -122,15 +120,6 @@ test("يوثق عدد طلبات الهوية قبل P1", () => {
       currentProfile: 1,
       memberships: 1,
     },
-  );
-});
-
-test("SIGNED_IN يعيد استخدام تحقق sign-in بدل طلب profile متزامن", () => {
-  assert.match(signInFlow, /rememberPendingProfileValidation/);
-  assert.match(applySessionFlow, /takePendingProfileValidation/);
-  assert.match(
-    applySessionFlow,
-    /pendingProfile \?\? fetchActiveSupabaseProfile\(client, session\.user\.id\)/,
   );
 });
 
@@ -197,14 +186,36 @@ test("تحقق الملف النشط يعيد الدور وجميع العضوي
   assert.deepEqual(calls, ["profiles", "profile_departments"]);
 });
 
-test("الحساب غير النشط يبقى مرفوضًا", async () => {
+test("القراءة الناجحة دون صف لا تثبت سبب غياب الملف", async () => {
   const { client } = activeProfileClient({ profile: null });
 
   await assert.rejects(
     fetchActiveSupabaseProfile(client, "user-current"),
     (error: unknown) =>
-      error instanceof SupabaseAuthError && error.code === "ACCOUNT_DISABLED",
+      error instanceof SupabaseAuthError && error.code === "NO_VISIBLE_ACTIVE_PROFILE",
   );
+});
+
+test("failed reads never imply that a profile was absent or disabled", async () => {
+  for (const [table, error, expected] of [
+    ["profiles", { message: "Failed to fetch" }, "VERIFICATION_NETWORK"],
+    ["profiles", { code: "57014" }, "VERIFICATION_TIMEOUT"],
+    ["profiles", { status: 500 }, "VERIFICATION_ERROR"],
+    ["profile_departments", { status: 503 }, "VERIFICATION_ERROR"],
+    ["support_access_sessions", { name: "TimeoutError" }, "VERIFICATION_TIMEOUT"],
+    ["profiles", { code: "42501" }, "ACCESS_DENIED"],
+    ["profiles", { code: "session_not_found" }, "SESSION_INVALID"],
+  ] as const) {
+    const { client } = activeProfileClient({
+      profile: table === "profiles" ? null : profileRow({ role: "super_admin" }),
+      failure: { table, error },
+    });
+    await assert.rejects(fetchActiveSupabaseProfile(client, "user-current"),
+      (cause: unknown) => cause instanceof SupabaseAuthError && cause.code === expected);
+  }
+  const { client } = activeProfileClient({ profile: profileRow({ is_active: false }) });
+  await assert.rejects(fetchActiveSupabaseProfile(client, "user-current"),
+    (cause: unknown) => cause instanceof SupabaseAuthError && cause.code === "ACCOUNT_DISABLED");
 });
 
 test("بيانات الدخول غير الصالحة تبقى مرفوضة قبل تحقق الملف", () => {
@@ -223,12 +234,6 @@ test("الـBootstrap يستهلك الهوية المؤكدة قبل auth.getUs
     currentProfileFlow.indexOf("consumeValidatedSupabaseIdentity") <
       currentProfileFlow.indexOf("auth.getUser()"),
   );
-});
-
-test("INITIAL_SESSION يبقى قادرًا على التحقق من الملف دون sign-in", () => {
-  assert.match(authSource, /client\.auth\.getSession\(\)/);
-  assert.match(authSource, /void applySession\(data\.session\)/);
-  assert.match(applySessionFlow, /fetchActiveSupabaseProfile\(client, session\.user\.id\)/);
 });
 
 test("يوثق بقاء Snapshot الأولي جزءًا من مسار الدخول", () => {

@@ -761,6 +761,7 @@ export interface Database {
     };
     Views: Record<never, never>;
     Functions: {
+      is_goal_approver: { Args: { p_profile_id?: string }; Returns: boolean };
       app_current_date: { Args: Record<PropertyKey, never>; Returns: string };
       current_supervisor_assignee_visibility: {
         Args: Record<PropertyKey, never>;

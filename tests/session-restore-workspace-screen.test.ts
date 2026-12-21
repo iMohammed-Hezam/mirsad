@@ -251,7 +251,7 @@ test("unmigrated Goal routes remain gated by the legacy Full Snapshot", () => {
 });
 
 test("restoration replaces local loading until the current route is ready", () => {
-  const restorationReturn = appShellSource.indexOf('if (restorationPhase !== "ready")');
+  const restorationReturn = appShellSource.indexOf('if (restorationPhase !== "ready"');
   const shellReturn = appShellSource.indexOf('return (\n    <div className="min-h-screen');
   assert.ok(restorationReturn >= 0);
   assert.ok(shellReturn > restorationReturn);
@@ -280,15 +280,15 @@ test("expired sessions keep the established login redirect without an auth loop"
     restoration(null, { isAuthenticated: false, currentUserId: null }),
     "restoring-session",
   );
-  assert.match(appShellSource, /if \(!isAuthenticated \|\| !currentUser\)[\s\S]*router\.replace\("\/login"\)/);
+  assert.match(appShellSource, /sessionAccess.status === "unauthenticated"[^{}]+\{\s*redirect = "\/login"/);
+  assert.match(appShellSource, /if \(redirect\) router.replace\(redirect\)/);
   assert.doesNotMatch(restorationSource, /router|\/login/);
 });
 
 test("session failure has one protected-route login redirect and no restoration redirect", () => {
-  assert.match(
-    appShellSource,
-    /if \(!isAuthenticated \|\| !currentUser\) \{[\s\S]{0,120}router\.replace\("\/login"\)/,
-  );
+  assert.match(appShellSource, /failed=\{sessionAccess.status === "error"/);
+  assert.match(appShellSource, /sessionAccess.retry/);
+  assert.equal(appShellSource.match(/redirect = "\/login"/g)?.length, 1);
   assert.doesNotMatch(restorationSource, /useRouter|router\.replace|router\.push/);
 });
 

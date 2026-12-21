@@ -128,7 +128,7 @@ test("صفحة الدخول تعرض رسائل Auth الآمنة بدل طمس�
 
 test("تدفق المستخدم المؤكد يبقى Session ثم Profile وMemberships", () => {
   const signInFlow = authSource.slice(
-    authSource.indexOf("export async function signInToSupabase"),
+    authSource.indexOf("async function requestPasswordSession"),
     authSource.indexOf("export async function signOutFromSupabase"),
   );
 
