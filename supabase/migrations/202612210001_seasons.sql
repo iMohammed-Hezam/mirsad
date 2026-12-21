@@ -185,7 +185,7 @@ begin
   else
     perform 1 from public.seasons where id = p_id and version = p_expected_version for update;
     if not found then
-      raise exception 'Season version conflict or missing season' using errcode = '40001';
+      raise exception 'Season version conflict or missing season' using errcode = 'PT409';
     end if;
     -- Remove the old calendar rows before changing the composite FK parent.
     delete from public.season_hijri_dates where season_id = p_id;

@@ -60,7 +60,7 @@ select is((select timezone from public.seasons where id = pg_temp.sid('fixed')),
 select ok(exists (select 1 from public.season_notification_rules where season_id = pg_temp.sid('shared')
   and days_before = 7 and notify_at = '09:00' and enabled), 'management reads stored rule');
 select throws_ok($$select pg_temp.save('shared')$$, '23505', null, 'repeated creation cannot duplicate or replace');
-select throws_ok($$select pg_temp.save('shared', 2)$$, '40001', null, 'stale version rejected');
+select throws_ok($$select pg_temp.save('shared', 2)$$, 'PT409', null, 'stale version rejected');
 select throws_ok($$select pg_temp.save('shared', 1, rules => '[{"days_before":-1,"notify_at":"09:00","enabled":true}]')$$,
   '23514', null, 'late failure rolls back a replacement');
 select ok((select version = 1 and recurrence = 'hijri_manual' from public.seasons where id = pg_temp.sid('shared'))
