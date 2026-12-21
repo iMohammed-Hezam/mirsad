@@ -32,14 +32,71 @@ test("management cards show submitted weeks, responsive RTL layout and independe
     const heading = page.getByRole("heading", { level: 2 });
     const back = page.getByRole("button", { name: "العودة إلى الأقسام" });
 
-    for (const [width, columns] of [[1512, 3], [820, 2], [390, 1]]) {
+    const longName = "إدارة المستودعات والخدمات التشغيلية والتنسيق بين الأقسام والمناطق";
+    await page.evaluate(name => {
+      const key = "mirsad:demo-data:v1";
+      const store = JSON.parse(localStorage.getItem(key));
+      store.departments.find(d => d.id === "dept-warehouse").name = name;
+      localStorage.setItem(key, JSON.stringify(store));
+    }, longName);
+    await page.reload();
+    const warehouse = card(longName);
+    await warehouse.waitFor();
+
+    async function checkControls(controls, width) {
+      const problems = await controls.evaluateAll((nodes, width) => {
+        const rects = nodes.map(el => el.getBoundingClientRect());
+        return nodes.flatMap((el, i) => {
+          const r = rects[i];
+          const overlaps = rects.slice(0, i).some(other =>
+            Math.min(r.right, other.right) - Math.max(r.left, other.left) > 1 &&
+            Math.min(r.bottom, other.bottom) - Math.max(r.top, other.top) > 1);
+          return r.width <= 0 || r.left < -1 || r.right > width + 1 ||
+            el.scrollWidth > el.clientWidth + 1 || overlaps ? [el.textContent.trim()] : [];
+        });
+      }, width);
+      assert.deepEqual(problems, [], `Controls at ${width}px`);
+    }
+
+    async function checkTitle(title, bounds) {
+      const contained = await title.evaluate((el, selector) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const outer = el.closest(selector).getBoundingClientRect();
+        // Cairo's font metrics extend beyond the line box. Vertical clipping
+        // occurs at a clipping ancestor, not at a button with visible overflow.
+        const clip = el.closest(".overflow-hidden")?.getBoundingClientRect();
+        return [...range.getClientRects()].every(r => r.left >= outer.left - 1 &&
+          r.right <= outer.right + 1 && (!clip || (r.top >= clip.top - 1 && r.bottom <= clip.bottom + 1)));
+      }, bounds);
+      assert.ok(contained, "All lines of the Arabic title fit inside their container");
+    }
+
+    // Sample immediately across the desktop breakpoint. Waiting for the
+    // sidebar transition to settle would miss the overflowing header frame.
+    for (const width of [1512, 820, 390, 1440, 320, 360, 375, 412, 430, 768, 1024]) {
       await page.setViewportSize({ width, height: 900 });
       const dimensions = await marketing.evaluate(el => ({
         columns: getComputedStyle(el.parentElement).gridTemplateColumns.split(" ").length,
         direction: getComputedStyle(el).direction,
-        overflow: document.documentElement.scrollWidth > innerWidth,
+        documentWidth: document.documentElement.scrollWidth,
       }));
-      assert.deepEqual(dimensions, { columns, direction: "rtl", overflow: false });
+      const columns = width >= 1024 ? 3 : width >= 768 ? 2 : 1;
+      assert.deepEqual(dimensions, { columns, direction: "rtl", documentWidth: width });
+      await checkControls(page.locator("[data-app-header]").getByRole("button"), width);
+      await checkControls(warehouse.getByRole("button"), width);
+      await checkTitle(warehouse.getByText(longName, { exact: true }), "button");
+      await warehouse.getByRole("button", { name: longName, exact: true }).click();
+      const detailTitle = heading.filter({ hasText: longName });
+      await detailTitle.waitFor();
+      await checkTitle(detailTitle, "div");
+      const filters = page.getByRole("group", { name: "تصفية حسب حالة الخطة" });
+      await checkControls(filters.getByRole("button"), width);
+      const approved = filters.getByRole("button", { name: /معتمدة/ });
+      await approved.click();
+      assert.equal(await approved.getAttribute("aria-pressed"), "true");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      await back.click();
     }
     assert.equal(await section.locator("button button").count(), 0);
     assert.equal(await section.getByText(/مسودة|معد سابق/).count(), 0);
@@ -47,7 +104,7 @@ test("management cards show submitted weeks, responsive RTL layout and independe
     assert.equal(await section.locator(".lucide-user-round").count(), 0);
     await marketing.getByText("بانتظار الاعتماد", { exact: true }).waitFor();
     await card("التشغيل").getByText("معادة للتعديل", { exact: true }).waitFor();
-    await card("المستودع").getByText("معتمدة", { exact: true }).waitFor();
+    await warehouse.getByText("معتمدة", { exact: true }).waitFor();
     await card("الطباعة").getByText("لم تُرفع بعد", { exact: true }).waitFor();
 
     for (const [label, count] of [["بانتظار الاعتماد", 1], ["معادة للتعديل", 0], ["معتمدة", 1]]) {

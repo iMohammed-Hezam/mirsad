@@ -533,7 +533,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
         {sidebar}
       </aside>
 
-      <div className={cn("min-h-screen transition-[margin] duration-300 lg:mr-[276px]", sidebarCompact && "lg:mr-[82px]")}>
+      <div className={cn("min-h-screen lg:mr-[276px] lg:transition-[margin] lg:duration-300", sidebarCompact && "lg:mr-[82px]")}>
         <header data-app-header className="sticky top-0 z-30 flex h-[78px] items-center border-b border-slate-200/80 bg-white/90 px-4 backdrop-blur-xl sm:px-6 lg:px-8">
           <button
             aria-label="فتح القائمة"
