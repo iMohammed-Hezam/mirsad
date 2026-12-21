@@ -4,15 +4,15 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { DashboardSeasons } from "../dashboard-seasons";
 import { ManagementWorkspace } from "../management-seasons";
-import { SeasonAccessError, SeasonConflictError, type SeasonsDataSource, type SeasonsScope } from "../data-source";
+import { SeasonAccessError, SeasonConflictError, type SeasonsDataSource, type SeasonsScope, type DashboardSeasons as DashboardData } from "../data-source";
 import { emptySeason } from "../model";
 
 const today = "2026-12-21";
-const requests: { kind: string; signal: AbortSignal; resolve: (title: string) => void; reject: (error?: Error) => void }[] = [];
+const requests: { kind: string; signal: AbortSignal; resolve: (title: string) => void; reject: (error?: Error) => void; resolveDashboard?: (data: DashboardData) => void }[] = [];
 
 const source: SeasonsDataSource = {
   readDashboard: (_scope, signal) => new Promise((resolve, reject) => {
-    requests.push({ kind: "dashboard", signal, reject, resolve: title => resolve({
+    requests.push({ kind: "dashboard", signal, reject, resolveDashboard: resolve, resolve: title => resolve({
       rows: [{ ...emptySeason(today), id: "one", title, status: "published" }], stores: [],
     }) });
   }),

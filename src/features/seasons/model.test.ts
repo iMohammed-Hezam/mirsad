@@ -27,3 +27,17 @@ test("published manual seasons need an occurrence and the rule collection has co
   assert.ok(validateSeason({ ...manual, recurrence: "once", notification_rules: [rule, rule] }));
   assert.equal(validateSeason({ ...manual, recurrence: "once", notification_rules: [rule] }), undefined);
 });
+
+test("dashboard includes active date ranges through the last Riyadh day", () => {
+  const dates = { starts_on: "2026-12-30", ends_on: "2027-01-02" };
+  const season = { ...emptySeason(dates.starts_on), ...dates };
+  const options = { includeActive: true };
+  for (const recurrence of ["once", "gregorian_annual", "hijri_manual"] as const) {
+    const row = { ...season, recurrence, hijri_dates: [{ ...dates, hijri_year: 1448 }] };
+    assert.equal(nextOccurrence(row, dates.ends_on, options)?.starts_on, dates.starts_on);
+    const following = recurrence === "gregorian_annual" ? "2027-12-30" : undefined;
+    assert.equal(nextOccurrence(row, "2027-01-03", options)?.starts_on, following);
+  }
+  assert.equal(nextOccurrence({ ...season, ends_on: null }, "2026-12-31", options), undefined);
+  assert.equal(countdown(dates.starts_on, dates.ends_on), "جارٍ الآن");
+});

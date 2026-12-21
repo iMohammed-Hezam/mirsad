@@ -19,8 +19,8 @@ function SeasonIcon({ stores, row, large = false }: { stores: SeasonStore[]; row
   </span>;
 }
 
-export function DetailDialog({ stores, row, today, close }: { stores: SeasonStore[]; row: SeasonSummary; today: string; close: () => void }) {
-  const date = nextOccurrence(row, today);
+export function DetailDialog({ stores, row, today, close, includeActive = false }: { includeActive?: boolean; stores: SeasonStore[]; row: SeasonSummary; today: string; close: () => void }) {
+  const date = nextOccurrence(row, today, { includeActive });
   return <Modal open onOpenChange={close} title={row.title} size="sm" footer={<Button variant="secondary" onClick={close}>إغلاق</Button>}>
     <div className="flex items-center gap-4">
       <SeasonIcon stores={stores} row={row} large />
@@ -104,13 +104,18 @@ function CardTrack({ stores, items, today, onSelect }: { stores: SeasonStore[]; 
   );
 }
 
-export function SeasonsCarousel({ stores, rows, today, onSelect }: { stores: SeasonStore[]; rows: SeasonSummary[]; today: string; onSelect: (s: SeasonSummary) => void }) {
+export function SeasonsCarousel({ stores, rows, today, hideWhenEmpty }: { hideWhenEmpty: boolean; stores: SeasonStore[]; rows: SeasonSummary[]; today: string }) {
   const [store, setStore] = useState("");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const options = [{ id: "", name: "الكل" }, ...stores];
-  const items = rows.flatMap(row => {
-    const date = nextOccurrence(row, today);
-    return date && row.status === "published" && (!store || row.store_ids.includes(store)) ? [{ row, start: date.starts_on }] : [];
-  }).sort((a,b) => a.start.localeCompare(b.start) || a.row.title.localeCompare(b.row.title, "ar") || a.row.id.localeCompare(b.row.id));
+  const eligible = rows.flatMap(row => {
+    if (row.status !== "published") return [];
+    const date = nextOccurrence(row, today, { includeActive: true });
+    return date ? [{ row, start: date.starts_on }] : [];
+  });
+  if (hideWhenEmpty && !eligible.length) return null;
+  const items = eligible.filter(({ row }) => !store || row.store_ids.includes(store)).sort((a,b) => a.start.localeCompare(b.start) || a.row.title.localeCompare(b.row.title, "ar") || a.row.id.localeCompare(b.row.id));
+  const selected = eligible.find(({ row }) => row.id === selectedId);
   return <section aria-labelledby="upcoming-title">
     <Card className="p-3">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
@@ -120,7 +125,8 @@ export function SeasonsCarousel({ stores, rows, today, onSelect }: { stores: Sea
             key={s.id} onClick={() => setStore(s.id)}>{s.name}</Button>)}
         </div>
       </div>
-      <CardTrack stores={stores} key={store} items={items} today={today} onSelect={onSelect}/>
+      <CardTrack stores={stores} key={store} items={items} today={today} onSelect={row => setSelectedId(row.id)}/>
     </Card>
+    {selected && <DetailDialog includeActive row={selected.row} today={today} stores={stores} close={() => setSelectedId(null)}/>}
   </section>;
 }

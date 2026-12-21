@@ -12,7 +12,7 @@ import { todayInRiyadh } from "./model";
 
 export function ApplicationSeasonsCarousel() {
   const runtime = useApplicationSeasons();
-  return runtime?.scope.access?.view ? <div className="mb-4"><DashboardSeasons {...runtime}/></div> : null;
+  return runtime?.scope.access?.view ? <div className="mb-4 empty:hidden"><DashboardSeasons {...runtime}/></div> : null;
 }
 
 export function ApplicationSeasonsManagement() {
