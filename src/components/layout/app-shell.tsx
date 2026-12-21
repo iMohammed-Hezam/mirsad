@@ -224,10 +224,15 @@ function SidebarLink({ item, pathname, onNavigate }: { item: NavItem; pathname: 
   );
 }
 
+function SeasonsSidebarLink({ pathname, onNavigate }: { pathname: string; onNavigate: () => void }) {
+  const seasons = useApplicationSeasons();
+  if (!seasons || !canManageSeasons(seasons.scope)) return null;
+  return <SidebarLink item={{ label: "إدارة المواسم", href: "/seasons", icon: CalendarDays }} pathname={pathname} onNavigate={onNavigate}/>;
+}
+
 export function AppShell({ children, title }: { children: React.ReactNode; title?: string }) {
   const pathname = usePathname();
   const router = useRouter();
-  const seasons = useApplicationSeasons();
   const dashboardCoreState = useDashboardCoreState();
   const {
     currentUser,
@@ -474,8 +479,8 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
             {navigation.map((item) => (
               <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
             ))}
-            {seasons && canManageSeasons(seasons.scope) && canAccessRoute(currentUser, "/seasons") && (
-              <SidebarLink item={{ label: "إدارة المواسم", href: "/seasons", icon: CalendarDays }} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
+            {canAccessRoute(currentUser, "/seasons") && (
+              <SeasonsSidebarLink pathname={pathname} onNavigate={() => setMobileOpen(false)}/>
             )}
           </div>
         </div>

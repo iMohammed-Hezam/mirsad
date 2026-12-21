@@ -2,15 +2,15 @@
 
 import { useState } from "react";
 import type { DashboardSeasons, SeasonsDataSource, SeasonsScope } from "./data-source";
-import type { SeasonSummary } from "./model";
+import { todayInRiyadh, type SeasonSummary } from "./model";
 import { DetailDialog, SeasonsCarousel } from "./carousel";
 import { SeasonsResource } from "./seasons-resource";
 
 export function DashboardSeasons({ scope, source, today }: {
-  scope: SeasonsScope | null; source: Pick<SeasonsDataSource, "readDashboard">; today: string;
+  scope: SeasonsScope | null; source: Pick<SeasonsDataSource, "readDashboard">; today?: string;
 }) {
   return <SeasonsResource scope={scope} read={source.readDashboard}>
-    {data => <DashboardCards data={data} today={today}/>}
+    {data => <DashboardCards data={data} today={today ?? todayInRiyadh()}/>}
   </SeasonsResource>;
 }
 

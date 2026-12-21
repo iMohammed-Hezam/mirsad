@@ -11,7 +11,7 @@ import { todayInRiyadh } from "./model";
 
 export function ApplicationSeasonsCarousel() {
   const runtime = useApplicationSeasons();
-  return runtime ? <div className="mb-4"><DashboardSeasons {...runtime} today={todayInRiyadh()}/></div> : null;
+  return runtime ? <div className="mb-4"><DashboardSeasons {...runtime}/></div> : null;
 }
 
 export function ApplicationSeasonsManagement() {
