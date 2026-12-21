@@ -45,3 +45,17 @@ test("mock writes respect scope, stable id, version and cancellation; preview re
   assert.ok(!(await source.readManagement(manager, signal)).rows.some(s => s.id === draft.id));
   assert.equal("delete" in source, false);
 });
+
+test("application management dashboard reads published seasons with or without delegation", async () => {
+  const { source } = createFakeSeasonsSource(today, () => ({ employees: [], departments: [] }));
+  const viewer = { ...manager, access: { view: true, manage: false } };
+  const editable = await source.readManagement(manager, signal);
+  const published = editable.rows.filter(row => row.status === "published").map(row => row.id).sort();
+  assert.ok(published.length > 0 && published.length < editable.rows.length);
+  for (const scope of [viewer, manager]) {
+    const { rows } = await source.readDashboard(scope, signal);
+    assert.deepEqual(rows.map(row => row.id).sort(), published);
+  }
+  await assert.rejects(source.readManagement(viewer, signal));
+  await assert.rejects(source.readDashboard({ ...viewer, access: { view: false, manage: false } }, signal));
+});
