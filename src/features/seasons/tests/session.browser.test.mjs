@@ -137,3 +137,46 @@ test("permission loss closes the administrative view and retry rechecks manageme
   await expect(f.page.getByRole("alert")).toContainText("ليست لديك صلاحية");
   await expect(f.page.getByRole("button", { name: "إضافة موسم" })).toHaveCount(0);
 });
+
+test("dashboard visibility uses the authorized eligible list before applying a store filter", async t => {
+  const f = await fixture(t);
+  const region = f.page.getByRole("region", { name: "المواسم القادمة" });
+  const stores = [{ id: "one", slug: "one", name: "Store A" }, { id: "two", slug: "two", name: "Store B" }];
+  const row = { id: "one", title: "Eligible", status: "published", recurrence: "once", starts_on: "2026-12-19",
+    ends_on: "2026-12-21", store_ids: ["one"], hijri_dates: [] };
+  const supply = (i, rows) => f.page.evaluate(([index, data]) => window.requests[index].resolveDashboard(data), [i, { rows, stores }]);
+  const ineligible = [{ ...row, status: "draft" }, { ...row, status: "archived" }, { ...row, ends_on: "2026-12-20" }];
+  let i = 0;
+  for (const role of ["department_supervisor", "employee"]) {
+    const actor = { ...scope, role };
+    await f.show(actor);
+    await f.pending(i + 1);
+    await expect(f.page.getByRole("status")).toHaveCount(0);
+    await expect(region).toHaveCount(0);
+    await supply(i++, ineligible);
+    await expect(f.page.locator("#root > *")).toHaveCount(1); // Only the host dashboard button remains.
+
+    await f.show({ ...actor, sessionId: "fresh" });
+    await f.pending(i + 1);
+    await f.reject(i++);
+    await expect(f.page.getByRole("alert")).toBeVisible();
+    await f.page.getByRole("button", { name: "إعادة المحاولة" }).click();
+    await f.pending(i + 1);
+    await supply(i++, [row]);
+    await expect(region.getByText("Eligible")).toBeVisible();
+    await region.getByRole("button", { name: "Store B" }).click();
+    await expect(region.getByText("لا توجد مواسم قادمة لهذا الاختيار.")).toBeVisible();
+    await region.getByRole("button", { name: "الكل" }).click();
+    await expect(region.getByText("جارٍ الآن")).toBeVisible();
+    await f.pending(i);
+  }
+  await f.show(scope);
+  await f.pending(i + 1);
+  await supply(i++, []);
+  await expect(region.getByText("لا توجد مواسم قادمة لهذا الاختيار.")).toBeVisible();
+  for (const role of ["management", "department_supervisor", "employee"]) {
+    await f.show({ ...scope, role, access: { view: false, manage: false } });
+    await expect(region).toHaveCount(0);
+  }
+  await f.pending(i);
+});

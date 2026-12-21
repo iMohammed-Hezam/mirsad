@@ -32,25 +32,29 @@ export const formatDate = (date: string) => new Intl.DateTimeFormat("ar-SA-u-ca-
 export const number = (n: number) => n.toLocaleString("ar-SA-u-nu-arab");
 export function countdown(date: string, today: string) {
   const days = daysUntil(date, today);
+  if (days < 0) return "جارٍ الآن";
   if (!days) return "اليوم";
   if (days === 1) return "غدًا";
   if (days === 2) return "بعد يومين";
   return "بعد " + number(days) + (days <= 10 ? " أيام" : " يومًا");
 }
 
-export function nextOccurrence(row: SeasonSummary, today: string): Dates | undefined {
+export function nextOccurrence(row: SeasonSummary, today: string, { includeActive = false } = {}): Dates | undefined {
+  const eligible = (start: string, end: string | null) => (includeActive ? end ?? start : start) >= today;
   if (row.recurrence === "hijri_manual") {
-    return row.hijri_dates.filter(d => d.starts_on >= today).sort((a,b) => a.starts_on.localeCompare(b.starts_on))[0];
+    return row.hijri_dates.filter(d => eligible(d.starts_on, d.ends_on)).sort((a,b) => a.starts_on.localeCompare(b.starts_on))[0];
   }
   const anchor = row.starts_on;
   if (!anchor) return;
-  if (row.recurrence === "once") return anchor >= today ? { starts_on: anchor, ends_on: row.ends_on } : undefined;
-  const firstYear = Math.max(Number(today.slice(0,4)), Number(anchor.slice(0,4)));
+  if (row.recurrence === "once") return eligible(anchor, row.ends_on) ? { starts_on: anchor, ends_on: row.ends_on } : undefined;
+  const duration = row.ends_on ? daysUntil(row.ends_on, anchor) : 0;
+  const earliestStart = includeActive ? shiftDays(today, -duration) : today;
+  const firstYear = Math.max(Number(earliestStart.slice(0,4)), Number(anchor.slice(0,4)));
   for (let year = firstYear; year <= firstYear + 8; year++) {
     const start = year + anchor.slice(4);
     // Skip years without the anchor's civil date (including February 29).
-    if (start < today || shiftDays(start, 0) !== start) continue;
-    return { starts_on: start, ends_on: row.ends_on ? shiftDays(start, daysUntil(row.ends_on, anchor)) : null };
+    if (start < earliestStart || shiftDays(start, 0) !== start) continue;
+    return { starts_on: start, ends_on: row.ends_on ? shiftDays(start, duration) : null };
   }
 }
 

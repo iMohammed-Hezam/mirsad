@@ -131,3 +131,35 @@ test("a live SDK login change invalidates the old save before the new profile ar
     await expect(add).toHaveCount(0);
   } finally { await browser.close(); }
 });
+
+test("enabling Seasons for untargeted accounts leaves the statistics in place", async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [actor, path, label] of [
+      ["usr-warehouse-supervisor", "/department", "مهام الأسبوع"],
+      ["usr-warehouse-coordinator", "/employee", "مهام نشطة"],
+    ]) {
+      const page = await browser.newPage();
+      await page.addInitScript(id => localStorage.setItem("mirsad:demo-session:v1", id), actor);
+      await page.goto(origin + path);
+      const statistic = page.getByText(label, { exact: true }).first();
+      await expect(statistic).toBeVisible();
+      const gapAboveStats = () => statistic.evaluate(label => {
+        const grid = label.closest(".grid");
+        const header = grid.parentElement.querySelector("h1").closest(".mb-6");
+        return grid.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+      });
+      const gapWhenDisabled = await gapAboveStats();
+      await page.evaluate(id => {
+        const key = "mirsad:demo-data:v1:seasons-policy:v1";
+        localStorage.setItem(key, JSON.stringify({ enabled: true, grants: [{ kind: "user", value: id }] }));
+        window.dispatchEvent(new Event(key));
+      }, actor);
+      // A management grant confirms activation but does not add dashboard audience rows.
+      await expect(page.getByRole("link", { name: "إدارة المواسم", exact: true }).first()).toBeVisible();
+      await expect(page.getByRole("region", { name: "المواسم القادمة" })).toHaveCount(0);
+      await expect.poll(gapAboveStats).toBeCloseTo(gapWhenDisabled, 0);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

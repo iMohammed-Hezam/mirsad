@@ -7,6 +7,7 @@ import { canManageSeasons, canReadSeasons, scopeKey, SeasonAccessError, type Sea
 type Props<T> = {
   scope: SeasonsScope | null;
   management?: boolean;
+  hideLoading?: boolean;
   read: SeasonsRead<T>;
   children: (data: T, reload: () => void) => ReactNode;
 };
@@ -18,7 +19,7 @@ export function SeasonsResource<T>(props: Props<T>) {
   return <ScopedResource {...props} key={scopeKey(scope)} scope={scope} />;
 }
 
-function ScopedResource<T>({ read, scope, children }: Props<T> & { scope: SeasonsScope }) {
+function ScopedResource<T>({ read, scope, children, hideLoading }: Props<T> & { scope: SeasonsScope }) {
   const [owner] = useState(() => structuredClone(scope));
   const [expired, setExpired] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -35,12 +36,12 @@ function ScopedResource<T>({ read, scope, children }: Props<T> & { scope: Season
     return () => clearTimeout(timer);
   }, [owner]);
   if (expired || !canReadSeasons(owner)) return null;
-  return <ReadAttempt key={attempt} read={read} scope={owner} reload={() => setAttempt(n => n + 1)}>{children}</ReadAttempt>;
+  return <ReadAttempt key={attempt} hideLoading={hideLoading} read={read} scope={owner} reload={() => setAttempt(n => n + 1)}>{children}</ReadAttempt>;
 }
 
 type Result<T> = { read: SeasonsRead<T> } & ({ status: "ready"; data: T } | { status: "error"; message: string });
 
-function ReadAttempt<T>({ scope, read, reload, children }: Props<T> & { scope: SeasonsScope; reload: () => void }) {
+function ReadAttempt<T>({ scope, read, reload, children, hideLoading }: Props<T> & { scope: SeasonsScope; reload: () => void }) {
   const [result, setResult] = useState<Result<T> | null>(null);
   useLayoutEffect(() => {
     const request = new AbortController();
@@ -57,7 +58,7 @@ function ReadAttempt<T>({ scope, read, reload, children }: Props<T> & { scope: S
     queueMicrotask(() => { if (!request.signal.aborted) void load(); });
     return () => request.abort();
   }, [read, scope]);
-  if (!result || result.read !== read) return <Card role="status" className="p-3 text-sm">جارٍ تحميل المواسم…</Card>;
+  if (!result || result.read !== read) return hideLoading ? null : <Card role="status" className="p-3 text-sm">جارٍ تحميل المواسم…</Card>;
   if (result.status === "error") return <Card className="flex items-center gap-3 p-3 text-sm">
     <span role="alert">{result.message}</span><Button variant="outline" size="sm" onClick={reload}>إعادة المحاولة</Button>
   </Card>;
