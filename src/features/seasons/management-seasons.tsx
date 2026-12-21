@@ -6,7 +6,7 @@ import { PageHeader } from "@/components/page-header";
 import { Badge, Button, Card, Modal } from "@/components/ui";
 import { DetailDialog } from "./carousel";
 import { SeasonEditor } from "./editor";
-import { canManageSeasons, scopeKey, type ManagementSeasons, type SeasonsDataSource, type SeasonsScope } from "./data-source";
+import { canManageSeasons, scopeKey, SeasonAccessError, SeasonConflictError, type ManagementSeasons, type SeasonsDataSource, type SeasonsScope } from "./data-source";
 import { emptySeason, formatDate, nextOccurrence, statuses, storeNames, type Season } from "./model";
 import { SeasonsResource } from "./seasons-resource";
 
@@ -22,31 +22,38 @@ export function ManagementWorkspace(props: Props) {
 
 function SessionManagement(props: Props) {
   const [message, setMessage] = useState("");
+  const [denied, setDenied] = useState(false);
+  if (denied) return <Card className="flex items-center gap-3 p-3 text-sm">
+    <span role="alert">لم تعد صلاحية إدارة المواسم متاحة.</span>
+    <Button size="sm" variant="outline" onClick={() => setDenied(false)}>إعادة التحقق</Button>
+    <Button size="sm" variant="ghost" onClick={props.back}>العودة للوحة</Button>
+  </Card>;
   return <SeasonsResource scope={props.scope} read={props.source.readManagement} management>
     {(data, reload) => <>
-      <ManagementRows {...props} {...data} onSaved={text => { setMessage(text); reload(); }}/>
+      <ManagementRows {...props} {...data} reload={reload} onDenied={() => { setMessage(""); setDenied(true); }} onSaved={text => { setMessage(text); reload(); }}/>
       <p role="status" aria-live="polite" className="mt-3 text-sm text-navy">{message}</p>
     </>}
   </SeasonsResource>;
 }
 
-function ManagementRows({ scope, source, today, back, removeFromPreview, rows, stores, departments, employees, onSaved }:
-  Props & ManagementSeasons & { onSaved: (message: string) => void }) {
+function ManagementRows({ scope, source, today, back, removeFromPreview, rows, stores, departments, employees, onSaved, onDenied, reload }:
+  Props & ManagementSeasons & { onSaved: (message: string) => void; onDenied: () => void; reload: () => void }) {
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<Error | null>(null);
   const pending = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => pending.current?.abort(), []);
   function close() {
     pending.current?.abort();
     pending.current = null;
-    setDialog(null); setBusy(false); setError("");
+    setDialog(null); setBusy(false); setError(null);
+    if (error instanceof SeasonConflictError) reload();
   }
   async function change(row: Season, remove = false) {
-    if (pending.current || !canManageSeasons(scope)) return;
+    if (pending.current || error instanceof SeasonConflictError || !canManageSeasons(scope)) return;
     const request = new AbortController();
     pending.current = request;
-    setBusy(true); setError("");
+    setBusy(true); setError(null);
     try {
       if (remove) {
         if (!removeFromPreview) return;
@@ -57,8 +64,10 @@ function ManagementRows({ scope, source, today, back, removeFromPreview, rows, s
       if (!request.signal.aborted && canManageSeasons(scope)) {
         onSaved(remove ? "تم حذف الموسم من المعاينة." : "تم حفظ الموسم في المعاينة.");
       }
-    } catch {
-      if (!request.signal.aborted && canManageSeasons(scope)) setError("تعذّر حفظ التغيير. راجع البيانات وأعد المحاولة.");
+    } catch (failure) {
+      if (request.signal.aborted || !canManageSeasons(scope)) return;
+      if (failure instanceof SeasonAccessError) onDenied();
+      else setError(failure instanceof SeasonConflictError ? failure : new Error("تعذّر حفظ التغيير. راجع البيانات وأعد المحاولة."));
     } finally {
       if (!request.signal.aborted) { pending.current = null; setBusy(false); }
     }
@@ -87,12 +96,12 @@ function ManagementRows({ scope, source, today, back, removeFromPreview, rows, s
       </Card>
     {dialog?.kind === "detail" && <DetailDialog stores={stores} row={dialog.row} today={today} close={close}/>}
     {dialog?.kind === "edit" && <SeasonEditor initial={dialog.row} today={today} stores={stores} departments={departments}
-      employees={employees} cancel={close} busy={busy} saveError={error} save={row => void change(row)}/>}
+      employees={employees} cancel={close} busy={busy || error instanceof SeasonConflictError} saveError={error?.message ?? ""} save={row => void change(row)}/>}
     {dialog?.kind === "delete" && removeFromPreview && <Modal open size="sm" onOpenChange={close} title="حذف الموسم"
       footer={<><Button variant="danger" disabled={busy} onClick={() => void change(dialog.row, true)}>تأكيد الحذف</Button>
         <Button variant="outline" onClick={close}>إلغاء</Button></>}>
       <p className="break-words text-sm leading-7">هل تريد حذف «{dialog.row.title}» من بيانات المعاينة؟</p>
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert">{error.message}</p>}
     </Modal>}
   </>;
 }

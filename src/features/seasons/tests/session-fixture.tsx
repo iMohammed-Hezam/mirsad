@@ -4,11 +4,11 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { DashboardSeasons } from "../dashboard-seasons";
 import { ManagementWorkspace } from "../management-seasons";
-import type { SeasonsDataSource, SeasonsScope } from "../data-source";
+import { SeasonAccessError, SeasonConflictError, type SeasonsDataSource, type SeasonsScope } from "../data-source";
 import { emptySeason } from "../model";
 
 const today = "2026-12-21";
-const requests: { kind: string; signal: AbortSignal; resolve: (title: string) => void; reject: () => void }[] = [];
+const requests: { kind: string; signal: AbortSignal; resolve: (title: string) => void; reject: (error?: Error) => void }[] = [];
 
 const source: SeasonsDataSource = {
   readDashboard: (_scope, signal) => new Promise((resolve, reject) => {
@@ -38,6 +38,9 @@ function Fixture({ scope, management }: { scope: SeasonsScope | null; management
 const root = createRoot(document.getElementById("root")!);
 Object.assign(window, {
   requests,
+  failWrite(index: number, code: "40001" | "42501") {
+    requests[index].reject(code === "40001" ? new SeasonConflictError() : new SeasonAccessError());
+  },
   show(scope: SeasonsScope | null, management = false) {
     flushSync(() => root.render(<Fixture scope={scope} management={management}/>));
     return document.body.textContent;

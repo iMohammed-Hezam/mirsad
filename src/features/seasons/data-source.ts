@@ -38,3 +38,14 @@ export interface SeasonsDataSource {
   readManagement: SeasonsRead<ManagementSeasons>;
   save: (scope: SeasonsScope, draft: Season, signal: AbortSignal) => Promise<number>;
 }
+
+// Known contract failures are safe to display. Other transport errors remain local to the resource.
+export class SeasonAccessError extends Error {
+  readonly code = "42501";
+  constructor() { super("ليست لديك صلاحية الوصول إلى بيانات المواسم المطلوبة."); }
+}
+
+export class SeasonConflictError extends Error {
+  readonly code = "40001";
+  constructor() { super("تغيّر إصدار الموسم أو لم يعد متاحًا. مسودتك محفوظة في هذه النافذة. أغلقها لإعادة قراءة السجل."); }
+}

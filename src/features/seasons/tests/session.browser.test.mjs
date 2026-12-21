@@ -106,3 +106,34 @@ test("same-account re-login clears the manager draft immediately and ignores the
   await expect(f.page.getByText("تم حفظ الموسم في المعاينة.")).toHaveCount(0);
   await f.pending(3);
 });
+
+test("a conflicting save preserves the draft; closing it reloads the record before editing again", async t => {
+  const f = await fixture(t);
+  await f.show(scope, true); await f.pending(1); await f.resolve(0, "Original");
+  await f.page.getByRole("button", { name: "تعديل", exact: true }).click();
+  const title = f.page.getByLabel("اسم الموسم");
+  const save = f.page.getByRole("button", { name: "حفظ الموسم" });
+  await title.fill("My draft"); await save.click(); await f.pending(2);
+  await f.page.evaluate(() => window.failWrite(1, "40001"));
+  await expect(f.page.getByRole("alert")).toContainText("تغيّر إصدار الموسم");
+  await expect(title).toHaveValue("My draft"); await expect(save).toBeDisabled();
+  await f.page.getByRole("button", { name: "إلغاء", exact:true }).click();
+  await f.pending(3); await f.resolve(2, "Latest version");
+  await expect(f.page.getByText("Latest version")).toBeVisible();
+  assert.deepEqual(await f.page.evaluate(() => window.requests.map(r => r.kind)), ["manage","save","manage"]);
+});
+
+test("permission loss closes the administrative view and retry rechecks management access", async t => {
+  const f = await fixture(t);
+  await f.show(scope, true); await f.pending(1); await f.resolve(0, "Admin-only season");
+  await f.page.getByRole("button", { name: "تعديل", exact: true }).click();
+  await f.page.getByRole("button", { name: "حفظ الموسم" }).click(); await f.pending(2);
+  await f.page.evaluate(() => window.failWrite(1, "42501"));
+  await expect(f.page.getByRole("dialog")).toHaveCount(0);
+  await expect(f.page.getByText("Admin-only season")).toHaveCount(0);
+  await expect(f.page.getByRole("alert")).toContainText("صلاحية إدارة المواسم");
+  await f.page.getByRole("button", { name: "إعادة التحقق" }).click();
+  await f.pending(3); await f.page.evaluate(() => window.failWrite(2, "42501"));
+  await expect(f.page.getByRole("alert")).toContainText("ليست لديك صلاحية");
+  await expect(f.page.getByRole("button", { name: "إضافة موسم" })).toHaveCount(0);
+});
