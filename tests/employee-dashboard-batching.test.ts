@@ -44,6 +44,9 @@ test("Employee Core exhausts capped batches under one load limit, rejects failed
     task_time_entries: timers, task_time_pauses: [], departments: [{ id: department }], profiles };
   type ProbeMode = "normal" | "404" | "forbidden" | "bodyless" | "timeout" | "replace";
   let mode: ProbeMode = "normal";
+  const probeDeadlines: AbortController[] = [];
+  const timeoutReason = new DOMException("Probe deadline expired", "TimeoutError");
+  const timedOutProbes: string[] = [];
   let failHistoryPage = false, missingHistoryCount = false, changedTaskScope = false;
   let changeDuringHistory: "account" | "session" | "scope" | undefined;
   const scopedPages: string[] = [];
@@ -128,7 +131,11 @@ test("Employee Core exhausts capped batches under one load limit, rejects failed
               if (mode === "timeout") {
                 const signal = init?.signal;
                 assert.ok(signal);
-                await new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+                // Advance the outstanding probe deadlines while fetch has the composed signal.
+                for (const deadline of probeDeadlines.splice(0)) deadline.abort(timeoutReason);
+                assert.equal(signal.reason, timeoutReason);
+                timedOutProbes.push(table);
+                signal.throwIfAborted();
               }
               return new Response(rows.length ? "id\n" + rows[0].id : "\n");
             }
@@ -203,10 +210,25 @@ test("Employee Core exhausts capped batches under one load limit, rejects failed
   for (const failure of ["404", "forbidden", "bodyless", "timeout"] as const) {
     mode = failure;
     pages.length = 0;
-    const fallback = await loadEmployeeWork(deps);
-    assert.deepEqual(fallback.timeEntryRows, timers);
-    assert.deepEqual(fallback.timePauseRows, pauses);
-    assert.ok(pages.includes("task_time_entries") && pages.includes("task_time_pauses"));
+    const timeout = failure === "timeout" ? mock.method(AbortSignal, "timeout", () => {
+      const deadline = new AbortController();
+      probeDeadlines.push(deadline);
+      return deadline.signal;
+    }) : undefined;
+    try {
+      const fallback = await loadEmployeeWork(deps);
+      assert.deepEqual(fallback.timeEntryRows, timers);
+      assert.deepEqual(fallback.timePauseRows, pauses);
+      assert.ok(pages.includes("task_time_entries") && pages.includes("task_time_pauses"));
+      if (timeout) {
+        assert.deepEqual(timeout.mock.calls.map(call => call.arguments[0]), [5000, 5000]);
+        assert.deepEqual(timedOutProbes.sort(), ["task_time_entries", "task_time_pauses"]);
+        assert.equal(probeDeadlines.length, 0);
+        assert.equal(active, 0);
+      }
+    } finally {
+      timeout?.mock.restore();
+    }
   }
   mode = "404";
   failHistoryPage = true;
