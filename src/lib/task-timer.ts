@@ -1,3 +1,4 @@
+import type { TimerSummary } from "@/data/tasks/timer-history";
 import type {
   SystemSettings,
   Task,
@@ -100,4 +101,22 @@ export function getTaskElapsedSeconds(
     0,
     Math.floor((end.getTime() - new Date(firstStartedAt).getTime()) / 1000),
   );
+}
+
+export function ownerTimerTotals(summary: TimerSummary | undefined, profileId: string, now: Date) {
+  if (!summary) return null;
+  const owner = summary.owners.find(row => row.profile_id === profileId);
+  const anchor = Date.parse(summary.as_of);
+  function delta(open: { started_at: string }[]) {
+    return open.reduce((sum, row) => {
+      const start = Date.parse(row.started_at);
+      const elapsed = (at: number) => Math.max(0, Math.floor((at - start) / 1000));
+      return sum + elapsed(now.getTime()) - elapsed(anchor);
+    }, 0);
+  }
+  return { entries: owner?.entry_count ?? 0, pauses: owner?.pause_count ?? 0,
+    running: Boolean(owner?.active_entries.length), paused: Boolean(owner?.active_pauses.length),
+    workSeconds: (owner?.work_seconds ?? 0) + delta(owner?.active_entries ?? []),
+    pauseSeconds: (owner?.pause_seconds ?? 0) + delta(owner?.active_pauses ?? []),
+    first: owner?.first_entry_at ?? null, last: owner?.last_interval_at ?? null };
 }

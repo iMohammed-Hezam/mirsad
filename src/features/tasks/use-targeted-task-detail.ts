@@ -13,8 +13,8 @@ import {
   type TaskChildrenPage,
   type TaskConversationDetail,
   type TaskDetailCore,
-  type TaskExecutionDetail,
 } from "@/data/tasks";
+import type { TaskTimerOverview } from "@/data/tasks/detail-sections";
 import { useData } from "@/data/providers/data-provider";
 import { getSupabaseBrowserClient } from "@/data/supabase/client";
 import type { Database } from "@/data/supabase/database";
@@ -66,8 +66,9 @@ function logTaskDetailMetric(metric: {
 const countOne = () => 1;
 const countNullableGoal = (data: Goal | null) => data ? 1 : 0;
 const countChildren = (data: TaskChildrenPage) => data.items.length;
-const countExecution = (data: TaskExecutionDetail) =>
-  data.timeEntries.length + data.timePauses.length;
+const countExecution = (data: TaskTimerOverview) => data.summary
+  ? data.summary.entry_count + data.summary.pause_count
+  : ("timeEntries" in data ? data.timeEntries.length + data.timePauses.length : 0);
 const countItems = (data: readonly unknown[]) => data.length;
 const countConversation = (data: TaskConversationDetail) =>
   data.messages.length + data.threadReads.length;
@@ -86,23 +87,25 @@ function useTargetedSection<T>({
   rowCount?: (data: T) => number;
 }): TaskDetailSection<T> & { reload: () => void } {
   const [version, setVersion] = useState(0);
-  const [state, setState] = useState<TaskDetailSection<T>>(idleSection);
+  const [state, setState] = useState<TaskDetailSection<T> & { key?: string; version?: number }>(idleSection);
   const sequenceRef = useRef(0);
 
   useEffect(() => {
     const sequence = ++sequenceRef.current;
+    let disposed = false;
     if (!enabled) {
       queueMicrotask(() => {
-        if (sequence === sequenceRef.current) setState(idleSection());
+        if (!disposed && sequence === sequenceRef.current) setState(idleSection());
       });
       return;
     }
 
     queueMicrotask(() => {
-      if (sequence === sequenceRef.current) {
-        setState((current) => ({
+      if (!disposed && sequence === sequenceRef.current) {
+        setState(() => ({
           status: "loading",
-          data: current.data,
+          data: null,
+          key, version,
           error: null,
         }));
       }
@@ -110,34 +113,36 @@ function useTargetedSection<T>({
     const startedAt = performance.now();
     void load()
       .then((data) => {
-        if (sequence !== sequenceRef.current) return;
+        if (disposed || sequence !== sequenceRef.current) return;
         logTaskDetailMetric({
           operation,
           durationMs: Math.round(performance.now() - startedAt),
           success: true,
           ...(rowCount ? { rowCount: rowCount(data) } : {}),
         });
-        setState({ status: "loaded", data, error: null });
+        setState({ key, version, status: "loaded", data, error: null });
       })
       .catch((error: unknown) => {
-        if (sequence !== sequenceRef.current) return;
+        if (disposed || sequence !== sequenceRef.current) return;
         logTaskDetailMetric({
           operation,
           durationMs: Math.round(performance.now() - startedAt),
           success: false,
           ...(errorCode(error) ? { errorCode: errorCode(error) } : {}),
         });
-        setState({ status: "error", data: null, error: errorMessage(error) });
+        setState({ key, version, status: "error", data: null, error: errorMessage(error) });
       });
+    return () => { disposed = true; };
   }, [enabled, key, load, operation, rowCount, version]);
 
   const reload = useCallback(() => setVersion((current) => current + 1), []);
-  return { ...state, reload };
+  return { ...(enabled && state.key === key && state.version === version ? state : idleSection<T>()), reload };
 }
 
 export function useTargetedTaskDetail(taskId: string) {
   const {
     activeSupportSession,
+    sessionAccess,
     allGoals,
     allTasks,
     currentUser,
@@ -196,19 +201,37 @@ export function useTargetedTaskDetail(taskId: string) {
     timePauses,
   ]);
   const repositories = supabaseRepositories ?? mockRepositories;
-  const identity = useMemo(() => currentUser
+  useEffect(() => () => repositories?.sections.invalidateExecution(), [repositories]);
+  // A completed workspace refresh can reveal an assignment change without changing
+  // the signed session. Recheck the targeted read when an observed scope changes.
+  // The first workspace arrival is independent of the initial detail read.
+  const workspaceTask = allTasks.find(item => item.id === taskId);
+  const grant = workspaceTask ? JSON.stringify([
+    workspaceTask.departmentId, workspaceTask.executingDepartmentId,
+    workspaceTask.requestingDepartmentId, workspaceTask.createdBy,
+    [...workspaceTask.assigneeIds].sort(), workspaceTask.archivedAt,
+  ]) : null;
+  const visit = JSON.stringify([taskId, currentUser?.id, sessionAccess.generation]);
+  const [observation, setObservation] = useState({ visit, grant, seen: grant !== null, revision: 0 });
+  if (observation.visit !== visit) {
+    setObservation({ visit, grant, seen: grant !== null, revision: 0 });
+  } else if (observation.grant !== grant) {
+    setObservation({ visit, grant, seen: true, revision: observation.revision + Number(observation.seen) });
+  }
+  const identity = useMemo(() => currentUser && sessionAccess.status === "allowed"
     ? {
+        workspaceId: JSON.stringify([taskId, observation.revision, sessionAccess.generation, currentUser.departmentId, currentUser.departmentIds, currentUser.isActive]),
         userId: currentUser.id,
         role: currentUser.role,
         supportAccessActive: currentUser.supportAccessActive,
         supportSessionId: activeSupportSession?.id ?? null,
       }
-    : null, [activeSupportSession?.id, currentUser]);
+    : null, [activeSupportSession?.id, currentUser, sessionAccess.status, sessionAccess.generation, taskId, observation.revision]);
   repositories?.core.setIdentity(identity);
   repositories?.sections.setIdentity(identity);
   const identityKey = identity
     ? [
-        identity.userId,
+        identity.workspaceId, identity.userId,
         identity.role,
         identity.supportAccessActive ? "support" : "standard",
         identity.supportSessionId ?? "no-session",
@@ -275,11 +298,11 @@ export function useTargetedTaskDetail(taskId: string) {
   });
 
   const loadExecution = useCallback(
-    () => repositories?.sections.getExecution(taskId) ??
+    () => repositories?.sections.getExecutionOverview(taskId) ??
       Promise.reject(new Error("تعذر تجهيز قارئ بيانات التنفيذ.")),
     [repositories, taskId],
   );
-  const execution = useTargetedSection<TaskExecutionDetail>({
+  const execution = useTargetedSection<TaskTimerOverview>({
     enabled: Boolean(task && repositories),
     key: `${identityKey}:${taskId}:execution`,
     load: loadExecution,
@@ -353,7 +376,7 @@ export function useTargetedTaskDetail(taskId: string) {
     children,
     conversation,
     core,
-    execution,
+    execution: { ...execution, reload: () => { repositories?.sections.invalidateExecution(); execution.reload(); } },
     goal,
     parent,
     reports,

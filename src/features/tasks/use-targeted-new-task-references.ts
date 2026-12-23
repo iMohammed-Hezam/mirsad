@@ -1,7 +1,7 @@
 "use client";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   createMockNewTaskReferenceRepository,
@@ -63,42 +63,26 @@ function useReferenceSection<T>({
   load: () => Promise<T[]>;
 }): NewTaskReferenceSection<T[]> {
   const [version, setVersion] = useState(0);
-  const [state, setState] = useState<Omit<NewTaskReferenceSection<T[]>, "reload">>(
-    emptySection,
-  );
-  const sequenceRef = useRef(0);
+  const key = JSON.stringify([queryKey, version]);
+  const [state, setState] = useState<(Omit<NewTaskReferenceSection<T[]>, "reload"> & { key: string }) | null>(null);
 
   useEffect(() => {
-    const sequence = ++sequenceRef.current;
-    if (!enabled) {
-      queueMicrotask(() => {
-        if (sequence === sequenceRef.current) setState(emptySection());
-      });
-      return;
-    }
-
-    queueMicrotask(() => {
-      if (sequence !== sequenceRef.current) return;
-      setState((current) => ({
-        status: "loading",
-        data: current.data,
-        error: null,
-      }));
-    });
+    let active = true;
+    if (!enabled) return;
     const startedAt = performance.now();
     void load()
       .then((data) => {
-        if (sequence !== sequenceRef.current) return;
+        if (!active) return;
         logNewTaskReferenceMetric({
           operation,
           durationMs: Math.round(performance.now() - startedAt),
           rowCount: data.length,
           success: true,
         });
-        setState({ status: "loaded", data, error: null });
+        setState({ key, status: "loaded", data, error: null });
       })
       .catch((error: unknown) => {
-        if (sequence !== sequenceRef.current) return;
+        if (!active) return;
         logNewTaskReferenceMetric({
           operation,
           durationMs: Math.round(performance.now() - startedAt),
@@ -106,12 +90,14 @@ function useReferenceSection<T>({
           success: false,
           ...(errorCode(error) ? { errorCode: errorCode(error) } : {}),
         });
-        setState({ status: "error", data: null, error: errorMessage(error) });
+        setState({ key, status: "error", data: null, error: errorMessage(error) });
       });
-  }, [enabled, load, operation, queryKey, version]);
+    return () => { active = false; };
+  }, [enabled, key, load, operation]);
 
   const reload = useCallback(() => setVersion((current) => current + 1), []);
-  return { ...state, reload };
+  if (!enabled) return { ...emptySection<T[]>(), reload };
+  return state?.key === key ? { ...state, reload } : { status: "loading", data: null, error: null, reload };
 }
 
 export function useTargetedNewTaskReferences({

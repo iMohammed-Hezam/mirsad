@@ -5,10 +5,16 @@ import type { SupabaseDashboardCoreDependencies } from "./dashboard-core";
 import type { DepartmentRow, ProfileRow, TaskAssigneeRow, TaskRow, TaskTimeEntryRow, TaskPauseEntryRow } from "./database";
 import { creationOrder, orderedIdPages } from "./supervisor-dashboard-work";
 
+// An empty embed filters on a personal assignment without returning or
+// limiting the separately paginated co-assignment rows.
+const employeeTasks = "*,mine:task_assignees()";
+const employeeHistory = "*,eligible:tasks!inner(mine:task_assignees())";
+type Projection = "*" | typeof employeeTasks | typeof employeeHistory;
+
 type Page<Row> = PromiseLike<{ data: Row[] | null; count: number | null; error: PostgrestError | null }>;
 type Relation<Row> = {
   url: URL;
-  select(columns: "*", options: { count?: "exact" }): {
+  select(columns: Projection, options: { count?: "exact" }): {
     setHeader(name: string, value: string): {
       abortSignal(signal: AbortSignal): { retry(enabled: boolean): Page<Row> };
     };
@@ -49,13 +55,17 @@ export async function loadEmployeeWork({
 
   async function rows<Row extends { id: string }>(
     table: () => Relation<Row>, operation: string, filters: Record<string, string>,
-    list?: { column: string; ids: string[] },
+    { list, historyTable, columns = "*" }: {
+      list?: { column: string; ids: string[] };
+      historyTable?: "task_time_entries" | "task_time_pauses";
+      columns?: Projection;
+    } = {},
   ) {
     if (list && !list.ids.length) return [];
     const endpoint = table().url;
     function pageUrl(ids: string[] | null, cursor?: string) {
       const url = new URL(endpoint);
-      url.searchParams.set("select", "*");
+      url.searchParams.set("select", columns);
       for (const [column, predicate] of Object.entries(filters)) url.searchParams.set(column, predicate);
       if (ids && list) url.searchParams.set(list.column, `in.(${ids.join(",")})`);
       url.searchParams.set("order", "id.asc");
@@ -63,8 +73,37 @@ export async function loadEmployeeWork({
       if (cursor) url.searchParams.append("id", `gt.${cursor}`);
       return url;
     }
-    const batches = list ? boundedIdBatches(list.ids, ids =>
+    let batches = list ? boundedIdBatches(list.ids, ids =>
       pageUrl(ids, "00000000-0000-0000-0000-000000000000")) : [null];
+    if (historyTable && batches.length > 1) {
+      const empty = await schedule(async () => {
+        await verifyOwner();
+        const probe = client.from(historyTable).select("id").eq("profile_id", user.id).limit(1)
+          .setHeader("Authorization", bearer);
+        // Every targeted row has this profile_id. A positive result (even for
+        // another task) or an inconclusive read still needs the scoped pages.
+        try {
+          const result = await probe.abortSignal(AbortSignal.any([
+            controller.signal, AbortSignal.timeout(5000),
+          ])).csv().retry(false);
+          // PostgREST encodes an empty CSV as a single newline. Requiring that
+          // wire representation also excludes the SDK's normalized 404/[] and
+          // bodyless responses. Unknown representations take the normal path.
+          return result.status === 200 && !result.error && result.data === "\n";
+        } catch {
+          return false;
+        }
+      });
+      await verifyOwner();
+      controller.signal.throwIfAborted();
+      if (empty) return [];
+      // Timer RLS and task RLS are distinct. Restrict the parent with the same
+      // creator-or-assignee rule as Core; the empty embeds return no child data.
+      columns = employeeHistory;
+      filters = { ...filters, "eligible.mine.profile_id": `eq.${user.id}`,
+        "eligible.or": `(created_by.eq.${user.id},mine.not.is.null)` };
+      batches = [null];
+    }
     const groups = await completeReads(batches.map(ids => schedule(() =>
       orderedIdPages<Row>(operation, async (cursor, options) => {
         controller.signal.throwIfAborted();
@@ -72,7 +111,12 @@ export async function loadEmployeeWork({
         const relation = table();
         relation.url = pageUrl(ids, cursor);
         if (!fitsReadUrl(relation.url)) throw new Error("تجاوز رابط القراءة الحد المسموح.");
-        return relation.select("*", options).setHeader("Authorization", bearer).abortSignal(controller.signal).retry(false);
+        const result = await relation.select(columns, options).setHeader("Authorization", bearer)
+          .abortSignal(controller.signal).retry(false);
+        if ((columns === employeeTasks || historyTable) && !cursor && !result.error && result.count === null) {
+          throw new Error(historyTable ? "تعذّر التحقق من عدد سجلات الوقت. أعد المحاولة." : "تعذّر التحقق من عدد مهام الموظف. أعد المحاولة.");
+        }
+        return result;
       }, requireData))));
     return groups.flat();
   }
@@ -148,32 +192,42 @@ export async function loadEmployeeWork({
     return merged;
   }
 
-  const [assignments, created] = await completeReads([
+  const [assignments, taskRows] = await completeReads([
     rows<TaskAssigneeRow>(() => client.from("task_assignees"), "load-dashboard-core-task-assignees", {}),
-    rows<TaskRow>(() => client.from("tasks"), "load-dashboard-core-tasks", { created_by: `eq.${user.id}` }),
+    rows<TaskRow>(() => client.from("tasks"), "load-dashboard-core-tasks", {
+      "mine.profile_id": `eq.${user.id}`,
+      or: `(created_by.eq.${user.id},mine.not.is.null)`,
+    }, { columns: employeeTasks }),
   ] as const);
-  const createdIds = new Set(created.map(row => row.id));
-  const assignedIds = assignments.filter(row => row.profile_id === user.id && !createdIds.has(row.task_id))
-    .map(row => row.task_id);
-  const assigned = await rows<TaskRow>(() => client.from("tasks"), "load-dashboard-core-tasks", {},
-    { column: "id", ids: assignedIds });
-  const taskRows = [...created, ...assigned].sort(creationOrder);
+  taskRows.sort(creationOrder);
   const taskIds = new Set(taskRows.map(row => row.id));
+  const personalIds = new Set(assignments.filter(row => row.profile_id === user.id).map(row => row.task_id));
+  // Separate paginated reads can straddle a reassignment even if the counts
+  // stay equal. Never publish a workspace with contradictory membership.
+  if (assignments.some(link => link.profile_id === user.id && !taskIds.has(link.task_id)) ||
+      taskRows.some(task => task.created_by !== user.id && !personalIds.has(task.id))) {
+    throw new Error("تغيّرت إسنادات المهام أثناء التحميل. أعد المحاولة.");
+  }
   const assigneeRows = assignments.filter(row => taskIds.has(row.task_id)).sort(creationOrder);
   const taskList = { column: "task_id", ids: [...taskIds] };
   const personal = { profile_id: `eq.${user.id}` };
   const [profileRows, departmentRows, timeEntryRows, timePauseRows, settingsResult, dateResult] = await completeReads([
     profiles([user.id, ...assigneeRows.map(row => row.profile_id), ...taskRows.map(row => row.created_by)]),
-    rows<DepartmentRow>(() => client.from("departments"), "load-dashboard-core-departments", {}, { column: "id",
+    rows<DepartmentRow>(() => client.from("departments"), "load-dashboard-core-departments", {}, { list: { column: "id",
       ids: [...user.departmentIds, ...taskRows.flatMap(row =>
-        [row.department_id, row.requesting_department_id, row.executing_department_id])] }),
-    rows<TaskTimeEntryRow>(() => client.from("task_time_entries"), "load-dashboard-core-task-time-entries", personal, taskList),
-    rows<TaskPauseEntryRow>(() => client.from("task_time_pauses"), "load-dashboard-core-task-time-pauses", personal, taskList),
+        [row.department_id, row.requesting_department_id, row.executing_department_id])] } }),
+    rows<TaskTimeEntryRow>(() => client.from("task_time_entries"), "load-dashboard-core-task-time-entries", personal, { list: taskList, historyTable: "task_time_entries" }),
+    rows<TaskPauseEntryRow>(() => client.from("task_time_pauses"), "load-dashboard-core-task-time-pauses", personal, { list: taskList, historyTable: "task_time_pauses" }),
     schedule(() => client.from("system_settings").select("*").eq("singleton", true).limit(1)
       .setHeader("Authorization", bearer).maybeSingle()),
     schedule(() => client.rpc("app_current_date").setHeader("Authorization", bearer)),
   ] as const);
   await verifyOwner();
+  const outsideScope = (row: TaskTimeEntryRow | TaskPauseEntryRow) =>
+    row.profile_id !== user.id || !taskIds.has(row.task_id);
+  if (timeEntryRows.some(outsideScope) || timePauseRows.some(outsideScope)) {
+    throw new Error("تغيّر نطاق سجلات الوقت أثناء التحميل. أعد المحاولة.");
+  }
   departmentRows.sort((a, b) => a.display_order - b.display_order || a.id.localeCompare(b.id));
   return { taskRows, assigneeRows, profileRows, departmentRows,
     timeEntryRows: timeEntryRows.sort(creationOrder), timePauseRows: timePauseRows.sort(creationOrder),

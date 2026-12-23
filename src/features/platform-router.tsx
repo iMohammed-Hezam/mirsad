@@ -1,5 +1,8 @@
 "use client";
 
+import { useDashboardCoreState } from "@/data/providers/dashboard-core-state";
+import { canCreateTaskInDepartment } from "@/lib/permissions";
+import { useSupervisorFormResources } from "@/features/tasks/use-supervisor-form-resources";
 import { Suspense } from "react";
 import Link from "next/link";
 import { Compass } from "lucide-react";
@@ -87,10 +90,22 @@ export function PlatformRouter({ segments }: { segments: string[] }) {
 }
 
 function TaskFormRoute({ taskId }: { taskId?: string }) {
+  const core = useDashboardCoreState();
+  return <ScopedTaskFormRoute key={JSON.stringify([core.supervisorFormScope, taskId])}
+    taskId={taskId} targetedSupervisor={Boolean(core.supervisorFormScope)} hasWorkspace={Boolean(core.hasFormWorkspace)} />;
+}
+
+function ScopedTaskFormRoute({ taskId, targetedSupervisor, hasWorkspace }: {
+  taskId?: string; targetedSupervisor: boolean; hasWorkspace: boolean;
+}) {
   const { currentUser } = useData();
+  const resources = useSupervisorFormResources(currentUser, targetedSupervisor && !hasWorkspace);
   const edit = useTargetedTaskEdit(taskId);
   if (taskId && (edit.status === "idle" || edit.status === "loading")) {
     return <RouteSkeleton />;
+  }
+  if (taskId && edit.status === "error" && targetedSupervisor) {
+    return <Card><CardContent className="py-16 text-center"><p>تعذر العثور على المهمة المطلوبة.</p><button type="button" onClick={edit.reload}>إعادة تحميل المهمة</button></CardContent></Card>;
   }
   if (taskId && (edit.status === "error" || !edit.task)) {
     return (
@@ -101,9 +116,12 @@ function TaskFormRoute({ taskId }: { taskId?: string }) {
       </Card>
     );
   }
+  if (!taskId && targetedSupervisor && !canCreateTaskInDepartment(currentUser, currentUser?.departmentId ?? "")) {
+    return <Card><CardContent className="py-16 text-center">ليس لديك صلاحية إنشاء مهمة في هذا القسم.</CardContent></Card>;
+  }
   return currentUser?.role === "employee"
     ? <EmployeeTaskRequestFormPage taskId={taskId} targetedTask={edit.task ?? undefined} />
-    : <TaskFormPage taskId={taskId} targetedTask={edit.task ?? undefined} />;
+    : <TaskFormPage taskId={taskId} targetedTask={edit.task ?? undefined} supervisorForm={targetedSupervisor ? resources : undefined} />;
 }
 
 function RouteSkeleton() {

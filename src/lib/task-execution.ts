@@ -1,4 +1,6 @@
+import type { TimerSummary } from "@/data/tasks/timer-history";
 import {
+  ownerTimerTotals,
   getTaskPausedSeconds,
   getTaskTrackedSeconds,
 } from "@/lib/task-timer";
@@ -60,7 +62,9 @@ export function getTaskExecutionSnapshot(
   timePauses: readonly TaskPauseEntry[],
   activityEvents: readonly TaskActivityEvent[],
   now: Date = new Date(),
+  summary?: TimerSummary,
 ): TaskExecutionSnapshot {
+  const totals = ownerTimerTotals(summary, profileId, now);
   const entries = timeEntries.filter(
     (entry) => entry.taskId === task.id && entry.profileId === profileId,
   );
@@ -79,7 +83,7 @@ export function getTaskExecutionSnapshot(
   const taskStart = taskEvents.find(
     (event) => event.eventType === "started" || event.eventType === "resumed",
   )?.occurredAt;
-  const firstEntryAt = entries.map((entry) => entry.startedAt).sort()[0];
+  const firstEntryAt = totals?.first ?? entries.map((entry) => entry.startedAt).sort()[0];
   const isTerminal = ["completed", "not_completed", "cancelled"].includes(task.status);
   const canUseStatusAsFallback = ["in_progress", "on_hold"].includes(task.status);
   const fallbackStart = !task.timerEnabled && canUseStatusAsFallback ? task.updatedAt : null;
@@ -93,14 +97,14 @@ export function getTaskExecutionSnapshot(
       : fallbackStart
         ? "fallback"
         : null;
-  const running = entries.some((entry) => !entry.stoppedAt);
-  const openPause = pauses.some((pause) => !pause.endedAt);
+  const running = totals?.running ?? entries.some((entry) => !entry.stoppedAt);
+  const openPause = totals?.paused ?? pauses.some((pause) => !pause.endedAt);
 
   let state: TaskExecutionState;
   if (isTerminal) state = "finished";
   else if (task.timerEnabled && running) state = "working_now";
   else if (task.timerEnabled && (openPause || task.status === "on_hold")) state = "paused";
-  else if (task.timerEnabled && entries.length) state = "timer_stopped";
+  else if (task.timerEnabled && (totals?.entries ?? entries.length)) state = "timer_stopped";
   else if (!task.timerEnabled && task.status === "on_hold") state = "paused_without_timer";
   else if (
     !task.timerEnabled &&
@@ -109,8 +113,8 @@ export function getTaskExecutionSnapshot(
     state = "ongoing_without_timer";
   } else state = "not_started";
 
-  const trackedSeconds = getTaskTrackedSeconds(entries, task.id, profileId, now);
-  const pausedSeconds = getTaskPausedSeconds(pauses, task.id, profileId, now);
+  const trackedSeconds = totals?.workSeconds ?? getTaskTrackedSeconds(entries, task.id, profileId, now);
+  const pausedSeconds = totals?.pauseSeconds ?? getTaskPausedSeconds(pauses, task.id, profileId, now);
   const terminalEnd = task.completedAt
     ? new Date(task.completedAt)
     : isTerminal
@@ -123,6 +127,7 @@ export function getTaskExecutionSnapshot(
     ? Math.round((measuredSeconds / expectedSeconds) * 100)
     : null;
   const lastActivityAt = latest([
+    totals?.last,
     ...personalEvents.map((event) => event.occurredAt),
     ...entries.map((entry) => entry.stoppedAt ?? entry.startedAt),
     ...pauses.map((pause) => pause.endedAt ?? pause.startedAt),
@@ -138,7 +143,7 @@ export function getTaskExecutionSnapshot(
     trackedSeconds,
     pausedSeconds,
     elapsedSeconds,
-    pauseCount: pauses.length,
+    pauseCount: totals?.pauses ?? pauses.length,
     expectedSeconds,
     progressPercent,
     isOverExpected: Boolean(expectedSeconds && measuredSeconds > expectedSeconds),

@@ -193,7 +193,7 @@ test("stale user and logged-out notification results are discarded", () => {
 test("provider starts an isolated user-scoped load and ignores stale in-flight results", () => {
   const loadFlow = providerSource.slice(
     providerSource.indexOf("const loadNotificationsForUser"),
-    providerSource.indexOf("const refreshSnapshot"),
+    providerSource.indexOf("}, [adapter, adapterResult.error, inboxScope, updateNotificationLoad]", providerSource.indexOf("const loadNotificationsForUser")),
   );
   assert.match(loadFlow, /adapter\.loadNotifications\(\)/);
   assert.match(loadFlow, /sequence !== notificationLoadSequence\.current/);
@@ -203,7 +203,7 @@ test("provider starts an isolated user-scoped load and ignores stale in-flight r
   assert.doesNotMatch(loadFlow, /logout/);
   assert.match(
     providerSource,
-    /\}, \[authUserId, loadNotificationsForUser, updateNotificationLoad\]\);/,
+    /\}, \[authUserId, loadNotificationsForUser, updateNotificationLoad, supervisorLanding\]\);/,
   );
   assert.match(providerSource, /updateNotificationLoad\(EMPTY_NOTIFICATION_LOAD_STATE\)/);
 });

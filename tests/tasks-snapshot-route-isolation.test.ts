@@ -36,7 +36,7 @@ const exactTaskPageSource = tasksModuleSource.slice(
 );
 const initialSnapshotFlow = providerSource.slice(
   providerSource.indexOf("const exactTargetedTaskListRoute"),
-  providerSource.indexOf("const currentSnapshot"),
+  providerSource.indexOf("const executionScope"),
 );
 const pollingFlow = providerSource.slice(
   providerSource.indexOf("const refreshInBackground"),
@@ -150,7 +150,7 @@ test("initial, poll, focus and reminder Snapshot triggers are suppressed only on
   );
 });
 
-test("migrated task list, detail, new and edit readiness are Core-only", () => {
+test("task lists and details use Core; verified supervisor forms own their route reads", () => {
   const currentUser = supervisor();
   const core = readyCore(currentUser);
   const exact = getDashboardContentGate({
@@ -173,24 +173,24 @@ test("migrated task list, detail, new and edit readiness are Core-only", () => {
   assert.deepEqual(getDashboardContentGate({
     currentUser,
     pathname: "/tasks/new",
-    dashboardCore: core,
+    dashboardCore: { ...core, status: "pending", supervisorFormScope: "same-session" },
     fullSnapshotReady: false,
     fullSnapshotError: "legacy snapshot failed",
-  }), { source: "dashboard-core", status: "ready", error: null });
+  }), { source: "supervisor-form", status: "ready", error: null });
 
   assert.deepEqual(getDashboardContentGate({
     currentUser,
     pathname: "/tasks/task-1/edit",
-    dashboardCore: core,
+    dashboardCore: { ...core, status: "pending", supervisorFormScope: "same-session" },
     fullSnapshotReady: false,
     fullSnapshotError: "legacy snapshot failed",
-  }), { source: "dashboard-core", status: "ready", error: null });
+  }), { source: "supervisor-form", status: "ready", error: null });
 
   for (const pathname of ["/goals"]) {
     assert.deepEqual(getDashboardContentGate({
       currentUser,
       pathname,
-      dashboardCore: core,
+      dashboardCore: { ...core, status: "pending", supervisorFormScope: "same-session" },
       fullSnapshotReady: false,
       fullSnapshotError: null,
     }), { source: "full-snapshot", status: "pending", error: null });
