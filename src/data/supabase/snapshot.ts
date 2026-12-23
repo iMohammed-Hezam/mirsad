@@ -41,6 +41,7 @@ type QueryResult<T> = {
 };
 
 export interface SupabaseSnapshotDependencies {
+  completeSupervisor?: boolean;
   client: SupabaseClient<Database>;
   getCurrentProfile: () => Promise<User | null>;
   createAuthenticationError: () => Error;
@@ -107,6 +108,7 @@ async function snapshotRows<K extends string, Row extends { id: string } & Recor
 
 export async function loadSupabaseSnapshot({
   client,
+  completeSupervisor,
   getCurrentProfile,
   createAuthenticationError,
   requireData,
@@ -144,7 +146,7 @@ export async function loadSupabaseSnapshot({
     select: () => EmployeeSnapshotPage<Row>, order: string, primaryKey: readonly string[],
     previous: () => PromiseLike<QueryResult<Row[]>>,
   ) {
-    if (!employee) return previous();
+    if (!employee && !(supervisor && completeSupervisor)) return previous();
     return schedule(async () => {
       const rows: Row[] = [];
       const seen = new Set<string>();
@@ -170,7 +172,14 @@ export async function loadSupabaseSnapshot({
     });
   }
 
-  const readTasks = () => paged("created_at", () => client.from("tasks").select("*"));
+  const readTasks = () => paged("created_at", () => {
+    const query = client.from("tasks").select("*");
+    // Keep the fresh RLS scan and its count. Only omit JSON properties whose
+    // SQL value is NULL on these wide task rows.
+    return employee || supervisor
+      ? query.setHeader("Accept", "application/vnd.pgrst.array+json;nulls=stripped")
+      : query;
+  });
   const readAssignees = () => paged("created_at", () => client.from("task_assignees").select("*"));
 
   function paged<K extends string, Row extends { id: string } & Record<K, string | number>>(
@@ -299,6 +308,58 @@ export async function loadSupabaseSnapshot({
   const assigneeRows = requireData("load-task-assignees", assigneesResult ?? await readAssignees());
   if (supervisor) await checkOwner();
 
+  return mapSnapshotRows({
+    departments: departmentRows,
+    profiles: profileRows,
+    profile_departments: profileDepartmentRows,
+    goals: goalRows,
+    goal_approvers: goalApproverRows,
+    goal_approval_events: goalApprovalEventRows,
+    tasks: taskRows,
+    task_assignees: assigneeRows,
+    task_time_entries: timeEntryRows,
+    task_time_pauses: timePauseRows,
+    task_non_completion_reports: nonCompletionReportRows,
+    task_approval_events: taskApprovalEventRows,
+    task_routing_events: taskRoutingEventRows,
+    task_messages: taskMessageRows,
+    task_message_mentions: taskMessageMentionRows,
+    task_thread_reads: taskThreadReadRows,
+    support_access_sessions: supportAccessSessionRows,
+    system_settings: [settingsRow],
+  }, currentUser, applicationNow, hrPerformanceRows, mapSupportAccessSession, setOnHoldDatabaseValue);
+}
+
+export type WorkspaceRows = {
+  [K in keyof typeof import("./supervisor-workspace-schema").workspaceRowSchemas]: Database["public"]["Tables"][K]["Row"][];
+};
+
+export function mapSnapshotRows(
+  rows: WorkspaceRows, currentUser: User, applicationNow: Date,
+  hrPerformanceRows: Database["public"]["Functions"]["get_hr_performance_summary"]["Returns"],
+  mapSupportAccessSession: SupabaseSnapshotDependencies["mapSupportAccessSession"],
+  setOnHoldDatabaseValue: SupabaseSnapshotDependencies["setOnHoldDatabaseValue"],
+): SupabaseDataSnapshot {
+  const {
+    departments: departmentRows,
+    profiles: profileRows,
+    profile_departments: profileDepartmentRows,
+    goals: goalRows,
+    goal_approvers: goalApproverRows,
+    goal_approval_events: goalApprovalEventRows,
+    tasks: taskRows,
+    task_assignees: assigneeRows,
+    task_time_entries: timeEntryRows,
+    task_time_pauses: timePauseRows,
+    task_non_completion_reports: nonCompletionReportRows,
+    task_approval_events: taskApprovalEventRows,
+    task_routing_events: taskRoutingEventRows,
+    task_messages: taskMessageRows,
+    task_message_mentions: taskMessageMentionRows,
+    task_thread_reads: taskThreadReadRows,
+    support_access_sessions: supportAccessSessionRows,
+    system_settings: [settingsRow],
+  } = rows;
   if (taskRows.some((row) => row.status === "paused")) {
     setOnHoldDatabaseValue("paused");
   } else if (taskRows.some((row) => row.status === "on_hold")) {

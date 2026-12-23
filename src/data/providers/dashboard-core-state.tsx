@@ -4,7 +4,7 @@ import { createContext, useContext } from "react";
 
 import type { DashboardCoreRole } from "../supabase/dashboard-core";
 import type { User } from "../../types";
-import { isTargetedSnapshotSuppressedRoute } from "./snapshot-route-policy";
+import { isTargetedNewTaskRoute, isTargetedTaskEditRoute, isTargetedSnapshotSuppressedRoute } from "./snapshot-route-policy";
 
 export type DashboardCoreStatus = "idle" | "pending" | "ready" | "error";
 
@@ -17,12 +17,14 @@ export interface DashboardCoreState {
   secondaryStatus?: DashboardCoreStatus;
   secondaryError?: string | null;
   refreshRevision?: number;
+  supervisorFormScope?: string | null;
+  hasFormWorkspace?: boolean;
   retry: () => void;
   retrySecondary?: () => void;
 }
 
 export type DashboardContentGate = {
-  source: "dashboard-core" | "full-snapshot";
+  source: "dashboard-core" | "full-snapshot" | "supervisor-form";
   status: "pending" | "ready" | "error";
   error: string | null;
 };
@@ -79,6 +81,10 @@ export function isTargetedDashboardCoreRoute(pathname: string): boolean {
   return isTargetedSnapshotSuppressedRoute(pathname);
 }
 
+export function isSupervisorFormRoute(role: User["role"] | null, pathname: string): boolean {
+  return role === "department_supervisor" && (isTargetedNewTaskRoute(pathname) || isTargetedTaskEditRoute(pathname));
+}
+
 export function getDashboardContentGate({
   currentUser,
   pathname,
@@ -92,6 +98,12 @@ export function getDashboardContentGate({
   fullSnapshotReady: boolean;
   fullSnapshotError: string | null;
 }): DashboardContentGate {
+  if (dashboardCore.enabled && isSupervisorFormRoute(currentUser.role, pathname)) {
+    if (!currentUser.departmentId || !currentUser.departmentIds.includes(currentUser.departmentId)) {
+      return { source: "supervisor-form", status: "error", error: "تعذر التحقق من عضوية القسم." };
+    }
+    return { source: "supervisor-form", status: dashboardCore.supervisorFormScope ? "ready" : "pending", error: null };
+  }
   const useDashboardCore =
     dashboardCore.enabled && (
       isDashboardCoreLandingRoute(currentUser, pathname) ||

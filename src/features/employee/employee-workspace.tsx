@@ -47,6 +47,7 @@ import {
   formatTrackedDuration,
   getPauseEntrySeconds,
   getTaskElapsedSeconds,
+  ownerTimerTotals,
   getTaskPausedSeconds,
   getTaskTrackedSeconds,
 } from "@/lib/task-timer";
@@ -77,6 +78,7 @@ export function TaskTimerPanel({
 }: {
   task: Task;
   targetedExecution?: {
+    summary?: import("@/data/tasks/timer-history").TimerSummary;
     timeEntries: TaskTimeEntry[];
     timePauses: TaskPauseEntry[];
   };
@@ -97,9 +99,10 @@ export function TaskTimerPanel({
   const pauses = timePauses.filter(
     (pause) => pause.taskId === task.id && pause.profileId === userId,
   );
-  const running = entries.find((entry) => !entry.stoppedAt);
-  const activePause = pauses.find((pause) => !pause.endedAt);
-  const hasHistory = entries.length > 0 || pauses.length > 0;
+  const totals = ownerTimerTotals(targetedExecution?.summary, userId, now);
+  const running = totals?.running ?? entries.find((entry) => !entry.stoppedAt);
+  const activePause = totals?.paused ?? pauses.find((pause) => !pause.endedAt);
+  const hasHistory = (totals?.entries ?? entries.length) > 0 || (totals?.pauses ?? pauses.length) > 0;
 
   useEffect(() => {
     if (!running && !activePause) return;
@@ -109,9 +112,12 @@ export function TaskTimerPanel({
 
   if (!task.timerEnabled && !hasHistory) return null;
 
-  const trackedSeconds = getTaskTrackedSeconds(entries, task.id, userId, now);
-  const pausedSeconds = getTaskPausedSeconds(pauses, task.id, userId, now);
-  const elapsedSeconds = getTaskElapsedSeconds(entries, task, userId, now);
+  const trackedSeconds = totals?.workSeconds ?? getTaskTrackedSeconds(entries, task.id, userId, now);
+  const pausedSeconds = totals?.pauseSeconds ?? getTaskPausedSeconds(pauses, task.id, userId, now);
+  const end = task.completedAt ?? (task.status === "not_completed" ? task.updatedAt : null);
+  const elapsedSeconds = totals
+    ? totals.first ? Math.max(0, Math.floor(((end ? Date.parse(end) : now.getTime()) - Date.parse(totals.first)) / 1000)) : 0
+    : getTaskElapsedSeconds(entries, task, userId, now);
   const estimatedSeconds = task.estimatedMinutes ? task.estimatedMinutes * 60 : null;
   const progress = estimatedSeconds
     ? Math.min(100, Math.round((trackedSeconds / estimatedSeconds) * 100))
@@ -154,7 +160,7 @@ export function TaskTimerPanel({
           </div>
           <div className="rounded-xl border border-slate-100 p-3">
             <p className="font-mono text-xs font-black text-[#D99A1E]" dir="ltr">{formatTrackedDuration(pausedSeconds)}</p>
-            <p className="mt-1 text-[10px] text-slate-400">{pauses.length} وقفات</p>
+            <p className="mt-1 text-[10px] text-slate-400">{totals?.pauses ?? pauses.length} وقفات</p>
           </div>
           <div className="rounded-xl border border-slate-100 p-3">
             <p className="font-mono text-xs font-black text-slate-600" dir="ltr">{formatTrackedDuration(elapsedSeconds)}</p>
@@ -196,6 +202,7 @@ export function EmployeeTaskStatusActions({
   task: Task;
   compact?: boolean;
   targetedExecution?: {
+    summary?: import("@/data/tasks/timer-history").TimerSummary;
     timeEntries: TaskTimeEntry[];
     timePauses: TaskPauseEntry[];
   };
@@ -243,8 +250,10 @@ export function EmployeeTaskStatusActions({
   const pauses = timePauses.filter(
     (pause) => pause.taskId === task.id && pause.profileId === userId,
   );
-  const running = entries.some((entry) => !entry.stoppedAt);
-  const activePause = pauses.some((pause) => !pause.endedAt);
+  const owner = targetedExecution?.summary?.owners.find(row => row.profile_id === userId);
+  const entryCount = owner?.entry_count ?? entries.length;
+  const running = owner ? Boolean(owner.active_entries.length) : entries.some((entry) => !entry.stoppedAt);
+  const activePause = owner ? Boolean(owner.active_pauses.length) : pauses.some((pause) => !pause.endedAt);
   const timerWorkflow = canUseTaskTimer(settings, currentUser, task);
   const isAssignedExecutor = Boolean(
     isTaskExecutor(currentUser) && task.assigneeIds.includes(currentUser.id),
@@ -269,7 +278,7 @@ export function EmployeeTaskStatusActions({
   }
 
   const labels: Record<"in_progress" | "on_hold" | "completed", string> = {
-    in_progress: entries.length || activePause ? "استئناف المهمة" : "بدء المهمة",
+    in_progress: entryCount || activePause ? "استئناف المهمة" : "بدء المهمة",
     on_hold: "تعليق المهمة",
     completed: "إكمال المهمة",
   };
@@ -281,7 +290,7 @@ export function EmployeeTaskStatusActions({
       await setTaskStatus("completed");
       onChanged?.();
       toast.success(
-        entries.length
+        entryCount
           ? "اكتملت المهمة وتم حفظ وقت العمل والوقفات"
           : "اكتملت المهمة بدون وقت مسجل",
       );
@@ -293,7 +302,7 @@ export function EmployeeTaskStatusActions({
   }
 
   async function run(status: "in_progress" | "on_hold" | "completed") {
-    if (status === "completed" && timerWorkflow && entries.length === 0) {
+    if (status === "completed" && timerWorkflow && entryCount === 0) {
       setConfirmUntrackedCompletion(true);
       return;
     }
@@ -309,7 +318,7 @@ export function EmployeeTaskStatusActions({
         else await pauseTaskTimer();
         toast.success(
           status === "in_progress"
-            ? entries.length || activePause
+            ? entryCount || activePause
               ? "تم استئناف المهمة وتشغيل المؤقت"
               : "بدأت المهمة وبدأ تسجيل الوقت"
             : "تم تعليق المهمة وبدأ حساب مدة التوقف",

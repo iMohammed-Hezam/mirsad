@@ -22,15 +22,15 @@ const chrome = [process.env.CHROME_BIN, ...cachedShells, "/Applications/Google C
   (candidate): candidate is string => Boolean(candidate && existsSync(candidate))
 );
 
-async function observe(entry = "scenarios") {
+async function observe(entry = "scenarios", entryPoint = "run") {
   const boundary = path.join(fixtures, "boundaries.jsx");
   const bundle = await build({
-    stdin: { contents: `import { run } from "./${entry}.jsx";
+    stdin: { contents: `import { ${entryPoint} as run } from "./${entry}.jsx";
       const result = document.querySelector("#result");
       run().then(data => result.textContent = encodeURIComponent(JSON.stringify(data)))
         .catch(error => result.textContent = "ERROR " + error.stack);`, resolveDir: fixtures },
     bundle: true, write: false, platform: "browser", jsx: "automatic",
-    define: { "process.env.NODE_ENV": '"development"', "process.env": "{}" },
+    define: { "process.env.NODE_ENV": '"development"', "process.env": JSON.stringify({ NEXT_PUBLIC_SUPABASE_URL: "https://fixture.invalid", NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "fixture" }) },
     alias: { "next/link": boundary, "next/navigation": boundary,
       "@/data/supabase/client": boundary, "@/data/supabase/auth": boundary },
     plugins: [{ name: "fixture-identity", setup(build) {
@@ -143,7 +143,7 @@ describe("management dashboard refresh contracts", {
   check("a delayed legacy route response cannot overwrite fresh dashboard settings on return",
     ["oldRoutePending", "beforeOldRoute", "afterOldRoute"], [1, "Revision 3", "Revision 3"]);
   for (const role of ["admin", "hr", "department_supervisor", "employee", "super_admin"]) {
-    check(role + " retains Core readiness and legacy hydration on its landing route",
+    check(role + " retains landing readiness and complete hydration with the old database",
       role, [role, "ready", true, true, 1]);
   }
   check("mock management dashboard retains seeded content without backend requests",
@@ -198,4 +198,39 @@ it("real auth hook and AppShell enforce session verification with a local SDK do
 }, async () => {
   const assertions = await observe("auth-scenarios");
   assert.ok(Array.isArray(assertions) && assertions.length >= 20);
+});
+
+it("employee refresh group, route and session boundaries and confirmed writes stay independent", {
+  skip: chrome ? false : "A local Chromium executable is required",
+}, async () => {
+  const r = await observe("scenarios", "runEmployeeRefresh");
+  for (const ms of [40, 122, 200]) assert.deepEqual(r["focus" + ms], [1, ["focus"]]);
+  assert.deepEqual(r["poll-122"], [1, ["focus"]]);
+  assert.deepEqual(r.poll200, [1, ["poll"]]);
+  assert.deepEqual(r.initial, [1, ["initial"], false]);
+  assert.deepEqual(r.coldNavigation, [true, "Revision 2", ["/employee", "/my-tasks"]]);
+  assert.equal(r.hidden, 0);
+  assert.deepEqual(r.notifications, [true, false, 1]);
+  assert.deepEqual(r.recovery, [2, "Revision 1", "Revision 3"]);
+  for (const key of ["membership", "department", "role", "session", "route", "account"]) {
+    assert.deepEqual(r[key], [1, ["focus", "initial", "focus"], key === "account" ? "second-employee" : "employee", "Revision 3"], key);
+  }
+  assert.deepEqual(r.logout, [1, ["focus"], null, null]);
+  assert.deepEqual(r.token, [1, ["focus"], "employee", "Revision 2"]);
+  assert.deepEqual(r.lateWrite, ["replacement", false, 0]);
+  assert.equal(r.immediateWrite, "confirmed locally");
+  assert.deepEqual(r.beforeDrain, ["focus"]);
+  assert.deepEqual(r.afterDrain, [["focus", "mutation", "mutation"], "Revision 4"]);
+});
+
+it("a confirmed employee timer survives an older empty Core probe", {
+  skip: chrome ? false : "A local Chromium executable is required",
+}, async () => {
+  const r = await observe("scenarios", "runEmployeeTimerRace");
+  assert.deepEqual(r.initial, [false, "ready", 0]);
+  assert.equal(r.held, 1);
+  assert.deepEqual(r.confirmed, [[["running", null]], "in_progress"]);
+  assert.deepEqual(r.after, r.confirmed);
+  assert.deepEqual(r.states, [[1, "on_hold", 0, 1], [1, "in_progress", 1, 0], [1, "completed", 0, 0]]);
+  assert.equal(r.probes, 3); // Initial load, overlapping read, fresh follow-up.
 });

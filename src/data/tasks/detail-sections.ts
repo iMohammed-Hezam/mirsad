@@ -18,25 +18,25 @@ import type {
   TaskMessageMentionRow,
   TaskMessageRow,
   TaskNonCompletionReportRow,
-  TaskPauseEntryRow,
   TaskRoutingEventRow,
   TaskThreadReadRow,
-  TaskTimeEntryRow,
 } from "@/data/supabase/database";
 import {
   mapGoalRow,
   mapTaskApprovalEventRow,
   mapTaskMessageRows,
   mapTaskNonCompletionReportRow,
-  mapTaskPauseEntryRow,
   mapTaskRoutingEventRow,
   mapTaskThreadReadRow,
-  mapTaskTimeEntryRow,
 } from "@/data/supabase/mappers";
 import { SupabaseAdapterError } from "@/data/supabase/adapter";
+import { readTimerSummary, readVerifiedTimerHistory, type TimerSummary } from "./timer-history";
 import { taskReadIdentityKey, taskReadQueryKey } from "./query-keys";
 
+export type TaskTimerOverview = { summary: TimerSummary } | TaskExecutionDetail;
+
 export interface TaskExecutionDetail {
+  summary?: TimerSummary;
   timeEntries: TaskTimeEntry[];
   timePauses: TaskPauseEntry[];
 }
@@ -46,9 +46,12 @@ export interface TaskConversationDetail {
   threadReads: TaskThreadRead[];
 }
 
+type InitialTimerSummary = () => Promise<TimerSummary | undefined>;
+
 export interface TaskDetailSectionsRepository {
   getGoal(goalId: string): Promise<Goal | null>;
-  getExecution(taskId: string): Promise<TaskExecutionDetail>;
+  getExecution(taskId: string, current?: (subject: string) => boolean, initialSummary?: InitialTimerSummary): Promise<TaskExecutionDetail>;
+  getExecutionOverview?(taskId: string, current: (subject: string) => boolean): Promise<TaskTimerOverview>;
   getNonCompletionReports(taskId: string): Promise<TaskNonCompletionReport[]>;
   getApprovalEvents(taskId: string): Promise<TaskApprovalEvent[]>;
   getRoutingEvents(taskId: string): Promise<TaskRoutingEvent[]>;
@@ -89,29 +92,12 @@ export class SupabaseTaskDetailSectionsRepository implements TaskDetailSectionsR
     return response.data ? mapGoalRow(response.data as GoalRow) : null;
   }
 
-  async getExecution(taskId: string): Promise<TaskExecutionDetail> {
-    const [entriesResult, pausesResult] = await Promise.all([
-      this.client
-        .from("task_time_entries")
-        .select("*")
-        .eq("task_id", taskId)
-        .order("created_at", { ascending: true }),
-      this.client
-        .from("task_time_pauses")
-        .select("*")
-        .eq("task_id", taskId)
-        .order("created_at", { ascending: true }),
-    ]);
-    return {
-      timeEntries: rows(
-        "load-task-detail-time-entries",
-        entriesResult as QueryResult<TaskTimeEntryRow[]>,
-      ).map(mapTaskTimeEntryRow),
-      timePauses: rows(
-        "load-task-detail-time-pauses",
-        pausesResult as QueryResult<TaskPauseEntryRow[]>,
-      ).map(mapTaskPauseEntryRow),
-    };
+  getExecution(taskId: string, current: (subject: string) => boolean = () => true, initialSummary?: InitialTimerSummary) {
+    return readVerifiedTimerHistory(this.client, taskId, current, initialSummary);
+  }
+
+  async getExecutionOverview(taskId: string, current: (subject: string) => boolean) {
+    return { summary: await readTimerSummary(this.client, taskId, current) };
   }
 
   async getNonCompletionReports(taskId: string): Promise<TaskNonCompletionReport[]> {
@@ -266,6 +252,7 @@ implements TaskDetailSectionsRepository {
   private identity: TaskReadIdentity | null = null;
   private identityKey: string | null = null;
   private generation = 0;
+  private executionRevision = 0;
   private readonly inFlight = new Map<string, Promise<unknown>>();
 
   constructor(private readonly source: TaskDetailSectionsRepository) {}
@@ -300,8 +287,33 @@ implements TaskDetailSectionsRepository {
     return this.run("task-detail-goal", { goalId }, () => this.source.getGoal(goalId));
   }
 
+  invalidateExecution() {
+    this.executionRevision++;
+  }
+
+  private executionContext() {
+    const generation = this.generation;
+    const revision = this.executionRevision;
+    return {
+      revision,
+      current: (subject: string) => generation === this.generation &&
+        revision === this.executionRevision && subject === this.identity?.userId,
+    };
+  }
+
   getExecution(taskId: string): Promise<TaskExecutionDetail> {
-    return this.run("task-detail-execution", { taskId }, () => this.source.getExecution(taskId));
+    const { revision, current } = this.executionContext();
+    const initialSummary = this.source.getExecutionOverview
+      ? async () => (await this.getExecutionOverview(taskId)).summary
+      : undefined;
+    return this.run("task-detail-execution", { taskId, revision }, () =>
+      this.source.getExecution(taskId, current, initialSummary));
+  }
+
+  getExecutionOverview(taskId: string): Promise<TaskTimerOverview> {
+    const { revision, current } = this.executionContext();
+    return this.run("task-detail-execution", { taskId, revision, overview: true }, () =>
+      this.source.getExecutionOverview?.(taskId, current) ?? this.source.getExecution(taskId, current));
   }
 
   getNonCompletionReports(taskId: string): Promise<TaskNonCompletionReport[]> {

@@ -96,6 +96,8 @@ import {
 } from "./mappers";
 import {
   loadSupabaseSnapshot,
+  mapSnapshotRows,
+  type WorkspaceRows,
   type SupabaseDataSnapshot,
 } from "./snapshot";
 import {
@@ -606,8 +608,14 @@ export class SupabaseDataAdapter {
     return { ...profile, supportAccessActive: Boolean(supportResult.data) };
   }
 
-  async loadSnapshot(): Promise<SupabaseDataSnapshot> {
+  mapSupervisorWorkspace(rows: WorkspaceRows, user: User, applicationDate: string): SupabaseDataSnapshot {
+    return mapSnapshotRows(rows, user, dateAtLocalNoon(applicationDate), [], mapSupportAccessSession,
+      value => { this.onHoldDatabaseValue = value; });
+  }
+
+  async loadSnapshot(options: { completeSupervisor?: boolean } = {}): Promise<SupabaseDataSnapshot> {
     return loadSupabaseSnapshot({
+      ...options,
       client: this.client,
       getCurrentProfile: () => this.getCurrentProfile(),
       createAuthenticationError: () => new SupabaseAuthenticationError(),

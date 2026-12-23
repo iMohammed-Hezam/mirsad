@@ -21,9 +21,26 @@ export function signIn(role, id = role) {
 
 function session() {
   if (!fixture.user) return null;
-  const payload = btoa(JSON.stringify({ session_id: String(fixture.sessionNumber), iat: fixture.tokenRevision }));
+  const payload = btoa(JSON.stringify({ sub: fixture.user.id, session_id: String(fixture.sessionNumber), iat: fixture.tokenRevision }));
   return { user: { id: fixture.user.id }, access_token: "fixture." + payload + ".fixture" };
 }
+
+// This offline fixture represents an installation before the workspace RPC.
+// Keep its Legacy regression cases real and supply only the two HTTP boundaries.
+const nativeFetch = globalThis.fetch;
+globalThis.fetch = async (input, options) => {
+  const url = new URL(input, location.href);
+  if (url.origin !== "https://fixture.invalid") return nativeFetch(input, options);
+  const active = session();
+  if (!active || new Headers(options?.headers).get("authorization") !== "Bearer " + active.access_token) {
+    return Response.json({}, { status: 401 });
+  }
+  if (url.pathname === "/auth/v1/user") return Response.json(active.user);
+  if (url.pathname === "/rest/v1/rpc/read_supervisor_workspace") {
+    return Response.json({ code: "PGRST202" }, { status: 404 });
+  }
+  throw Error("Unexpected offline fetch");
+};
 
 export function notification(id, recipient = fixture.user.id) {
   return {
@@ -42,6 +59,7 @@ function responseFor(name, params) {
     slack_notification_events: {},
   };
   switch (name) {
+    case "can_manage_seasons": return false;
     case "is_goal_approver": return fixture.identityValid && fixture.user.isActive &&
       (Boolean(fixture.user.supportAccessActive) || (fixture.approvalsEnabled && fixture.selected));
     case "app_current_date": return day;
@@ -77,7 +95,7 @@ function responseFor(name, params) {
   }
 }
 
-const readRpcs = new Set(["app_current_date", "get_public_branding", "get_hr_performance_summary"]);
+const readRpcs = new Set(["can_manage_seasons", "app_current_date", "get_public_branding", "get_hr_performance_summary"]);
 const rest = new PostgrestClient("https://fixture.invalid/rest/v1", {
   fetch: async (input, options) => {
     const url = new URL(input);
@@ -110,6 +128,12 @@ const rest = new PostgrestClient("https://fixture.invalid/rest/v1", {
       total = rows.length;
       data = rows.slice(0, Math.min(283, Number(params.get("limit") ?? 1000)));
     }
+    const timerHistory = fixture.timerHistory?.[name];
+    if (timerHistory) {
+      const ids = url.searchParams.get("task_id")?.slice(4, -1).split(",");
+      data = timerHistory.filter(row => row.profile_id === fixture.user.id && (!ids || ids.includes(row.task_id)));
+      total = data.length;
+    }
     if (fixture.meetingNotices && name === "notifications") {
       data = [...data, ...fixture.meetingNotices];
     }
@@ -119,6 +143,9 @@ const rest = new PostgrestClient("https://fixture.invalid/rest/v1", {
       await gate.promise;
       if (gate.fail) return Response.json({ code: "57014", message: "Fixture cancellation" }, { status: 500 });
     }
+    if (timerHistory && url.searchParams.get("select") === "id") {
+      return new Response(data.length ? "id\n" + data[0].id : "\n");
+    }
     const headers = counted ? { "Content-Range": `0-${data.length - 1}/${total}` } : {};
     return Response.json(data, { headers });
   },
@@ -126,6 +153,10 @@ const rest = new PostgrestClient("https://fixture.invalid/rest/v1", {
 
 const client = Object.assign(rest, {
   auth: {
+    onAuthStateChange(callback) {
+      callback("INITIAL_SESSION", session());
+      return { data: { subscription: { unsubscribe() {} } } };
+    },
     getUser: async () => {
       fixture.requests.push({ name: "auth-user", params: new URLSearchParams() });
       return { data: { user: fixture.identityValid && fixture.user ? { id: fixture.user.id } : null }, error: null };

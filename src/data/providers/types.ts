@@ -82,6 +82,7 @@ export interface AppStatusContext {
 export type VerificationStatus = "pending" | "allowed" | "denied" | "error" | "unauthenticated";
 
 export interface SessionAccess {
+  generation?: number;
   status: VerificationStatus;
   user: User | null;
   retry: () => void;

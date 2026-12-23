@@ -167,7 +167,8 @@ test("targeted /tasks archive bypasses refreshSnapshot while legacy archive rema
   assert.match(archiveFlow, /mutateWithLocalReconciliation\([\s\S]*?archiveTask\(id\)[\s\S]*?reconcileTaskMutation/);
   assert.match(archiveFlow, /return mutate\(\(\) => requireAdapter\(\)\.archiveTask\(id\)\)/);
   assert.doesNotMatch(archiveFlow, /refreshSnapshot/);
-  assert.doesNotMatch(localMutationFlow, /refreshSnapshot/);
+  assert.match(localMutationFlow, /if \(employee && activeRefreshVisit\.current\?\.snapshotRead\) \{\s*void refreshSnapshot/);
+  assert.equal(localMutationFlow.match(/refreshSnapshot\(/g)?.length, 1);
 });
 
 test("/tasks performs post-success targeted reconciliation without a false archive error", () => {

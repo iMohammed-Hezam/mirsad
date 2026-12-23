@@ -78,6 +78,20 @@ function taskRow(
   };
 }
 
+test("Legacy task mapping preserves every field and assignee order when PostgREST strips nulls", () => {
+  for (const row of [
+    taskRow(1, { submitted_at: null, reviewed_at: null, reviewed_by: null }),
+    taskRow(4, { estimated_minutes: 0, notes: "", archived_at: now, deleted_at: now, approval_note: "" }),
+  ]) {
+    const sparse = { ...row };
+    for (const key of Object.keys(sparse) as (keyof TaskRow)[]) {
+      if (sparse[key] === null) Reflect.deleteProperty(sparse, key);
+    }
+    const assignees = ["second", "first"];
+    assert.deepEqual(mapTaskRow(sparse, assignees), mapTaskRow(row, assignees));
+  }
+});
+
 function assigneeRow(task: TaskRow, profileId = "employee-a"): TaskAssigneeRow {
   return {
     id: `assignment-${task.id}-${profileId}`,

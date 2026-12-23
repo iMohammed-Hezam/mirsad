@@ -113,7 +113,7 @@ export function mapProfileRow(
     avatarUrl: row.avatar_url ?? null,
     taskTimerEnabled: row.task_timer_enabled,
     crossDepartmentRoutingOverride: row.cross_department_routing_override ?? "inherit",
-    directRoutingDepartmentIds: row.direct_routing_department_ids ?? [],
+    directRoutingDepartmentIds: [...(row.direct_routing_department_ids ?? [])],
     isActive: row.is_active,
     lastLoginAt: row.last_login_at,
     createdAt: row.created_at,
@@ -227,8 +227,12 @@ export function mapTaskStatusToDatabase(
   return status === "on_hold" ? onHoldValue : status;
 }
 
+type NullableTaskColumn = {
+  [K in keyof TaskRow]: null extends TaskRow[K] ? K : never;
+}[keyof TaskRow];
+
 export function mapTaskRow(
-  row: TaskRow,
+  row: Omit<TaskRow, NullableTaskColumn> & Partial<Pick<TaskRow, NullableTaskColumn>>,
   assigneeIds: readonly string[] = [],
 ): Task {
   return {
@@ -253,7 +257,7 @@ export function mapTaskRow(
     progress: row.progress ?? (row.status === "completed" ? 100 : 0),
     detailTaskCount: row.detail_task_count ?? 0,
     completedDetailTaskCount: row.completed_detail_task_count ?? 0,
-    goalId: row.goal_id,
+    goalId: row.goal_id ?? null,
     assigneeIds: [...new Set(assigneeIds)],
     priority: row.priority,
     status: mapDatabaseTaskStatus(row.status),
@@ -262,11 +266,11 @@ export function mapTaskRow(
     reviewedAt: row.reviewed_at ?? row.created_at,
     reviewedBy: row.reviewed_by ?? row.created_by,
     approvalNote: row.approval_note ?? null,
-    completedAt: row.completed_at,
+    completedAt: row.completed_at ?? null,
     timerEnabled: row.timer_enabled,
-    estimatedMinutes: row.estimated_minutes,
+    estimatedMinutes: row.estimated_minutes ?? null,
     delayDays: row.completion_delay_days,
-    archivedAt: row.archived_at,
+    archivedAt: row.archived_at ?? null,
     deletedAt: row.deleted_at ?? null,
     createdBy: row.created_by,
     createdAt: row.created_at,
