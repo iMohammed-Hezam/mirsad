@@ -47,6 +47,7 @@ import {
   type TaskListSortField,
 } from "@/data/tasks";
 import { useData } from "@/data/providers/data-provider";
+import { useDashboardCoreState } from "@/data/providers/dashboard-core-state";
 import { useTaskListActions } from "@/data/providers/task-list-actions";
 import {
   useTaskDetailActions,
@@ -490,6 +491,7 @@ function buildTaskColumns(
   goals: ReturnType<typeof useData>["goals"],
   options: {
     serverManaged?: boolean;
+    distinguishHiddenAssignee?: boolean;
     onArchived?: (taskId: string) => void;
     onChanged?: () => void;
   } = {},
@@ -520,7 +522,11 @@ function buildTaskColumns(
         ? <div className="text-xs"><p className="font-bold text-[#123F5D]">{requesting} ← {executing}</p><p className="mt-1 text-[10px] text-slate-400">طالب ← منفذ</p></div>
         : requesting;
     } },
-    { accessorKey: "assigneeIds", header: "المسؤولون", enableSorting: !options.serverManaged, cell: ({ row }) => <div className="max-w-48 text-xs">{row.original.assigneeIds.map((id) => users.find((user) => user.id === id)?.fullName).filter(Boolean).join("، ") || "غير مسندة"}</div> },
+    { accessorKey: "assigneeIds", header: "المسؤولون", enableSorting: !options.serverManaged, cell: ({ row }) => {
+      const names = row.original.assigneeIds.map(id =>
+        users.find(user => user.id === id)?.fullName ?? (options.distinguishHiddenAssignee ? "اسم المسؤول غير متاح" : null));
+      return <div className="max-w-48 text-xs">{names.filter(Boolean).join("، ") || "غير مسندة"}</div>;
+    } },
     { accessorKey: "priority", header: "الأولوية", cell: ({ row }) => <Badge variant={priorityVariant(row.original.priority)}>{TASK_PRIORITY_LABELS[row.original.priority]}</Badge> },
     { accessorKey: "status", header: "الحالة", cell: ({ row }) => row.original.approvalStatus === "pending" ? <TaskApprovalBadge status={row.original.approvalStatus} /> : <StatusBadge status={TASK_STATUS_LABELS[row.original.status]} /> },
     { accessorKey: "dueDate", header: "الاستحقاق", cell: ({ row }) => <div><p>{formatArabicDate(row.original.dueDate, "d MMM yyyy")}</p>{row.original.delayDays > 0 ? <p className="mt-1 text-[10px] font-bold text-[#D64545]">تأخير {row.original.delayDays} يوم</p> : null}</div> },
@@ -696,6 +702,12 @@ function DebouncedTaskSearch({
 }
 
 export function AllTasksPage() {
+  const { supervisorList } = useDashboardCoreState();
+  return <TaskListContent key={supervisorList?.key ?? "standard"} />;
+}
+
+function TaskListContent() {
+  const { supervisorList } = useDashboardCoreState();
   const { currentUser, departments, users } = useData();
   const pathname = usePathname();
   const router = useRouter();
@@ -755,10 +767,11 @@ export function AllTasksPage() {
   const columns = useMemo(
     () => buildTaskColumns(departments, users, [], {
       serverManaged: true,
+      distinguishHiddenAssignee: Boolean(supervisorList),
       onArchived: taskList.reconcileArchived,
       onChanged: taskList.reconcile,
     }),
-    [departments, taskList.reconcile, taskList.reconcileArchived, users],
+    [departments, supervisorList, taskList.reconcile, taskList.reconcileArchived, users],
   );
   const currentYear = new Date().getFullYear();
   const years = Array.from(
@@ -777,6 +790,11 @@ export function AllTasksPage() {
     ? []
     : [{ id: routeState.sortField, desc: routeState.sortDirection === "desc" }];
   const pageItems = taskList.data?.items ?? [];
+  if (supervisorList && !supervisorList.ready) {
+    return <Card><CardContent className="py-6"><p role="status">{supervisorList.error ?? "جارٍ تحميل مراجع قائمة المهام…"}</p>
+      {supervisorList.error && <Button variant="outline" size="sm" onClick={supervisorList.retry}>إعادة المحاولة</Button>}
+    </CardContent></Card>;
+  }
 
   function updateSorting(next: SortingState) {
     const first = next[0];

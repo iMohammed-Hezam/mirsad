@@ -1,5 +1,6 @@
 "use client";
 
+import { useSupervisorTaskList } from "./use-supervisor-task-list";
 import { useSupervisorWorkspace } from "./use-supervisor-workspace";
 import { WorkspaceRestorationScreen } from "@/features/auth/workspace-restoration";
 import { supabaseSessionKey } from "@/lib/auth-session";
@@ -712,6 +713,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     setReadOwner({ sessionKey, authScope, generation: readOwner.generation + 1 });
   }
   const supervisorForm = isSupervisorFormRoute(authUserRole, pathname);
+  const supervisorList = authUserRole === "department_supervisor" && pathname === "/tasks";
   const hasWorkspaceOwner = authUserRole === "department_supervisor" || authUserRole === "employee";
   const workspaceSession = hasWorkspaceOwner ? sessionKey : null;
   const workspaceScope = hasWorkspaceOwner && auth.session?.user.id === authUserId
@@ -829,6 +831,10 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   const adapter = adapterResult.adapter;
 
 
+  const listKey = supervisorList && verifiedSupervisor && auth.user?.departmentId &&
+    auth.user.departmentIds.includes(auth.user.departmentId) ? String(readOwner.generation) : null;
+  const list = useSupervisorTaskList(adapterResult.client, listKey, auth.user, auth.session,
+    () => auth.refreshProfile({ background: true }));
   const approvalScope = !signingOut && !auth.isLoading && auth.session?.user.id === authUserId &&
     canAccessRoute(auth.user, "/goal-approvals")
     ? JSON.stringify([authScope, auth.user?.verifiedSupport?.id]) : null;
@@ -1293,7 +1299,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       return;
     }
 
-    if (supervisorForm || supervisorLanding) return;
+    if (supervisorForm || supervisorLanding || supervisorList) return;
     const timer = window.setTimeout(() => {
       void loadDashboardCore(authUser);
     }, 0);
@@ -1302,7 +1308,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       publishedCoreSequence.current = null;
       dashboardCoreSequence.current += 1;
     };
-  }, [authUserId, authUserRole, loadDashboardCore, supervisorForm, supervisorLanding]);
+  }, [authUserId, authUserRole, loadDashboardCore, supervisorForm, supervisorLanding, supervisorList]);
 
   const managementFollowUp = useRef<(() => Promise<void>) | null>(null);
   useLayoutEffect(() => {
@@ -1343,7 +1349,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
 
   const workspaceCoreMatches = !hasWorkspaceOwner ||
     Boolean(workspaceOwner && workspaceOwner === dashboardCoreLoad.workspaceOwner);
-  const coreMatchesVisit = !supervisorLanding && !verifyingReturn && workspaceCoreMatches && (!managementContext || (
+  const coreMatchesVisit = !supervisorList && !supervisorLanding && !verifyingReturn && workspaceCoreMatches && (!managementContext || (
     dashboardCoreLoad.managementContext?.owner === managementContext.owner &&
     (!managementLanding || dashboardCoreLoad.managementContext === managementContext)
   ));
@@ -1360,13 +1366,13 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   const currentUser = useMemo(() => {
     if (!auth.user) return null;
     // A previous full snapshot can predate an auth profile's role or primary-department change.
-    if (supervisorForm || pathname === "/meeting-outputs" || pathname === "/seasons") return auth.user;
+    if (supervisorForm || supervisorList || pathname === "/meeting-outputs" || pathname === "/seasons") return auth.user;
     return (
       currentSnapshot?.currentUser ??
       currentSnapshot?.users.find((user) => user.id === auth.user?.id && user.isActive) ??
       auth.user
     );
-  }, [auth.user, currentSnapshot, pathname, supervisorForm]);
+  }, [auth.user, currentSnapshot, pathname, supervisorForm, supervisorList]);
 
   const coordinatesRefresh = authUserRole === "management" || hasWorkspaceOwner;
   const employee = authUserRole === "employee";
@@ -1651,6 +1657,10 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
         fallbackSettings,
         publicBranding,
       );
+  const directory = supervisorList ? list.directory : undefined;
+  const referenceUsers = supervisorList ? directory?.users ?? [] : source.users;
+  const referenceDepartments = supervisorList ? directory?.departments ?? [] : source.departments;
+  const referenceSettings = directory?.settings ?? source.settings;
   const activeSupportSession = currentUser?.role === "super_admin"
     && auth.user?.supportAccessActive ? source.supportAccessSessions
         .filter(
@@ -1663,8 +1673,8 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
         .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0] ?? null
     : null;
 
-  const currentUserCanApproveGoals = canApproveGoals(currentUser, source.settings);
-  const allGoals = filterAccessibleGoalsWithApproval(currentUser, source.goals, source.settings).filter(
+  const currentUserCanApproveGoals = canApproveGoals(currentUser, referenceSettings);
+  const allGoals = filterAccessibleGoalsWithApproval(currentUser, source.goals, referenceSettings).filter(
     (goal) => goal.deletedAt === null,
   );
   const allTasks = filterAccessibleTasks(currentUser, source.tasks).filter(
@@ -1679,15 +1689,15 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   );
   const allDepartments = (
     currentUserCanApproveGoals
-      ? source.departments
+      ? referenceDepartments
       : currentUser?.role === "department_supervisor"
-      ? source.departments.filter(
+      ? referenceDepartments.filter(
           (department) =>
             department.isActive ||
             department.id === currentUser.departmentId ||
-            assignedTaskDepartmentIds.has(department.id),
+            (directory?.assignedDepartments ?? assignedTaskDepartmentIds).has(department.id),
         )
-      : filterAccessibleDepartments(currentUser, source.departments)
+      : filterAccessibleDepartments(currentUser, referenceDepartments)
   ).sort((a, b) => a.displayOrder - b.displayOrder);
   const accessibleTaskIds = new Set(allTasks.map((task) => task.id));
   const canReadAllTaskExecution = (taskId: string) => {
@@ -1718,10 +1728,15 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       accessibleTaskIds.has(report.taskId) &&
       (canReadAllTaskExecution(report.taskId) || report.profileId === currentUser?.id),
   );
-  const taskActivityEvents = source.taskActivityEvents.filter(
+  const reminderEvents = list.events ?? [];
+  const reminderIds = new Set(reminderEvents.map(event => event.id));
+  const activitySource = supervisorList && reminderEvents.length
+    ? [...reminderEvents, ...source.taskActivityEvents.filter(event => !reminderIds.has(event.id))]
+    : source.taskActivityEvents;
+  const taskActivityEvents = activitySource.filter(
     (event) =>
-      accessibleTaskIds.has(event.taskId) &&
-      (canReadAllTaskExecution(event.taskId) ||
+      (directory?.scopedIds ?? accessibleTaskIds).has(event.taskId) &&
+      ((directory ? directory.primaryTasks.has(event.taskId) : canReadAllTaskExecution(event.taskId)) ||
         event.actorId === currentUser?.id ||
         event.subjectProfileId === currentUser?.id ||
         event.eventType === "reopened" ||
@@ -1758,31 +1773,31 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     })
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const unreadNotificationCount = notifications.filter((notification) => !notification.readAt).length;
-  const relatedTaskUserIds = getTaskRelatedUserIds(allTasks);
+  const relatedTaskUserIds = directory?.related ?? getTaskRelatedUserIds(allTasks);
   const relatedGoalApprovalUserIds = new Set([
     ...goalApprovalEvents.map((event) => event.actorId),
     ...notifications.flatMap((notification) => notification.actorId ? [notification.actorId] : []),
   ]);
   const allUsers = currentUserCanApproveGoals
-    ? source.users
+    ? referenceUsers
     : currentUser?.role === "employee"
-      ? source.users.filter(
+      ? referenceUsers.filter(
           (user) => user.id === currentUser.id || relatedTaskUserIds.has(user.id) || relatedGoalApprovalUserIds.has(user.id),
         )
       : currentUser?.role === "department_supervisor"
-        ? source.users.filter((user) =>
+        ? referenceUsers.filter((user) =>
             relatedTaskUserIds.has(user.id) ||
             relatedGoalApprovalUserIds.has(user.id) ||
             filterAccessibleUsers(
               currentUser,
               [user],
-              source.settings.supervisorAssigneeVisibility,
+              referenceSettings.supervisorAssigneeVisibility,
             ).length > 0,
           )
         : filterAccessibleUsers(
             currentUser,
-            source.users,
-            source.settings.supervisorAssigneeVisibility,
+            referenceUsers,
+            referenceSettings.supervisorAssigneeVisibility,
           );
   const users = allUsers;
   const departments = allDepartments;
@@ -2036,6 +2051,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       since,
     );
     if (!stillCurrent()) return [];
+    if (supervisorList) list.addEvents(events, e => scopedTaskIds.includes(e.taskId));
     setDashboardCore((current) =>
       current && stillCurrent()
         ? replaceRecentTaskReminderEventsForTasks(
@@ -2647,6 +2663,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
       setOperationError(null);
       const events = await requireAdapter().sendTaskReminder(taskId, message);
       if (hasWorkspaceOwner && workspaceOwner !== activeWorkspaceOwner.current) return events;
+      if (supervisorList) list.addEvents(events, e => events.some(sent => sent.id === e.id));
       setDashboardCore((current) => current ? {
         ...current,
         taskActivityEvents: [
@@ -2878,6 +2895,10 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
   const dashboardCoreState = useMemo<DashboardCoreState>(() => ({
     enabled: Boolean(authUserRole && isDashboardCoreRole(authUserRole)),
     supervisorFormScope,
+    supervisorList: supervisorList ? {
+      key: list.key, ready: Boolean(list.directory), error: list.error,
+      check: list.check, retry: listKey ? list.retry : auth.retryVerification,
+    } : undefined,
     hasFormWorkspace,
     checkingSupervisorWorkspace: verifyingReturn,
     status: supervisorLanding ? supervisorWorkspace.status : dashboardCoreLoad.status === "ready" && !coreMatchesVisit ? "pending" : dashboardCoreLoad.status,
@@ -2897,7 +2918,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     managementLanding,
     retryDashboardCore,
     retryDashboardSecondary,
-    supervisorFormScope,
+    supervisorFormScope, supervisorList, listKey, list.key, list.directory, list.error, list.check, list.retry, auth.retryVerification,
     hasFormWorkspace,
   ]);
   const isLoading = loadingState.initialLoading;
@@ -2942,7 +2963,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     allDepartments,
     allGoals,
     allTasks,
-    settings: source.settings,
+    settings: referenceSettings,
     activeSupportSession,
     supportAccessSessions: currentUser?.role === "super_admin" ? source.supportAccessSessions : [],
     login,

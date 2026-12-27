@@ -765,7 +765,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
                 <Database className="h-5 w-5" />
               </span>
               <h1 className="mt-4 text-lg font-black text-[#123F5D]">
-                {contentGate.source === "dashboard-core"
+                {contentGate.source === "supervisor-list" ? "تعذّر التحقق من صلاحية قائمة المهام" : contentGate.source === "dashboard-core"
                   ? "تعذر تحميل بيانات لوحة البداية"
                   : "تعذر تحميل بيانات مساحة العمل"}
               </h1>
@@ -775,7 +775,9 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
               <button
                 className="focus-ring mt-5 rounded-xl bg-[#123F5D] px-5 py-2.5 text-xs font-black text-white hover:bg-[#0d334d]"
                 onClick={() => {
-                  if (contentGate.source === "dashboard-core") {
+                  if (contentGate.source === "supervisor-list") {
+                    dashboardCoreState.supervisorList?.retry();
+                  } else if (contentGate.source === "dashboard-core") {
                     dashboardCoreState.retry();
                   } else {
                     window.location.reload();

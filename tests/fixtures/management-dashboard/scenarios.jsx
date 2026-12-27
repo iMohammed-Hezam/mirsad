@@ -469,7 +469,8 @@ async function overlap(clock, focusOffset) {
 async function observeReturnToTasksDuringVerification() {
   await reset();
   signIn("department_supervisor");
-  await render("/tasks");
+  // Seed a genuine Core on a route that still consumes it.
+  await render("/my-tasks");
   const priorSize = data.allTasks.length;
   const originalFetch = globalThis.fetch;
   let releaseRpc;
