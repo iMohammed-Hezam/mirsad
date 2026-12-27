@@ -47,6 +47,7 @@ import {
   type TaskListSortField,
 } from "@/data/tasks";
 import { useData } from "@/data/providers/data-provider";
+import { useDashboardCoreState } from "@/data/providers/dashboard-core-state";
 import { useTaskListActions } from "@/data/providers/task-list-actions";
 import {
   useTaskDetailActions,
@@ -101,6 +102,8 @@ import {
   useTargetedTaskDetail,
   type TaskDetailSectionStatus,
 } from "@/features/tasks/use-targeted-task-detail";
+import { useGoalApprovalDecision } from "@/data/providers/goal-approval-access";
+import type { useSupervisorFormResources } from "./use-supervisor-form-resources";
 import { useTargetedNewTaskReferences } from "@/features/tasks/use-targeted-new-task-references";
 import {
   formatTrackedDuration,
@@ -255,12 +258,14 @@ function TaskActivityTimeline({
 }
 
 function TaskExecutionSummary({
+  summary,
   task,
   events,
   loadState,
   timeEntries,
   timePauses,
 }: {
+  summary?: import("@/data/tasks/timer-history").TimerSummary;
   task: Task;
   events: TaskActivityEvent[];
   loadState: TaskActivityLoadState;
@@ -281,6 +286,7 @@ function TaskExecutionSummary({
       taskPauses,
       taskEvents,
       now,
+      summary,
     ),
   }));
   const hasLiveTimer = executions.some(({ snapshot }) => snapshot.state === "working_now");
@@ -485,6 +491,7 @@ function buildTaskColumns(
   goals: ReturnType<typeof useData>["goals"],
   options: {
     serverManaged?: boolean;
+    distinguishHiddenAssignee?: boolean;
     onArchived?: (taskId: string) => void;
     onChanged?: () => void;
   } = {},
@@ -515,7 +522,11 @@ function buildTaskColumns(
         ? <div className="text-xs"><p className="font-bold text-[#123F5D]">{requesting} ← {executing}</p><p className="mt-1 text-[10px] text-slate-400">طالب ← منفذ</p></div>
         : requesting;
     } },
-    { accessorKey: "assigneeIds", header: "المسؤولون", enableSorting: !options.serverManaged, cell: ({ row }) => <div className="max-w-48 text-xs">{row.original.assigneeIds.map((id) => users.find((user) => user.id === id)?.fullName).filter(Boolean).join("، ") || "غير مسندة"}</div> },
+    { accessorKey: "assigneeIds", header: "المسؤولون", enableSorting: !options.serverManaged, cell: ({ row }) => {
+      const names = row.original.assigneeIds.map(id =>
+        users.find(user => user.id === id)?.fullName ?? (options.distinguishHiddenAssignee ? "اسم المسؤول غير متاح" : null));
+      return <div className="max-w-48 text-xs">{names.filter(Boolean).join("، ") || "غير مسندة"}</div>;
+    } },
     { accessorKey: "priority", header: "الأولوية", cell: ({ row }) => <Badge variant={priorityVariant(row.original.priority)}>{TASK_PRIORITY_LABELS[row.original.priority]}</Badge> },
     { accessorKey: "status", header: "الحالة", cell: ({ row }) => row.original.approvalStatus === "pending" ? <TaskApprovalBadge status={row.original.approvalStatus} /> : <StatusBadge status={TASK_STATUS_LABELS[row.original.status]} /> },
     { accessorKey: "dueDate", header: "الاستحقاق", cell: ({ row }) => <div><p>{formatArabicDate(row.original.dueDate, "d MMM yyyy")}</p>{row.original.delayDays > 0 ? <p className="mt-1 text-[10px] font-bold text-[#D64545]">تأخير {row.original.delayDays} يوم</p> : null}</div> },
@@ -691,6 +702,12 @@ function DebouncedTaskSearch({
 }
 
 export function AllTasksPage() {
+  const { supervisorList } = useDashboardCoreState();
+  return <TaskListContent key={supervisorList?.key ?? "standard"} />;
+}
+
+function TaskListContent() {
+  const { supervisorList } = useDashboardCoreState();
   const { currentUser, departments, users } = useData();
   const pathname = usePathname();
   const router = useRouter();
@@ -750,10 +767,11 @@ export function AllTasksPage() {
   const columns = useMemo(
     () => buildTaskColumns(departments, users, [], {
       serverManaged: true,
+      distinguishHiddenAssignee: Boolean(supervisorList),
       onArchived: taskList.reconcileArchived,
       onChanged: taskList.reconcile,
     }),
-    [departments, taskList.reconcile, taskList.reconcileArchived, users],
+    [departments, supervisorList, taskList.reconcile, taskList.reconcileArchived, users],
   );
   const currentYear = new Date().getFullYear();
   const years = Array.from(
@@ -772,6 +790,11 @@ export function AllTasksPage() {
     ? []
     : [{ id: routeState.sortField, desc: routeState.sortDirection === "desc" }];
   const pageItems = taskList.data?.items ?? [];
+  if (supervisorList && !supervisorList.ready) {
+    return <Card><CardContent className="py-6"><p role="status">{supervisorList.error ?? "جارٍ تحميل مراجع قائمة المهام…"}</p>
+      {supervisorList.error && <Button variant="outline" size="sm" onClick={supervisorList.retry}>إعادة المحاولة</Button>}
+    </CardContent></Card>;
+  }
 
   function updateSorting(next: SortingState) {
     const first = next[0];
@@ -1126,23 +1149,26 @@ function TaskDelegationPanel({
 }
 
 export function TaskFormPage({
+  supervisorForm,
   taskId,
   targetedTask,
 }: {
   taskId?: string;
   targetedTask?: Task;
+  supervisorForm?: ReturnType<typeof useSupervisorFormResources>;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const {
     currentUser,
     departments: workspaceDepartments,
-    settings,
+    settings: workspaceSettings,
     createTask,
     updateTask,
     submitCrossDepartmentTask,
     activateReturnedTask,
   } = useData();
+  const settings = supervisorForm?.data?.settings ?? workspaceSettings;
   const existing = taskId ? targetedTask : undefined;
   const targetedNewTask = !taskId;
   const targetedEditTask = Boolean(taskId && existing);
@@ -1190,7 +1216,7 @@ export function TaskFormPage({
   const employeeAssigneeId = watch("employeeAssigneeId");
   const executingDepartmentId = watch("executingDepartmentId");
   const directRoutingAllowed = Boolean(
-    currentUser &&
+    !supervisorForm?.loading && !supervisorForm?.error && currentUser &&
       executingDepartmentId &&
       canSupervisorRouteDirectly(settings, currentUser, executingDepartmentId),
   );
@@ -1213,7 +1239,14 @@ export function TaskFormPage({
     currentUser?.role === "department_supervisor" && (!isEdit || returnedForInternalSetup),
   );
 
-  const departments = targetedReferences.departments.data ?? workspaceDepartments;
+  const approvalDecision = useGoalApprovalDecision();
+  const resources = supervisorForm?.data;
+  const departments = resources ? resources.departments.filter(department => department.isActive ||
+    department.id === currentUser?.departmentId || resources.assignedDepartmentIds.has(department.id) ||
+    approvalDecision.status === "allowed") : targetedReferences.departments.data ?? workspaceDepartments;
+  const needsApprovalForDepartment = Boolean(resources && existing && resources.departments.some(department =>
+    department.id === existing.departmentId && !department.isActive && department.id !== currentUser?.departmentId &&
+    !resources.assignedDepartmentIds.has(department.id)));
   const goals = targetedReferences.goals.data ?? [];
   const preservedAssigneeIds = useMemo(
     () => existing?.assigneeIds ?? [],
@@ -1280,7 +1313,17 @@ export function TaskFormPage({
       executingDepartmentId &&
       targetedReferences.targetDepartmentUsers.status !== "loaded",
   );
+  const departmentUnavailable = Boolean(supervisorForm && !supervisorForm.loading && !supervisorForm.error &&
+    !departments.some(department => department.id === departmentId && (department.isActive || department.id === existing?.departmentId)));
+  const selectedGoal = watch("goalId");
+  const supervisorReferencesPending = Boolean(supervisorForm && (
+    supervisorForm.loading || supervisorForm.error || (needsApprovalForDepartment &&
+      (approvalDecision.status === "pending" || approvalDecision.status === "error")) || targetedReferences.assignees.status !== "loaded" ||
+    targetedReferences.goals.status !== "loaded" ||
+    (selectedGoal && selectedGoal !== existing?.goalId && !departmentGoals.some(goal => goal.id === selectedGoal))
+  ));
   const targetedSubmitBlocked = Boolean(
+    departmentUnavailable || supervisorReferencesPending ||
     targetedBootstrapError ||
       targetDepartmentReferencesBlocking ||
       targetedDepartmentsPending ||
@@ -1326,10 +1369,11 @@ export function TaskFormPage({
   }, [assignableUsers, assigneeIds, guidedAssignment, preservedAssigneeIds, setValue]);
 
   useEffect(() => {
+    if (supervisorForm && (supervisorForm.loading || supervisorForm.error || targetedReferences.assignees.status !== "loaded")) return;
     if ((!settings.taskTimerEnabled || !hasTimerEligibleAssignee) && timerEnabled) {
       setValue("timerEnabled", false, { shouldDirty: true, shouldValidate: true });
     }
-  }, [hasTimerEligibleAssignee, setValue, settings.taskTimerEnabled, timerEnabled]);
+  }, [hasTimerEligibleAssignee, setValue, settings.taskTimerEnabled, supervisorForm, targetedReferences.assignees.status, timerEnabled]);
 
   if (taskId && !existing) return <MissingTask />;
   if (existing && !canEditExistingTask) {
@@ -1428,7 +1472,7 @@ export function TaskFormPage({
     setValue("assigneeIds", next, { shouldValidate: true, shouldDirty: true });
   }
 
-  if (targetedTaskForm && (targetedDepartmentsPending || targetedAssigneesPending)) {
+  if (!supervisorForm && targetedTaskForm && (targetedDepartmentsPending || targetedAssigneesPending)) {
     return (
       <Card>
         <CardContent className="py-16 text-center text-sm text-slate-500">
@@ -1438,7 +1482,7 @@ export function TaskFormPage({
     );
   }
 
-  if (targetedBootstrapError) {
+  if (!supervisorForm && targetedBootstrapError) {
     return (
       <Card>
         <CardContent className="space-y-4 py-16 text-center text-sm text-slate-500">
@@ -1457,6 +1501,9 @@ export function TaskFormPage({
     );
   }
 
+  const formReferenceError = supervisorForm && (supervisorForm.error || targetedReferences.assignees.status === "error" ||
+    (needsApprovalForDepartment && approvalDecision.status === "error"));
+  const preparingForm = supervisorForm && (supervisorForm.loading || targetedDepartmentsPending || targetedAssigneesPending);
   return (
     <div>
       <Breadcrumb className="mb-4" homeHref="/dashboard" items={[{ label: "المهام", href: "/tasks" }, { label: isEdit ? "تعديل المهمة" : "إضافة مهمة" }]} />
@@ -1477,6 +1524,17 @@ export function TaskFormPage({
               <FormField className="md:col-span-2" label="اسم المهمة" required error={errors.title?.message}>
                 <Input {...register("title")} invalid={Boolean(errors.title)} placeholder="مثال: مراجعة أداء الحملات الإعلانية" />
               </FormField>
+              {formReferenceError ? (
+                <div className="md:col-span-2">
+                  <Button type="button" onClick={() => {
+                    if (supervisorForm.error) supervisorForm.retry();
+                    if (needsApprovalForDepartment && approvalDecision.status === "error") approvalDecision.retry?.();
+                    if (targetedReferences.assignees.status === "error") targetedReferences.assignees.reload();
+                  }}>إعادة تحميل مراجع النموذج</Button>
+                </div>
+              ) : preparingForm ? (
+                <p role="status" className="md:col-span-2 text-sm text-slate-500">جارٍ تجهيز مراجع نموذج المهمة...</p>
+              ) : <>
               <FormField className="md:col-span-2" label="وصف أو ملاحظة" error={errors.notes?.message} hint="اختياري، استخدم جملة قصيرة توضّح المطلوب.">
                 <Textarea {...register("notes")} invalid={Boolean(errors.notes)} placeholder="تفاصيل موجزة تساعد المسؤول على التنفيذ..." />
               </FormField>
@@ -1487,9 +1545,10 @@ export function TaskFormPage({
                 <Input {...register("dueDate")} invalid={Boolean(errors.dueDate)} type="date" dir="ltr" />
               </FormField>
               <FormField label="القسم" required error={errors.departmentId?.message}>
-                <Select {...register("departmentId")} invalid={Boolean(errors.departmentId)} disabled={currentUser?.role === "department_supervisor"}>
+                <Select {...register("departmentId")} invalid={Boolean(errors.departmentId) || departmentUnavailable} disabled={currentUser?.role === "department_supervisor"}>
                   {departments.filter((department) => department.isActive || department.id === existing?.departmentId).map((department) => <option key={department.id} value={department.id}>{department.name}</option>)}
                 </Select>
+                {departmentUnavailable ? <p className="text-xs text-slate-500">القسم غير متاح لهذه المهمة.</p> : null}
                 {currentUser?.role === "department_supervisor" ? <input type="hidden" {...register("departmentId")} /> : null}
               </FormField>
               <FormField label="الهدف المرتبط" hint="اختياري — يمكن إنشاء مهمة مستقلة.">
@@ -1658,6 +1717,7 @@ export function TaskFormPage({
                   {assignableUsers.length === 0 && unresolvedCurrentAssigneeIds.length === 0 ? <p className="col-span-2 py-4 text-center text-xs text-slate-400">لا يوجد موظفون أو مشرفون نشطون ضمن نطاق الإسناد الحالي.</p> : null}
                 </div>
               </FormField> : null}
+              </>}
             </CardContent>
           </Card>
 
@@ -1705,7 +1765,9 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
   const task = detail.task;
   const parentTask = detail.parent.data;
   const childTasks = detail.children.data?.items ?? [];
-  const execution = detail.execution.data ?? {
+  const overview = detail.execution.data;
+  const execution = overview && "timeEntries" in overview ? overview : {
+    summary: overview?.summary,
     timeEntries: [],
     timePauses: [],
   };
@@ -1900,7 +1962,9 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
           {!awaitingApproval && !awaitingRouting ? <Card>
             <CardHeader className="flex-row items-center justify-between"><div><CardTitle>حالة المهمة</CardTitle><p className="mt-1 text-xs text-slate-500">لا تحتاج المهمة إلى اعتماد بعد الإنجاز.</p></div><StatusBadge status={TASK_STATUS_LABELS[task.status]} /></CardHeader>
             <CardContent>
-              {canExecuteDirectly ? (
+              {canExecuteDirectly && detail.execution.status !== "loaded" ? (
+                <TaskDetailSectionNotice status={detail.execution.status} label="حالة المؤقت" onRetry={detail.execution.reload} />
+              ) : canExecuteDirectly ? (
                 <EmployeeTaskStatusActions
                   task={task}
                   targetedExecution={execution}
@@ -1918,11 +1982,11 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
               ) : editable ? (
                 <div className="grid gap-2 sm:grid-cols-3">
                   {(Object.keys(TASK_STATUS_LABELS) as TaskStatus[]).filter((status) => status !== "overdue" && status !== "not_completed").map((status) => (
-                    <button key={status} className={`focus-ring rounded-xl border px-3 py-3 text-xs font-bold transition ${task.status === status ? "border-[#2F80ED] bg-[#EAF3FF] text-[#1B64B8]" : "border-slate-200 text-slate-500 hover:bg-slate-50"}`} onClick={() => void changeStatus(status)} type="button">{TASK_STATUS_LABELS[status]}</button>
+                    <button key={status} className={`focus-ring rounded-xl border px-3 py-3 text-xs font-bold transition ${task.status === status ? "border-[#2F80ED] bg-[#EAF3FF] text-[#1B64B8]" : "border-slate-200 text-slate-500 hover:bg-slate-50"}`} disabled={detail.execution.status !== "loaded"} onClick={() => void changeStatus(status)} type="button">{TASK_STATUS_LABELS[status]}</button>
                   ))}
                 </div>
               ) : <p className="text-sm text-slate-500">يمكنك عرض الحالة فقط وفق صلاحية حسابك.</p>}
-              {["completed", "not_completed"].includes(task.status) && editable ? <Button className="mt-4" variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await detailActions.toggleTaskCompletion(task); detail.core.reload(); detail.execution.reload(); setActivityReloadKey((value) => value + 1); toast.success("أعيدت المهمة إلى قيد التنفيذ وبقي سجل الإغلاق محفوظًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
+              {["completed", "not_completed"].includes(task.status) && editable ? <Button className="mt-4" disabled={detail.execution.status !== "loaded"} variant="warning" leadingIcon={<RotateCcw className="h-4 w-4" />} onClick={async () => { try { await detailActions.toggleTaskCompletion(task); detail.core.reload(); detail.execution.reload(); setActivityReloadKey((value) => value + 1); toast.success("أعيدت المهمة إلى قيد التنفيذ وبقي سجل الإغلاق محفوظًا"); } catch (error) { toast.error(error instanceof Error ? error.message : "تعذر تحديث المهمة"); } }}>إعادة إلى قيد التنفيذ</Button> : null}
             </CardContent>
           </Card> : null}
 
@@ -1938,10 +2002,13 @@ export function TaskDetailsPage({ taskId }: { taskId: string }) {
             )
           ) : null}
           {!awaitingApproval && !awaitingRouting && canViewExecutionSummary ? (
-            <TaskExecutionSummary
+            detail.execution.status === "error" && !canExecuteDirectly ? (
+              <TaskDetailSectionNotice status="error" label="بيانات المؤقت" onRetry={detail.execution.reload} />
+            ) : <TaskExecutionSummary
               task={task}
               events={taskEvents}
               loadState={executionLoadState}
+              summary={overview?.summary}
               timeEntries={execution.timeEntries}
               timePauses={execution.timePauses}
             />

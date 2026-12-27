@@ -761,6 +761,8 @@ export interface Database {
     };
     Views: Record<never, never>;
     Functions: {
+      read_task_timer_summary: { Args: { p_task_id: string }; Returns: Json };
+      read_task_timer_history: { Args: { p_task_id: string; p_kind: string; p_after_id?: string }; Returns: Json };
       is_goal_approver: { Args: { p_profile_id?: string }; Returns: boolean };
       app_current_date: { Args: Record<PropertyKey, never>; Returns: string };
       current_supervisor_assignee_visibility: {

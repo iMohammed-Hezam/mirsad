@@ -18,11 +18,15 @@ console.info = (label, ...args) => {
   const metric = JSON.parse(args[0]);
   if (metric.event === "start") starts.push(metric);
 };
-let root, data, core;
+let root, data, core, sampledWorkspaceSizes;
 function Probe() {
   const value = useData();
   const state = useDashboardCoreState();
-  useLayoutEffect(() => { data = value; core = state; }, [value, state]);
+  useLayoutEffect(() => {
+    data = value;
+    core = state;
+    sampledWorkspaceSizes?.push(value.allTasks.length);
+  }, [value, state]);
   return null;
 }
 
@@ -93,7 +97,8 @@ async function observeBootstrapAndRefresh() {
   const names = ["profiles", "profile_departments", "departments", "goals", "tasks",
     "task_assignees", "system_settings", "goal_approvers", "app_current_date"];
   observations.bootstrap = Object.fromEntries(names.map(name => [name, fixture.requests.filter(
-    request => request.name === name && !request.params.has("id") && !request.params.has("profile_id")
+    request => request.name === name && request.params.get("select") !== "seasons_enabled" &&
+      !request.params.has("id") && !request.params.has("profile_id")
   ).length]));
   // A full snapshot reads the unfiltered conversation history. The positive
   // legacy-route control below verifies the same marker in this run.
@@ -461,10 +466,81 @@ async function overlap(clock, focusOffset) {
   return clock.focus - clock.poll;
 }
 
+async function observeReturnToTasksDuringVerification() {
+  await reset();
+  signIn("department_supervisor");
+  // Seed a genuine Core on a route that still consumes it.
+  await render("/my-tasks");
+  const priorSize = data.allTasks.length;
+  const originalFetch = globalThis.fetch;
+  let releaseRpc;
+  const barrier = new Promise(resolve => { releaseRpc = resolve; });
+  globalThis.fetch = async (input, options) => {
+    if (String(input).endsWith("/rpc/read_supervisor_workspace")) await barrier;
+    return originalFetch(input, options);
+  };
+  try {
+    await render("/department");
+    const releaseTasks = hold(name => name === "tasks");
+    try {
+      sampledWorkspaceSizes = [];
+      await render("/tasks");
+      observations.pendingReturnToTasks = [priorSize > 0, sampledWorkspaceSizes.length > 0,
+        sampledWorkspaceSizes.every(count => count === 0)];
+    } finally {
+      sampledWorkspaceSizes = null;
+      await releaseTasks();
+    }
+  } finally {
+    releaseRpc();
+    globalThis.fetch = originalFetch;
+    await settle();
+  }
+}
+
+async function observeSupervisorDashboardRevalidation() {
+  await reset();
+  signIn("department_supervisor");
+  await render("/department");
+  const header = document.querySelector("[data-app-header]");
+  const previousFetch = globalThis.fetch;
+  let release, calls = 0;
+  const wait = new Promise(resolve => { release = resolve; });
+  globalThis.fetch = async (input, options) => {
+    if (!String(input).endsWith("/rpc/read_supervisor_workspace")) return previousFetch(input, options);
+    calls++;
+    await wait;
+    return Response.json({ code: "57014" }, { status: 500 });
+  };
+  try {
+    focus();
+    await settle();
+    focus();
+    await settle();
+    observations.workspacePending = [
+      !!header && header === document.querySelector("[data-app-header]"),
+      !!document.querySelector('aside a[href="/tasks"]'), ready(), data.isHydrated,
+      !!document.querySelector('button[aria-label="قائمة المستخدم"]'), document.title, calls,
+    ];
+    release();
+    await settle();
+    observations.workspaceFailed = [
+      header === document.querySelector("[data-app-header]"), core.status, ready(),
+      data.isHydrated, calls,
+    ];
+  } finally {
+    release();
+    globalThis.fetch = previousFetch;
+  }
+  await act(async () => { core.retry(); });
+  await settle();
+  observations.workspaceRetried = [ready(), data.isHydrated, core.status];
+}
+
 async function observeSupervisorPoll() {
   await reset();
   signIn("department_supervisor");
-  const clock = await renderWithPoll("/department");
+  const clock = await renderWithPoll("/department/execution");
   const before = starts.length;
   const reads = legacyReads();
   const release = hold(isLegacyMessages, true);
@@ -556,7 +632,7 @@ async function observeManagementBoundary(replaceSession) {
 async function observeMutationDuringScheduledRead() {
   await reset();
   signIn("department_supervisor");
-  await render("/department");
+  await render("/department/execution");
   const before = starts.length;
   const release = hold(isLegacyMessages);
   fixture.revision = 2;
@@ -580,7 +656,7 @@ async function observeMutationDuringScheduledRead() {
   return [hits, starts.slice(before).map(start => start.trigger), fresh, data.settings.systemName];
 }
 
-async function observeSnapshotBoundary(change, startPath = "/department", role = "department_supervisor") {
+async function observeSnapshotBoundary(change, startPath = "/department/execution", role = "department_supervisor") {
   await reset();
   signIn(role);
   await render(startPath);
@@ -602,12 +678,12 @@ async function observeSnapshotBoundary(change, startPath = "/department", role =
 async function observeSupervisorReturnFlight() {
   await reset();
   signIn("department_supervisor");
-  await render("/department");
+  await render("/department/execution");
   const releaseOld = hold(isLegacyMessages);
   focus();
   await settle();
+  await render("/calendar");
   await render("/department/execution");
-  await render("/department");
   const releaseNew = hold(isLegacyMessages);
   fixture.revision++;
   focus();
@@ -619,6 +695,218 @@ async function observeSupervisorReturnFlight() {
   const heldAfterOldFinished = fixture.hold.hits;
   await releaseNew();
   return [newHits, heldAfterOldFinished, data.settings.systemName];
+}
+
+// Use the real provider and adapter with deterministic transport barriers. Only
+// the write is doubled: it returns a confirmed task, as the employee RPC does.
+export async function runEmployeeRefresh() {
+  const result = {};
+  async function startEmployee() {
+    await reset();
+    signIn("employee");
+    await render("/employee");
+  }
+  for (const gap of [40, 122, 200]) {
+    await startEmployee();
+    const before = starts.length;
+    const release = hold(isLegacyMessages);
+    focus();
+    await act(() => new Promise(resolve => setTimeout(resolve, gap)));
+    focus();
+    focus();
+    await settle();
+    result["focus" + gap] = [fixture.hold.hits, starts.slice(before).map(s => s.trigger)];
+    await release();
+  }
+  for (const offset of [-122, 200]) {
+    await reset();
+    signIn("employee");
+    const clock = await renderWithPoll("/employee");
+    const before = starts.length;
+    const release = hold(isLegacyMessages);
+    await overlap(clock, offset);
+    result["poll" + offset] = [fixture.hold.hits, starts.slice(before).map(s => s.trigger)];
+    await release();
+  }
+
+  await reset();
+  signIn("employee");
+  let release = hold(isLegacyMessages);
+  await render("/employee");
+  focus();
+  await settle();
+  result.initial = [fixture.hold.hits, starts.map(s => s.trigger), data.isHydrated];
+  fixture.hold = null;
+  fixture.revision = 2;
+  await render("/my-tasks");
+  await release();
+  result.coldNavigation = [data.isHydrated, data.settings.systemName, starts.map(s => s.activeRoute)];
+
+  await startEmployee();
+  const before = starts.length;
+  Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  try {
+    focus();
+    await act(() => new Promise(resolve => setTimeout(resolve, 30100)));
+    result.hidden = starts.length - before;
+  } finally { delete document.visibilityState; }
+  release = hold(isLegacyMessages, true);
+  focus();
+  await settle();
+  const channel = [...fixture.channels][0];
+  channel.insert({ new: notification("private-update") });
+  channel.insert({ new: notification("other-user", "another-account") });
+  await settle();
+  result.notifications = [noticeIds().includes("private-update"), noticeIds().includes("other-user"), fixture.hold.hits];
+  await release();
+  const afterFailure = data.settings.systemName;
+  fixture.revision = 3;
+  focus();
+  await settle();
+  result.recovery = [starts.length - before, afterFailure, data.settings.systemName];
+
+  for (const boundary of ["route", "membership", "department", "role", "session", "account", "logout", "token"]) {
+    await startEmployee();
+    const start = starts.length;
+    release = hold(isLegacyMessages);
+    fixture.revision = 2;
+    focus();
+    await settle();
+    const hits = fixture.hold.hits;
+    fixture.hold = null;
+    fixture.revision = 3;
+    if (boundary === "route") await render("/tasks");
+    if (boundary === "membership") fixture.user = { ...fixture.user, departmentIds: ["department", "secondary"] };
+    if (boundary === "account") signIn("employee", "second-employee");
+    if (boundary === "department") fixture.user = { ...fixture.user, departmentId: "other", departmentIds: ["other"] };
+    if (boundary === "role") fixture.user = { ...fixture.user, role: "department_supervisor" };
+    if (boundary === "session") fixture.sessionNumber++;
+    if (boundary === "token") fixture.tokenRevision++;
+    if (boundary === "logout") fixture.user = null;
+    await render(fixture.user ? "/employee" : "/login");
+    focus();
+    await settle();
+    await release();
+    result[boundary] = [hits, starts.slice(start).map(s => s.trigger), data.currentUser?.id ?? null,
+      data.isHydrated ? data.settings.systemName : null];
+  }
+
+  await startEmployee();
+  const original = SupabaseDataAdapter.prototype.submitEmployeeTask;
+  const triggers = starts.length;
+  const confirmed = { ...data.allTasks[0], title: "confirmed locally" };
+  SupabaseDataAdapter.prototype.submitEmployeeTask = async () => confirmed;
+  try {
+    release = hold(isLegacyMessages, true);
+    focus();
+    await settle();
+    fixture.revision = 3;
+    await act(async () => {
+      await data.submitEmployeeTask({ departmentId: "department" });
+      await data.submitEmployeeTask({ departmentId: "department" });
+    });
+    result.immediateWrite = data.allTasks.find(task => task.id === confirmed.id)?.title;
+    focus();
+    await settle();
+    result.beforeDrain = starts.slice(triggers).map(s => s.trigger);
+    // Hold the trailing refresh too. A later committed write requires one
+    // further read; it cannot be covered by the already-started follow-up.
+    const releaseSecond = hold(isLegacyMessages);
+    await release();
+    await act(() => data.submitEmployeeTask({ departmentId: "department" }));
+    fixture.revision = 4;
+    await releaseSecond();
+    result.afterDrain = [starts.slice(triggers).map(s => s.trigger), data.settings.systemName];
+    await startEmployee();
+    let finishWrite;
+    SupabaseDataAdapter.prototype.submitEmployeeTask = () => new Promise(resolve => { finishWrite = resolve; });
+    const oldWrite = data.submitEmployeeTask({ departmentId: "department" });
+    signIn("employee", "replacement");
+    await render("/employee");
+    const beforeLate = starts.length;
+    finishWrite(confirmed);
+    await act(() => oldWrite);
+    result.lateWrite = [data.currentUser?.id, data.allTasks.some(task => task.title === confirmed.title), starts.length - beforeLate];
+  } finally { SupabaseDataAdapter.prototype.submitEmployeeTask = original; }
+  await act(() => root.unmount());
+  return result;
+}
+
+// Read barriers capture the old wire result before a confirmed local write.
+export async function runEmployeeTimerRace() {
+  await reset();
+  signIn("employee");
+  const stamp = "2026-07-14T08:00:00Z";
+  const tasks = Array.from({ length: 97 }, (_, i) => ({
+    id: "00000000-0000-4000-8000-" + String(i + 1).padStart(12, "0"),
+    title: "Timer task", department_id: "department", created_by: fixture.user.id,
+    status: "not_started", approval_status: "approved", planned_date: "2026-07-14",
+    due_date: "2099-12-31", archived_at: null, deleted_at: null, created_at: stamp,
+    updated_at: stamp, timer_enabled: true,
+  }));
+  fixture.large = { tasks, task_assignees: [
+    { id: taskId, task_id: taskId, profile_id: fixture.user.id, created_at: stamp },
+  ] };
+  fixture.timerHistory = { task_time_entries: [], task_time_pauses: [] };
+  const adapter = SupabaseDataAdapter.prototype;
+  const { startTaskTimer, pauseTaskTimer, setEmployeeTaskStatus } = adapter;
+  const history = fixture.timerHistory;
+  const dbEntry = (id, stoppedAt) => ({ id, task_id: taskId, profile_id: fixture.user.id,
+    started_at: stamp, stopped_at: stoppedAt, duration_seconds: stoppedAt ? 60 : 0, created_at: stamp });
+  const domainEntry = row => ({ id: row.id, taskId, profileId: row.profile_id, startedAt: stamp,
+    stoppedAt: row.stopped_at, durationSeconds: row.duration_seconds, createdAt: stamp });
+  try {
+    await render("/tasks");
+    const initial = [data.isHydrated, core.status, data.timeEntries.length];
+    const release = hold((name, params) => name === "task_time_entries" && params.get("select") === "id");
+    core.retry();
+    await settle();
+    const held = fixture.hold.hits;
+    adapter.startTaskTimer = async () => {
+      const row = dbEntry(history.task_time_entries.length ? "second" : "running", null);
+      history.task_time_entries.push(row);
+      history.task_time_pauses = history.task_time_pauses.map(p => ({ ...p, ended_at: stamp }));
+      tasks[0].status = "in_progress";
+      return domainEntry(row);
+    };
+    adapter.pauseTaskTimer = async () => {
+      const row = dbEntry("running", stamp);
+      history.task_time_entries = [row];
+      history.task_time_pauses = [{ ...row, id: "pause", ended_at: null }];
+      tasks[0].status = "on_hold";
+      return domainEntry(row);
+    };
+    adapter.setEmployeeTaskStatus = async () => {
+      history.task_time_entries = history.task_time_entries.map(e => dbEntry(e.id, stamp));
+      tasks[0].status = "completed";
+      tasks[0].completed_at = stamp;
+      return { ...data.allTasks[0], status: "completed", completedAt: stamp };
+    };
+    await act(() => data.startTaskTimer(taskId));
+    const visible = () => [data.timeEntries.map(row => [row.id, row.stoppedAt]), data.allTasks.find(t => t.id === taskId)?.status];
+    const confirmed = visible();
+    await release();
+    const probes = fixture.requests.filter(r => r.name === "task_time_entries" && r.params.get("select") === "id").length;
+    const after = visible();
+    const states = [];
+    for (const actOnTimer of [() => data.pauseTaskTimer(taskId), () => data.startTaskTimer(taskId),
+      () => data.setTaskStatus(taskId, "completed")]) {
+      const releaseOlder = hold((name, params) => name === "task_time_entries" &&
+        params.get("select") === "*,eligible:tasks!inner(mine:task_assignees())");
+      core.retry();
+      await settle();
+      const hit = fixture.hold.hits;
+      await act(actOnTimer);
+      await releaseOlder();
+      states.push([hit, data.allTasks[0].status, data.timeEntries.filter(e => !e.stoppedAt).length,
+        data.timePauses.filter(p => !p.endedAt).length]);
+    }
+    return { initial, held, confirmed, after, probes, states };
+  } finally {
+    Object.assign(adapter, { startTaskTimer, pauseTaskTimer, setEmployeeTaskStatus });
+    fixture.timerHistory = null;
+    await act(() => root.unmount());
+  }
 }
 
 async function observeOtherRoles() {
@@ -782,8 +1070,10 @@ export async function run() {
     fixture.user = original;
   });
   await observeLegacyRoute();
+  await observeReturnToTasksDuringVerification();
+  await observeSupervisorDashboardRevalidation();
   await observeSupervisorPoll();
-  observations.supervisorPollFirst = await observePollOverlap("department_supervisor", "/department", 200, isLegacyMessages);
+  observations.supervisorPollFirst = await observePollOverlap("department_supervisor", "/department/execution", 200, isLegacyMessages);
   observations.managementFocusFirst = await observePollOverlap("management", "/dashboard", -122, name => name === "tasks");
   observations.managementPollFirst = await observePollOverlap("management", "/dashboard", 200,
     (name, params) => name === "task_non_completion_reports" && params.get("select") === "*,tasks!inner()", true);
@@ -795,14 +1085,14 @@ export async function run() {
   observations.mutationDuringFocus = await observeMutationDuringScheduledRead();
   observations.supervisorSession = await observeSnapshotBoundary(async () => {
     fixture.sessionNumber++;
-    await render("/department");
+    await render("/department/execution");
   });
   observations.supervisorScope = await observeSnapshotBoundary(async () => {
     fixture.user = { ...fixture.user, departmentIds: [...fixture.user.departmentIds, "second"] };
-    await render("/department");
+    await render("/department/execution");
   });
-  observations.supervisorRoute = await observeSnapshotBoundary(() => render("/department/execution"));
-  observations.supervisorInbound = await observeSnapshotBoundary(() => render("/department"), "/department/execution");
+  observations.supervisorRoute = await observeSnapshotBoundary(() => render("/calendar"));
+  observations.supervisorInbound = await observeSnapshotBoundary(() => render("/department/execution"), "/calendar");
   observations.supervisorReturn = await observeSupervisorReturnFlight();
   observations.largeSupervisor = await observeLargeWorkspace("department_supervisor", "/department/execution");
   observations.largeManagement = await observeLargeWorkspace("management", "/reports");

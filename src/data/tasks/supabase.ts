@@ -40,6 +40,7 @@ import {
   type TaskRoutingQueuePage,
   type TaskRoutingQueueQuery,
 } from "./contracts";
+import { supervisorPages, SUPERVISOR_PAGE_SIZE } from "../supabase/supervisor-dashboard-work";
 import { resolveTaskPeriodRange } from "./filters";
 
 type MirsadSupabaseClient = SupabaseClient<Database>;
@@ -182,6 +183,7 @@ export interface TaskReadMetric {
 }
 
 export interface SupabaseTaskReadRepositoryOptions {
+  paginateListAssignees?: boolean;
   onMetric?: (metric: TaskReadMetric) => void;
 }
 
@@ -303,16 +305,18 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
     this.options.onMetric?.(metric);
   }
 
-  private async loadAssignees(taskIds: readonly string[]): Promise<Map<string, string[]>> {
+  private async loadAssignees(taskIds: readonly string[], paginate = false): Promise<Map<string, string[]>> {
     const ids = [...new Set(taskIds)];
     if (ids.length === 0) return new Map();
     const startedAt = Date.now();
     try {
-      const result = await this.client
-        .from("task_assignees")
-        .select("task_id,profile_id")
-        .in("task_id", ids);
-      const rows = requireRows("load-targeted-task-assignees", result);
+      const operation = "load-targeted-task-assignees";
+      const rows = paginate
+        ? await supervisorPages(operation, options => this.client.from("task_assignees")
+            .select("id,task_id,profile_id", options).in("task_id", ids)
+            .order("id").limit(SUPERVISOR_PAGE_SIZE), requireRows)
+        : requireRows(operation, await this.client.from("task_assignees")
+            .select("task_id,profile_id").in("task_id", ids));
       this.emitMetric({
         operation: "task-list-assignees",
         durationMs: elapsedMs(startedAt),
@@ -370,7 +374,7 @@ export class SupabaseTaskReadRepository implements TaskReadRepository {
     query: TaskReadPageQuery,
   ): Promise<TaskListPage> {
     const [assignees, goalTitles] = await Promise.all([
-      this.loadAssignees(rows.map((row) => row.id)),
+      this.loadAssignees(rows.map((row) => row.id), this.options.paginateListAssignees),
       this.loadGoalTitles(rows.map((row) => row.goal_id)),
     ]);
     return createTaskListPage(

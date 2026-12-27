@@ -255,10 +255,15 @@ function readClient(options: {
       queryCalls.push(call);
       const matches = (row: unknown) => call.filters.every((filter) => {
         const rowValue = (row as Record<string, unknown>)[filter.column];
+        if (filter.column === "mine.profile_id") return true; // Embedded filter, not a parent column.
         if (filter.kind === "or") {
           return String(filter.value)
             .split(/,(?![^()]*\))/)
             .some((clause) => {
+              if (clause === "mine.not.is.null") {
+                const owner = call.filters.find(f => f.column === "mine.profile_id")?.value;
+                return tables.task_assignees.some(link => link.task_id === (row as { id: string }).id && link.profile_id === owner);
+              }
               const inMatch = clause.match(/^([^.]+)\.in\.\(([^)]*)\)$/);
               if (inMatch) {
                 return inMatch[2].split(",").includes(String((row as Record<string, unknown>)[inMatch[1]]));
@@ -285,6 +290,7 @@ function readClient(options: {
           countRequested = options?.count === "exact";
           call.columns = columns;
           for (const [column, filter] of query.url.searchParams) {
+            if (column === "or" && query.url.searchParams.has("mine.profile_id")) query.or(filter.slice(1, -1));
             if (filter.startsWith("in.(")) query.in(column, filter.slice(4,-1).split(","));
             if (filter.startsWith("eq.")) query.eq(column, filter.slice(3));
             if (filter.startsWith("gt.")) query.gt(column, filter.slice(3));
@@ -675,9 +681,12 @@ test("Employee dashboard core loads only related tasks, identities, departments 
   assert.equal(new Set(tableCalls).size, 7);
   assert.deepEqual(rpcCalls, ["app_current_date"]);
 
-  assert.ok(queryCalls.some(call => call.table === "tasks" && call.filters.some(
-    filter => filter.kind === "eq" && filter.column === "created_by" && filter.value === profile.id,
-  )));
+  const taskQuery = queryCalls.find(call => call.table === "tasks" && call.filters.length);
+  assert.equal(taskQuery?.columns, "*,mine:task_assignees()");
+  assert.ok(taskQuery.filters.some(filter => filter.kind === "eq" &&
+    filter.column === "mine.profile_id" && filter.value === profile.id));
+  assert.ok(taskQuery.filters.some(filter => filter.kind === "or" &&
+    filter.value === `created_by.eq.${profile.id},mine.not.is.null`));
   const profileQuery = queryCalls.find((call) => call.table === "profiles" && call.filters.length);
   assert.ok(profileQuery?.filters.some(
     (filter) => filter.kind === "in" && filter.column === "id",

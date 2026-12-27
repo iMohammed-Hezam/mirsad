@@ -290,15 +290,16 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
   const approvalRoute = pathname === "/goal-approvals";
   const routeAllowed = sessionAllowed && !seasonsPending && !redirect && (!approvalRoute || canShowGoalApprovals);
   const goalDenied = sessionAllowed && approvalRoute && goalDecision.status === "denied";
+  const checkingWorkspace = pathname === "/department" && dashboardCoreState.checkingSupervisorWorkspace;
   const pageKey = pathname.split("/").filter(Boolean).at(-1) ?? "dashboard";
   const planningTitle = currentUser?.role === "management" ? "خطط الأقسام" : "وضع الخطة";
   const pageTitle = title ?? (pathname === "/plan-setup" ? planningTitle : undefined) ?? titleMap[pageKey] ?? titleMap[pathname.split("/")[1] ?? "dashboard"] ?? "الرئيسية";
   const systemName = settings.systemName?.trim() || "مُنجز";
 
   useLayoutEffect(() => {
-    document.title = routeAllowed ? `${pageTitle} | ${systemName}` : "مُنجز";
+    document.title = routeAllowed && !checkingWorkspace ? `${pageTitle} | ${systemName}` : "مُنجز";
     return () => { document.title = "مُنجز"; };
-  }, [pageTitle, routeAllowed, systemName]);
+  }, [pageTitle, routeAllowed, systemName, checkingWorkspace]);
 
   useEffect(() => {
     if (!notificationReady) return;
@@ -490,10 +491,10 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
             {currentUser.role === "super_admin" ? platformNav.map((item) => (
               <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
             )) : null}
-            {navigation.map((item) => (
+            {(checkingWorkspace ? navigation.filter(item => item.href === "/tasks") : navigation).map((item) => (
               <SidebarLink key={item.href} item={item} pathname={pathname} onNavigate={() => setMobileOpen(false)} />
             ))}
-            <SeasonsSidebarLink pathname={pathname} onNavigate={() => setMobileOpen(false)}/>
+            {!checkingWorkspace && <SeasonsSidebarLink pathname={pathname} onNavigate={() => setMobileOpen(false)}/>}
           </div>
         </div>
 
@@ -553,11 +554,11 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
           </button>
 
           <div className="min-w-0">
-            <p className="truncate text-sm font-black text-[#123F5D] sm:text-base">{routeAllowed ? pageTitle : systemName}</p>
+            <p className="truncate text-sm font-black text-[#123F5D] sm:text-base">{routeAllowed && !checkingWorkspace ? pageTitle : systemName}</p>
             <p className="mt-0.5 hidden text-[10px] text-slate-400 sm:block">{getWeekLabel(new Date())}</p>
           </div>
 
-          <div className="mr-auto flex items-center gap-2 sm:gap-3">
+          {!checkingWorkspace && <div className="mr-auto flex items-center gap-2 sm:gap-3">
             {activeSupportSession ? (
               <Link
                 className="hidden items-center gap-1.5 rounded-lg bg-amber-50 px-3 py-2 text-[10px] font-black text-amber-800 ring-1 ring-amber-200 sm:inline-flex"
@@ -746,7 +747,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
                 </div>
               ) : null}
             </div>
-          </div>
+          </div>}
         </header>
 
         <main className="page-enter mx-auto w-full max-w-[1700px] p-4 sm:p-6 lg:p-8">
@@ -764,7 +765,7 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
                 <Database className="h-5 w-5" />
               </span>
               <h1 className="mt-4 text-lg font-black text-[#123F5D]">
-                {contentGate.source === "dashboard-core"
+                {contentGate.source === "supervisor-list" ? "تعذّر التحقق من صلاحية قائمة المهام" : contentGate.source === "dashboard-core"
                   ? "تعذر تحميل بيانات لوحة البداية"
                   : "تعذر تحميل بيانات مساحة العمل"}
               </h1>
@@ -774,7 +775,9 @@ export function AppShell({ children, title }: { children: React.ReactNode; title
               <button
                 className="focus-ring mt-5 rounded-xl bg-[#123F5D] px-5 py-2.5 text-xs font-black text-white hover:bg-[#0d334d]"
                 onClick={() => {
-                  if (contentGate.source === "dashboard-core") {
+                  if (contentGate.source === "supervisor-list") {
+                    dashboardCoreState.supervisorList?.retry();
+                  } else if (contentGate.source === "dashboard-core") {
                     dashboardCoreState.retry();
                   } else {
                     window.location.reload();

@@ -238,7 +238,7 @@ test("P3A preserves the workspace Snapshot contract while notifications load ind
 test("P3A does not restart Core loading for same-user token refresh objects", () => {
   assert.match(
     providerSource,
-    /\}, \[authUserId, authUserRole, loadDashboardCore\]\);/,
+    /\}, \[authUserId, authUserRole, loadDashboardCore, supervisorForm, supervisorLanding, supervisorList\]\);/,
   );
   assert.match(
     providerSource,

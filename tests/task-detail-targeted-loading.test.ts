@@ -121,9 +121,9 @@ test("critical task and assignee reads stay exact and parallel", () => {
 });
 
 test("secondary task sections are scoped and batched without per-row reads", () => {
+  assert.match(detailRepositorySource, /readVerifiedTimerHistory\(this.client, taskId, current, initialSummary\)/);
+  assert.doesNotMatch(detailRepositorySource, /\.from\("task_time_(entries|pauses)"\)/);
   assert.match(detailRepositorySource, /\.from\("goals"\)[\s\S]*?\.eq\("id", goalId\)/);
-  assert.match(detailRepositorySource, /\.from\("task_time_entries"\)[\s\S]*?\.eq\("task_id", taskId\)/);
-  assert.match(detailRepositorySource, /\.from\("task_time_pauses"\)[\s\S]*?\.eq\("task_id", taskId\)/);
   assert.match(detailRepositorySource, /\.from\("task_non_completion_reports"\)[\s\S]*?\.eq\("task_id", taskId\)/);
   assert.match(detailRepositorySource, /\.from\("task_approval_events"\)[\s\S]*?\.eq\("task_id", taskId\)/);
   assert.match(detailRepositorySource, /\.from\("task_routing_events"\)[\s\S]*?\.eq\("task_id", taskId\)/);

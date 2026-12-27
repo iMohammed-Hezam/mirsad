@@ -68,7 +68,7 @@ test("التحقق من الجلسة والهوية فقط يمر عبر حاج�
 });
 
 test("التحديث الأمامي يستمر في رفع حالة تحميل snapshot", () => {
-  assert.match(refreshFlow, /if \(!options\.background\) setSnapshotLoading\(true\)/);
+  assert.match(refreshFlow, /if \(!options\.background\) \{\s*foregroundSequence\.current = sequence;\s*setSnapshotLoading\(true\)/);
   assert.match(refreshFlow, /setSnapshotLoading\(false\)/);
   assert.match(loadingFlow, /snapshotLoading/);
 });

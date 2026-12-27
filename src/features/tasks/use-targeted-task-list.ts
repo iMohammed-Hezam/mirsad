@@ -11,6 +11,7 @@ import {
   type TaskListPage,
   type TaskListQuery,
 } from "@/data/tasks";
+import { useDashboardCoreState } from "@/data/providers/dashboard-core-state";
 import { useData } from "@/data/providers/data-provider";
 import { getSupabaseBrowserClient } from "@/data/supabase/client";
 import type { Database } from "@/data/supabase/database";
@@ -53,6 +54,8 @@ function logTaskReadMetric(metric: {
 }
 
 export function useTargetedTaskList(query: TaskListQuery) {
+  const verifyScope = useDashboardCoreState().supervisorList?.check;
+  const paginateListAssignees = Boolean(verifyScope);
   const {
     activeSupportSession,
     allGoals,
@@ -66,9 +69,9 @@ export function useTargetedTaskList(query: TaskListQuery) {
     const client = getSupabaseBrowserClient() as SupabaseClient<Database> | null;
     if (!client) return null;
     return new SessionIsolatedTaskReadRepository(
-      createSupabaseTaskReadRepository(client, { onMetric: logTaskReadMetric }),
+      createSupabaseTaskReadRepository(client, { onMetric: logTaskReadMetric, paginateListAssignees }),
     );
-  }, [dataMode]);
+  }, [dataMode, paginateListAssignees]);
   const mockRepository = useMemo(() => {
     if (dataMode !== "mock") return null;
     return new SessionIsolatedTaskReadRepository(
@@ -145,7 +148,9 @@ export function useTargetedTaskList(query: TaskListQuery) {
     });
 
     void repository.listTasks(query)
-      .then((data) => {
+      .then(async (data) => {
+        if (sequence !== sequenceRef.current) return;
+        if (verifyScope) await verifyScope(data.items.map(task => task.id));
         if (sequence !== sequenceRef.current) return;
         setState({
           queryKey,
@@ -160,14 +165,15 @@ export function useTargetedTaskList(query: TaskListQuery) {
         if (sequence !== sequenceRef.current) return;
         setState((current) => ({
           queryKey,
-          data: current.queryKey === queryKey ? current.data : null,
+          data: !verifyScope && current.queryKey === queryKey ? current.data : null,
           error: errorMessage(error),
           loading: false,
           refreshing: false,
           reconciliationRequested,
         }));
       });
-  }, [identityKey, query, queryKey, reloadVersion, repository]);
+    return () => { sequenceRef.current++; };
+  }, [identityKey, query, queryKey, reloadVersion, repository, verifyScope]);
 
   const reload = useCallback(
     () => setReloadVersion((current) => current + 1),

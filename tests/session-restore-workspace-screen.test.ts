@@ -196,15 +196,13 @@ test("direct /tasks/:id uses targeted dashboard-core readiness instead of Full S
   assert.match(appShellSource, /currentUser,[\s\S]{0,80}pathname,/);
 });
 
-test("all Snapshot-suppressed routes share Dashboard Core restore readiness", () => {
+test("targeted lists and detail routes retain Dashboard Core restore readiness", () => {
   const currentUser = user("department_supervisor");
   const dashboardCore = core(currentUser, "ready");
 
   for (const pathname of [
     "/tasks",
-    "/tasks/new",
     "/tasks/task-1",
-    "/tasks/task-1/edit",
     "/goals/goal-1",
   ]) {
     const gate = getDashboardContentGate({
@@ -220,6 +218,22 @@ test("all Snapshot-suppressed routes share Dashboard Core restore readiness", ()
       pathname,
     );
     assert.equal(restoration(gate), "ready", pathname);
+  }
+});
+
+test("only verified supervisor form visits can mount independently of workspace readiness", () => {
+  const supervisor = user("department_supervisor");
+  for (const pathname of ["/tasks/new", "/tasks/task-1/edit"]) {
+    const gate = (currentUser: User, state: DashboardCoreState) => getDashboardContentGate({
+      currentUser, pathname, dashboardCore: state, fullSnapshotReady: false, fullSnapshotError: null,
+    });
+    const pending = core(supervisor, "pending");
+    assert.equal(gate(supervisor, pending).status, "pending");
+    const verified = { ...pending, supervisorFormScope: "verified-visit" };
+    assert.deepEqual(gate(supervisor, verified), { source: "supervisor-form", status: "ready", error: null });
+    assert.equal(gate({ ...supervisor, departmentIds: [] }, verified).status, "error");
+    assert.equal(gate(user("employee"), pending).source, "dashboard-core");
+    assert.equal(gate(supervisor, { ...pending, enabled: false }).source, "full-snapshot");
   }
 });
 
