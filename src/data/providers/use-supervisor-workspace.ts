@@ -4,7 +4,7 @@ import type { Session } from "@supabase/supabase-js";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { User } from "../../types";
 import type { SupabaseDataAdapter, SupabaseDataSnapshot } from "../supabase/adapter";
-import { acquireSupervisorWorkspace, SupervisorIneligible, WorkspaceUnavailable, type SupervisorBinding } from "../supabase/supervisor-workspace";
+import { acquireSupervisorWorkspace, SupervisorIneligible, WorkspaceReadUnavailable, WorkspaceUnavailable, type SupervisorBinding } from "../supabase/supervisor-workspace";
 
 type Owner = { session: string; scope: string };
 type Options = {
@@ -26,6 +26,7 @@ export function useSupervisorWorkspace(options: Options) {
   const token = session?.access_token;
   const visit = useMemo(() => owner && landing && token ? { owner, token } : null, [owner, landing, token]);
   const [result, setResult] = useState<{ visit: typeof visit; status: "ready" | "error" | "pending" } | null>(null);
+  const [navigationVisit, setNavigationVisit] = useState<typeof visit>(null);
   const retained = useRef<{ owner: Owner; revision: number; binding: SupervisorBinding; base: SupabaseDataSnapshot } | null>(null);
   const current = useRef(options);
   const active = useRef<(() => Promise<SupabaseDataSnapshot>) | null>(null);
@@ -33,11 +34,15 @@ export function useSupervisorWorkspace(options: Options) {
   useLayoutEffect(() => {
     if (retained.current?.owner !== owner) retained.current = null;
     if (!visit) return;
+    // Another route's Core is older than this verification. Withdrawing it
+    // before paint also protects a navigation away while the RPC is pending.
+    current.current.discardCore();
     const lifetime = new AbortController();
     let flight: Promise<SupabaseDataSnapshot> | null = null;
     const discard = () => {
       if (lifetime.signal.aborted) return;
       retained.current = null;
+      setNavigationVisit(null);
       current.current.discardCore();
       current.current.clear();
     };
@@ -88,6 +93,7 @@ export function useSupervisorWorkspace(options: Options) {
         if (revision.current !== startRevision) continue;
         retained.current = binding ? { owner, revision: startRevision, binding, base: snapshot } : null;
         current.current.publish(snapshot);
+        setNavigationVisit(visit);
         setResult({ visit, status: "ready" });
         return snapshot;
       }
@@ -96,10 +102,19 @@ export function useSupervisorWorkspace(options: Options) {
     function refresh() {
       if (!flight) {
         setResult({ visit, status: "pending" });
+        current.current.clear();
         current.current.refreshInbox();
         flight = read().catch(error => {
           if (!lifetime.signal.aborted) {
-            discard();
+            // A failed server read cannot publish rows. Its last complete
+            // reference can still be checked by the server on an explicit retry.
+            if (error instanceof WorkspaceReadUnavailable) {
+              setNavigationVisit(visit);
+              current.current.discardCore();
+              current.current.clear();
+            } else {
+              discard();
+            }
             setResult({ visit, status: "error" });
           }
           throw error;
@@ -117,5 +132,6 @@ export function useSupervisorWorkspace(options: Options) {
     };
   }, [visit, owner]);
   const refresh = useCallback(() => active.current?.() ?? Promise.reject(new Error("انتهت زيارة اللوحة.")), []);
-  return { status: visit && result?.visit === visit ? result.status : "pending", refresh };
+  const canKeepNavigation = !!visit && navigationVisit?.owner === visit.owner && navigationVisit.token === visit.token;
+  return { canKeepNavigation, status: visit && result?.visit === visit ? result.status : "pending", refresh };
 }

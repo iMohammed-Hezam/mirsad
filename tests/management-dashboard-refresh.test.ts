@@ -68,6 +68,12 @@ describe("management dashboard refresh contracts", {
   function check(name: string, keys: string | string[], expected: unknown) {
     it(name, () => assert.deepEqual(typeof keys === "string" ? result[keys] : keys.map(key => result[key]), expected));
   }
+  check("returning to tasks during supervisor verification never publishes a previous Core", "pendingReturnToTasks", [true, true, true]);
+  check("overlapping supervisor checks retain neutral navigation and mask workspace data", "workspacePending",
+    [true, true, false, false, false, "مُنجز", 1]);
+  check("an RPC timeout keeps navigation and blocks protected children until retry", "workspaceFailed",
+    [true, "error", false, false, 1]);
+  check("an explicit supervisor retry restores the complete dashboard", "workspaceRetried", [true, true, "ready"]);
   check("authenticated login reaches the management dashboard", "bootstrapReady", true);
   check("Core and dashboard content become ready with a pending legacy read", "coreReady", true);
   check("login to dashboard reads each of the nine Core sources once", "bootstrap",

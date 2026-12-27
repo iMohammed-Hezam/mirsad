@@ -19,6 +19,7 @@ export interface DashboardCoreState {
   refreshRevision?: number;
   supervisorFormScope?: string | null;
   hasFormWorkspace?: boolean;
+  checkingSupervisorWorkspace?: boolean;
   retry: () => void;
   retrySecondary?: () => void;
 }

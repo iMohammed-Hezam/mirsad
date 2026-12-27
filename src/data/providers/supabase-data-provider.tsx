@@ -2879,6 +2879,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     enabled: Boolean(authUserRole && isDashboardCoreRole(authUserRole)),
     supervisorFormScope,
     hasFormWorkspace,
+    checkingSupervisorWorkspace: verifyingReturn,
     status: supervisorLanding ? supervisorWorkspace.status : dashboardCoreLoad.status === "ready" && !coreMatchesVisit ? "pending" : dashboardCoreLoad.status,
     refreshRevision: managementLanding ? dashboardCoreLoad.refreshRevision : undefined,
     userId: supervisorLanding ? authUserId : dashboardCoreLoad.userId,
@@ -2892,7 +2893,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     authUserRole,
     dashboardCoreLoad,
     coreMatchesVisit,
-    supervisorLanding, supervisorWorkspace.status, authUserId,
+    supervisorLanding, supervisorWorkspace.status, verifyingReturn, authUserId,
     managementLanding,
     retryDashboardCore,
     retryDashboardSecondary,
@@ -3033,7 +3034,7 @@ export function SupabaseDataProvider({ children: content }: DataProviderProps) {
     support={auth.user?.verifiedSupport && verifiedSession ? {
       ...auth.user.verifiedSupport, superAdminId: auth.user.id, endedAt: null,
     } : null}>
-    {verifyingReturn && pathname === "/department" ? <WorkspaceRestorationScreen failed={supervisorWorkspace.status === "error"}
+    {verifyingReturn && !supervisorWorkspace.canKeepNavigation && pathname === "/department" ? <WorkspaceRestorationScreen failed={supervisorWorkspace.status === "error"}
       systemName={publicBranding?.systemName ?? "منجز"} onRetry={retryDashboardCore} /> : content}
   </SupabaseApplicationSeasons>;
 

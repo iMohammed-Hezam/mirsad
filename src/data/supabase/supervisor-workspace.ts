@@ -21,6 +21,7 @@ export interface SupervisorBinding {
 }
 
 export class SupervisorIneligible extends Error {}
+export class WorkspaceReadUnavailable extends Error {}
 export class WorkspaceUnavailable extends Error {}
 const invalid = () => new Error("تعذّر التحقق من اكتمال بيانات مساحة القسم.");
 const envelope = z.strictObject({
@@ -96,6 +97,7 @@ export async function acquireSupervisorWorkspace(
       if (rpc.status === 404 && typeof body === "object" && body && "code" in body && body.code === "PGRST202") {
         throw new WorkspaceUnavailable();
       }
+      if (rpc.status >= 500) throw new WorkspaceReadUnavailable("تعذّر تحميل بيانات مساحة القسم.");
       throw invalid();
     }
     const end = terminal.safeParse(body);

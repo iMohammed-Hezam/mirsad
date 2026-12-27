@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Session } from "@supabase/supabase-js";
-import { acquireSupervisorWorkspace, bindWorkspace, SupervisorIneligible } from "../src/data/supabase/supervisor-workspace";
+import { acquireSupervisorWorkspace, bindWorkspace, SupervisorIneligible, WorkspaceReadUnavailable } from "../src/data/supabase/supervisor-workspace";
 import { workspaceRowSchemas } from "../src/data/supabase/supervisor-workspace-schema";
 
 const subject = "00000000-0000-4000-8000-000000000001";
@@ -90,4 +90,34 @@ test("a reset uses at most two concurrent Auth/RPC pairs and denial never initia
   replies.push({ status: "verified", reference, data: {} });
   await assert.rejects(acquire);
   assert.equal(requests, 12);
+});
+
+test("retryable workspace timeouts require a successful identity check and a fresh verified response", async t => {
+  t.mock.method(globalThis, "fetch", async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url).endsWith("/auth/v1/user")) return Response.json({ id: authId });
+    assert.deepEqual(JSON.parse(String(init?.body)), { p_reference: old.reference });
+    return rpc();
+  });
+  const old = bindWorkspace(full(), null, subject, session).binding;
+  const token = "fixture." + btoa(JSON.stringify({ sub: subject, session_id: session })) + ".fixture";
+  const fixture = { user: { id: subject }, access_token: token } as Session;
+  const originalUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const originalKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "http://127.0.0.1";
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = "fixture";
+  t.after(() => {
+    if (originalUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL; else process.env.NEXT_PUBLIC_SUPABASE_URL = originalUrl;
+    if (originalKey === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY; else process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY = originalKey;
+  });
+  let authId = subject;
+  let rpc = () => Response.json({ code: "57014" }, { status: 500 });
+  const acquire = () => acquireSupervisorWorkspace(fixture, old, new AbortController().signal, () => {}, async () => {});
+  await assert.rejects(acquire, WorkspaceReadUnavailable);
+  authId = department;
+  await assert.rejects(acquire, error => !(error instanceof WorkspaceReadUnavailable));
+  authId = subject;
+  rpc = () => Response.json({}, { status: 403 });
+  await assert.rejects(acquire, error => !(error instanceof WorkspaceReadUnavailable));
+  rpc = () => Response.json({ status: "verified", reference, data: {} });
+  assert.equal((await acquire()).binding.rows, old.rows);
 });

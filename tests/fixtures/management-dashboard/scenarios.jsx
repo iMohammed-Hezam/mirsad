@@ -18,11 +18,15 @@ console.info = (label, ...args) => {
   const metric = JSON.parse(args[0]);
   if (metric.event === "start") starts.push(metric);
 };
-let root, data, core;
+let root, data, core, sampledWorkspaceSizes;
 function Probe() {
   const value = useData();
   const state = useDashboardCoreState();
-  useLayoutEffect(() => { data = value; core = state; }, [value, state]);
+  useLayoutEffect(() => {
+    data = value;
+    core = state;
+    sampledWorkspaceSizes?.push(value.allTasks.length);
+  }, [value, state]);
   return null;
 }
 
@@ -460,6 +464,76 @@ async function overlap(clock, focusOffset) {
   }));
   await settle();
   return clock.focus - clock.poll;
+}
+
+async function observeReturnToTasksDuringVerification() {
+  await reset();
+  signIn("department_supervisor");
+  await render("/tasks");
+  const priorSize = data.allTasks.length;
+  const originalFetch = globalThis.fetch;
+  let releaseRpc;
+  const barrier = new Promise(resolve => { releaseRpc = resolve; });
+  globalThis.fetch = async (input, options) => {
+    if (String(input).endsWith("/rpc/read_supervisor_workspace")) await barrier;
+    return originalFetch(input, options);
+  };
+  try {
+    await render("/department");
+    const releaseTasks = hold(name => name === "tasks");
+    try {
+      sampledWorkspaceSizes = [];
+      await render("/tasks");
+      observations.pendingReturnToTasks = [priorSize > 0, sampledWorkspaceSizes.length > 0,
+        sampledWorkspaceSizes.every(count => count === 0)];
+    } finally {
+      sampledWorkspaceSizes = null;
+      await releaseTasks();
+    }
+  } finally {
+    releaseRpc();
+    globalThis.fetch = originalFetch;
+    await settle();
+  }
+}
+
+async function observeSupervisorDashboardRevalidation() {
+  await reset();
+  signIn("department_supervisor");
+  await render("/department");
+  const header = document.querySelector("[data-app-header]");
+  const previousFetch = globalThis.fetch;
+  let release, calls = 0;
+  const wait = new Promise(resolve => { release = resolve; });
+  globalThis.fetch = async (input, options) => {
+    if (!String(input).endsWith("/rpc/read_supervisor_workspace")) return previousFetch(input, options);
+    calls++;
+    await wait;
+    return Response.json({ code: "57014" }, { status: 500 });
+  };
+  try {
+    focus();
+    await settle();
+    focus();
+    await settle();
+    observations.workspacePending = [
+      !!header && header === document.querySelector("[data-app-header]"),
+      !!document.querySelector('aside a[href="/tasks"]'), ready(), data.isHydrated,
+      !!document.querySelector('button[aria-label="قائمة المستخدم"]'), document.title, calls,
+    ];
+    release();
+    await settle();
+    observations.workspaceFailed = [
+      header === document.querySelector("[data-app-header]"), core.status, ready(),
+      data.isHydrated, calls,
+    ];
+  } finally {
+    release();
+    globalThis.fetch = previousFetch;
+  }
+  await act(async () => { core.retry(); });
+  await settle();
+  observations.workspaceRetried = [ready(), data.isHydrated, core.status];
 }
 
 async function observeSupervisorPoll() {
@@ -995,6 +1069,8 @@ export async function run() {
     fixture.user = original;
   });
   await observeLegacyRoute();
+  await observeReturnToTasksDuringVerification();
+  await observeSupervisorDashboardRevalidation();
   await observeSupervisorPoll();
   observations.supervisorPollFirst = await observePollOverlap("department_supervisor", "/department/execution", 200, isLegacyMessages);
   observations.managementFocusFirst = await observePollOverlap("management", "/dashboard", -122, name => name === "tasks");
